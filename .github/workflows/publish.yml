@@ -1,9 +1,12 @@
-# VividPlatform 发布流水线
+# VividPlatform 发布流水线（Cloudflare Worker，静态资源模式）
 #
 # 只有两种触发方式：
 #   1. push 一个 publish-vYYYY.MM.DD.N 的 Tag —— 正常发布
 #   2. 手工 workflow_dispatch 选 rollback —— 回滚（永不重推旧 Tag）
 # 普通提交到 main 不触发任何部署。
+#
+# 部署目标不是 Pages 项目，而是 Worker + 静态资源（配置见仓库根 wrangler.jsonc）。
+# 命令与回滚语义都不同：wrangler deploy / wrangler rollback <version-id>。
 name: publish
 
 on:
@@ -20,7 +23,7 @@ on:
         options:
           - rollback
       target:
-        description: '回滚目标：留空 = 上一个生产部署；或填部署 id；或填发布 tag'
+        description: '回滚目标：留空 = 上一个版本；或版本 uuid；或发布 tag'
         type: string
         required: false
         default: ''
@@ -34,9 +37,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CF_PROJECT: vividplatform                      # Cloudflare Pages 项目名（Direct Upload，阶段 D 创建）
-  DEPLOY_BRANCH: main                            # 必须等于 Pages 项目的 production branch
-  SITE_BASE_URL: ${{ vars.SITE_BASE_URL }}       # 例 https://vivid.verymerry.cc；留空则用 <project>.pages.dev
+  CF_WORKER: vividplatform                        # Worker 名字（= 控制台里的项目名）
+  CF_ACCOUNT_SUBDOMAIN: verymerry                 # <worker>.<subdomain>.workers.dev，仅作兜底 URL
+  SITE_BASE_URL: ${{ vars.SITE_BASE_URL }}        # 例 https://vivid.verymerry.cc；留空则用 workers.dev
 
 jobs:
   validate-tag:
@@ -76,7 +79,7 @@ jobs:
       - name: 版本号必须大于线上已发布版本
         run: |
           set -euo pipefail
-          base="${SITE_BASE_URL:-https://${CF_PROJECT}.pages.dev}"
+          base="${SITE_BASE_URL:-https://${CF_WORKER}.${CF_ACCOUNT_SUBDOMAIN}.workers.dev}"
           echo "线上基准：$base/_meta.json"
           curl -sS -m 20 "$base/_meta.json" 2>/dev/null \
             | ./scripts/check-version-monotonic.py "${{ github.ref_name }}"
@@ -144,7 +147,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
-      previous_id: ${{ steps.previous.outputs.id }}
+      previous_version: ${{ steps.previous.outputs.version_id }}
     steps:
       - uses: actions/checkout@v4
 
@@ -153,54 +156,40 @@ jobs:
           name: dist
           path: dist
 
-      - name: 记下当前生产部署 id（失败时回滚要用）
+      - name: 记下当前线上版本（万一冒烟失败要回滚到它）
         id: previous
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          url="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$CF_PROJECT/deployments?per_page=20"
-          prev="$(curl -sS -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$url" \
-            | ./scripts/pick-previous-deployment.py || true)"
-          prev="$(printf '%s' "$prev" | tr -d '\r\n')"
-          echo "id=$prev" >> "$GITHUB_OUTPUT"
-          if [ -n "$prev" ]; then
-            echo "当前生产部署：${prev:0:8}"
+          url="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$CF_WORKER/deployments"
+          vid="$(curl -sS -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$url" \
+            | ./scripts/worker-deployments.py current-version 2>/dev/null || true)"
+          vid="$(printf '%s' "$vid" | tr -d '\r\n')"
+          echo "version_id=$vid" >> "$GITHUB_OUTPUT"
+          if [ -n "$vid" ]; then
+            echo "当前线上版本：${vid:0:8}"
           else
-            echo "项目还没有生产部署（首次发布）—— 失败时没有可回退的版本"
+            echo "拿不到当前版本（首次发布？）—— 失败时没有可回退的版本"
           fi
 
-      - name: 部署到 Cloudflare Pages（Direct Upload，生产分支）
+      - name: 部署到 Cloudflare Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
           tag="${{ github.ref_name }}"
-          set -o pipefail
-          npx --yes wrangler@4 pages deploy dist \
-            --project-name "$CF_PROJECT" \
-            --branch "$DEPLOY_BRANCH" \
-            --commit-hash "${{ github.sha }}" \
-            --commit-message "$tag" | tee /tmp/deploy.log
-          url="$(grep -Eo 'https://[a-zA-Z0-9._-]+\.pages\.dev' /tmp/deploy.log | tail -1 || true)"
+          npx --yes wrangler@4 deploy --message "$tag" | tee /tmp/deploy.log
+          url="$(grep -Eo 'https://[a-zA-Z0-9._-]+\.workers\.dev' /tmp/deploy.log | tail -1 || true)"
           {
             echo "## 部署完成 $tag"
             echo
             echo "- commit：\`${{ github.sha }}\`"
+            echo "- Worker：\`$CF_WORKER\`（版本消息 = 发布 Tag，回滚时按它找版本）"
             echo "- 本次部署：${url:-（日志里没解析到 URL，见上方输出）}"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 断言这次是生产部署（Direct Upload 项目没有控制台开关）
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          set -euo pipefail
-          curl -sS -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$CF_PROJECT/deployments?per_page=1" \
-            | ./scripts/check-deployment-is-production.py
 
   smoke:
     needs: [build, deploy]
@@ -217,7 +206,7 @@ jobs:
       - name: 每个 URL 返回 200（每个重试 3 次，间隔 10 秒）
         run: |
           set -euo pipefail
-          base="${SITE_BASE_URL:-https://${CF_PROJECT}.pages.dev}"
+          base="${SITE_BASE_URL:-https://${CF_WORKER}.${CF_ACCOUNT_SUBDOMAIN}.workers.dev}"
           echo "冒烟目标：$base"
           mapfile -t urls < <(./scripts/smoke-paths.py dist/_meta.json)
           echo "待检查 ${#urls[@]} 个 URL"
@@ -246,7 +235,7 @@ jobs:
               echo
               for f in "${failed[@]}"; do echo "- \`$f\`"; done
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::冒烟检查失败，将自动回滚到上一个生产部署"
+            echo "::error::冒烟检查失败，将自动回滚到上一个版本"
             exit 1
           fi
           {
@@ -256,19 +245,19 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   auto-rollback:
-    # 冒烟失败 → 自动回到上一个成功的生产部署（决策 #4）
+    # 冒烟失败 → 自动回到发布前的那一版（决策 #4）
     needs: [deploy, smoke]
-    if: failure() && needs.deploy.outputs.previous_id != ''
+    if: failure() && needs.deploy.outputs.previous_version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - name: 回滚到上一个生产部署
+      - name: 回滚到发布前的那一版
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: ./scripts/rollback-deployment.sh --deployment-id "${{ needs.deploy.outputs.previous_id }}"
+        run: ./scripts/rollback-worker.sh --version-id "${{ needs.deploy.outputs.previous_version }}"
 
       - name: 说明结果
         if: always()
@@ -276,9 +265,8 @@ jobs:
           {
             echo "## 已自动回滚"
             echo
-            echo "\`${{ github.ref_name }}\` 的冒烟检查失败，已回滚。"
+            echo "\`${{ github.ref_name }}\` 的冒烟检查失败，已回滚到版本 \`${{ needs.deploy.outputs.previous_version }}\`。"
             echo
-            echo "- 回滚到的部署：\`${{ needs.deploy.outputs.previous_id }}\`"
             echo "- 失败详情：见上面 smoke job 的 Job Summary（重试 3 次仍非 200 的 URL 都在那里）"
             echo "- 该 Tag 的代码仍在 main 的历史上；修好后用**新 Tag** 重发，不要重推这个 Tag"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -299,19 +287,19 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${TARGET:-}" ]; then
-            echo "未指定目标 —— 回退到上一个生产部署"
-            ./scripts/rollback-deployment.sh --previous
+            echo "未指定目标 —— 回退到上一个版本"
+            ./scripts/rollback-worker.sh --previous
           elif printf '%s' "$TARGET" | grep -Eq '^publish-v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$'; then
             echo "目标是发布 Tag：$TARGET"
-            ./scripts/rollback-deployment.sh --tag "$TARGET"
+            ./scripts/rollback-worker.sh --tag "$TARGET"
           else
-            echo "目标是部署 id：$TARGET"
-            ./scripts/rollback-deployment.sh --deployment-id "$TARGET"
+            echo "目标是版本 uuid：$TARGET"
+            ./scripts/rollback-worker.sh --version-id "$TARGET"
           fi
 
-      - name: 列出最近的生产部署
+      - name: 列出最近的部署历史
         if: always()
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: ./scripts/rollback-deployment.sh --list || true
+        run: ./scripts/rollback-worker.sh --list || true

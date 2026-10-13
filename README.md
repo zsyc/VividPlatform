@@ -17,7 +17,11 @@ Hermes → GitHub → GitHub Actions → 部署平台
               校验 Tag → 打包 dist/ → 部署 → 冒烟检查
 ```
 
-当前部署目标：**Cloudflare Pages（Direct Upload）**。
+当前部署目标：**Cloudflare Worker + 静态资源**（`wrangler deploy`，配置见根目录 `wrangler.jsonc`）。
+
+- 部署单位是 Worker 的**版本（version）**：每次发布生成一个不可变版本。
+- 回滚命令是 `wrangler rollback <version-id>`（按发布 Tag 找版本）；不是 Pages 的部署回滚。
+- HTTP 层不依赖 Cloudflare 专有能力，将来换到国内服务器只需替换适配层。
 未来目标：国内 Linux 服务器（SSH 上传 + 切版本，域名与 HTTPS 单独处理）。
 
 ## 发布约定
@@ -39,12 +43,12 @@ Hermes → GitHub → GitHub Actions → 部署平台
 | `.github/workflows/` | 发布流水线 |
 
 站点 URL 采用路径式：`<域名>/<类型>/<名称>/`。每个站点目录需要自己的 `index.html`。
-根目录 `index.html` 是可选的；没有它时根路径 `/` 返回 404，但不影响其他页面的发布与访问。
+根路径 `index.html` 与 `404.html` 由 `scripts/build-dist.sh` 自动生成（站点列表页 / 未找到页），不需要手工维护。
 
 ## 进度
 
 - [x] 仓库、部署密钥、首次提交
-- [ ] 打包与校验脚本（`scripts/`）
-- [ ] 发布流水线（`.github/workflows/publish.yml`）
-- [ ] Cloudflare Pages 项目与自定义域名
-- [ ] 首次发布与回滚演练
+- [x] 打包与校验脚本（`scripts/`）
+- [x] 发布流水线（`.github/workflows/publish.yml`）
+- [x] Cloudflare Worker 与自定义域名 `vivid.verymerry.cc`（已能访问）
+- [ ] 首次发布（推第一个 `publish-v*` Tag）与回滚演练

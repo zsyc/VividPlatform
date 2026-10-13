@@ -1,0 +1,13 @@
+// Cloudflare Worker（静态资源模式）的部署配置。
+// 部署命令：npx wrangler deploy --message "<publish tag>"
+// 资源目录是构建产物 dist/（不入库，见 .gitignore）。
+// 注意：不要改成 Pages 项目（那是另一套产品与 API），见技能 static-site-publishing。
+{
+  "name": "vividplatform",
+  "compatibility_date": "2026-10-13",
+  "assets": {
+    "directory": "./dist",
+    // 未匹配到资源时返回 404.html（由 scripts/build-dist.sh 生成）
+    "not_found_handling": "404-page"
+  }
+}

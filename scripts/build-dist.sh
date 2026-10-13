@@ -164,7 +164,22 @@ doc = f"""<!DOCTYPE html>
 with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as fh:
     fh.write(doc)
 
-print(f"生成 dist/index.html 与 dist/_meta.json（{len(sites)} 个站点）")
+# 404.html：Worker 的 not_found_handling="404-page" 会把它当作未匹配路径的响应
+# （样式直接复用列表页，避免两份 CSS 漂移；rows 已内联进 doc，所以能整段替换掉）
+rows_html = chr(10).join(rows)
+notfound = (
+    doc.replace("<title>VividPlatform · 站点列表</title>", "<title>页面不存在 · VividPlatform</title>")
+       .replace("<h1>VividPlatform</h1>", "<h1>页面不存在</h1>")
+       .replace(
+           '<p class="sub">自动生成的站点列表 —— 每次发布重建，不需要手工维护。</p>',
+           '<p class="sub">这个路径下没有内容 —— 可能拼错了，或者该页面已被删除。</p>',
+       )
+       .replace(rows_html, '<p class="empty"><a href="/">← 回到站点列表</a></p>')
+)
+with open(os.path.join(out, "404.html"), "w", encoding="utf-8") as fh:
+    fh.write(notfound)
+
+print(f"生成 dist/index.html、dist/404.html 与 dist/_meta.json（{len(sites)} 个站点）")
 PY
 
 echo "完成：$site_count 个站点 → $OUT"
