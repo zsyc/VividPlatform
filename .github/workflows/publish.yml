@@ -101,8 +101,12 @@ jobs:
             echo "线上还没有 _meta.json（首次发布）—— 跳过单调性检查"
           else
             echo "::error::读不到线上 _meta.json（HTTP $code，基准地址 $base）—— 失败关闭"
-            echo "如果 SITE_BASE_URL 填错了：Settings → Secrets and variables → Actions → Variables"
-            echo "正确值应当形如 https://vivid.verymerry.cc（不带结尾斜杠）"
+            echo
+            echo "诊断：403/503 通常是 Cloudflare 的机器人防护拦了 CI 的出口 IP（不是脚本问题）。"
+            echo "--- 响应头 ---"
+            curl -sS -m 20 -D - -o /dev/null "$meta_url" 2>/dev/null | sed -n '1,15p' || true
+            echo "--- 响应体前 300 字符 ---"
+            head -c 300 /tmp/live-meta.json 2>/dev/null; echo
             exit 1
           fi
 
@@ -246,6 +250,9 @@ jobs:
               echo "  ✓ $url"
             else
               echo "  ✗ $url → HTTP $code"
+              curl -sS -m 20 -D /tmp/smoke-headers -o /tmp/smoke-body "$url" 2>/dev/null || true
+              sed -n '1,10p' /tmp/smoke-headers 2>/dev/null | sed 's/^/      /' || true
+              echo "      响应体：$(head -c 200 /tmp/smoke-body 2>/dev/null | tr '\n' ' ')"
               failed+=("$url → HTTP $code")
             fi
           done
