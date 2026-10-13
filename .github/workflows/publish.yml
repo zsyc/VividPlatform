@@ -192,6 +192,16 @@ jobs:
             echo "- 本次部署：${url:-（日志里没解析到 URL，见上方输出）}"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: 断言这次是生产部署（Direct Upload 项目没有控制台开关）
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          curl -sS -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$CF_PROJECT/deployments?per_page=1" \
+            | ./scripts/check-deployment-is-production.py
+
   smoke:
     needs: [build, deploy]
     runs-on: ubuntu-latest
