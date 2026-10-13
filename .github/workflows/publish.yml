@@ -69,6 +69,15 @@ jobs:
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
           default_branch="${{ github.event.repository.default_branch }}"
+          # 只取 tag 的克隆里可能没有 origin/<branch>，缺了就补取一次（否则 merge-base 会报
+          # "Not a valid object name" 而不是给出可达性结论）
+          if ! git rev-parse --verify --quiet "refs/remotes/origin/$default_branch" >/dev/null; then
+            git fetch --no-tags origin "+refs/heads/$default_branch:refs/remotes/origin/$default_branch" 2>/dev/null || true
+          fi
+          if ! git rev-parse --verify --quiet "refs/remotes/origin/$default_branch" >/dev/null; then
+            echo "::error::拿不到 origin/$default_branch 的引用，无法验证可达性 —— 失败关闭"
+            exit 1
+          fi
           if git merge-base --is-ancestor "$sha" "origin/$default_branch"; then
             echo "OK：$sha 在 $default_branch 的历史上"
           else
@@ -80,9 +89,22 @@ jobs:
         run: |
           set -euo pipefail
           base="${SITE_BASE_URL:-https://${CF_WORKER}.${CF_ACCOUNT_SUBDOMAIN}.workers.dev}"
-          echo "线上基准：$base/_meta.json"
-          curl -sS -m 20 "$base/_meta.json" 2>/dev/null \
-            | ./scripts/check-version-monotonic.py "${{ github.ref_name }}"
+          base="${base%/}"                     # 容忍变量里多写的结尾斜杠
+          meta_url="$base/_meta.json"
+          echo "SITE_BASE_URL 变量值：'${SITE_BASE_URL:-（未设置，用兜底）}'"
+          echo "线上基准：$meta_url"
+          code="$(curl -sS -m 20 -o /tmp/live-meta.json -w '%{http_code}' "$meta_url" 2>/dev/null || echo 000)"
+          echo "HTTP $code"
+          if [ "$code" = "200" ]; then
+            ./scripts/check-version-monotonic.py "${{ github.ref_name }}" < /tmp/live-meta.json
+          elif [ "$code" = "404" ]; then
+            echo "线上还没有 _meta.json（首次发布）—— 跳过单调性检查"
+          else
+            echo "::error::读不到线上 _meta.json（HTTP $code，基准地址 $base）—— 失败关闭"
+            echo "如果 SITE_BASE_URL 填错了：Settings → Secrets and variables → Actions → Variables"
+            echo "正确值应当形如 https://vivid.verymerry.cc（不带结尾斜杠）"
+            exit 1
+          fi
 
       - name: 站点目录消失必须带 [remove]
         run: |
