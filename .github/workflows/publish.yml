@@ -1,0 +1,307 @@
+# VividPlatform 发布流水线
+#
+# 只有两种触发方式：
+#   1. push 一个 publish-vYYYY.MM.DD.N 的 Tag —— 正常发布
+#   2. 手工 workflow_dispatch 选 rollback —— 回滚（永不重推旧 Tag）
+# 普通提交到 main 不触发任何部署。
+name: publish
+
+on:
+  push:
+    tags:
+      - 'publish-v*'
+  workflow_dispatch:
+    inputs:
+      action:
+        description: '要做什么'
+        type: choice
+        required: true
+        default: rollback
+        options:
+          - rollback
+      target:
+        description: '回滚目标：留空 = 上一个生产部署；或填部署 id；或填发布 tag'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+# 同一组内不并发：宁可排队，也不要让旧的部署覆盖新的
+concurrency:
+  group: publish-static
+  cancel-in-progress: false
+
+env:
+  CF_PROJECT: vividplatform                      # Cloudflare Pages 项目名（Direct Upload，阶段 D 创建）
+  DEPLOY_BRANCH: main                            # 必须等于 Pages 项目的 production branch
+  SITE_BASE_URL: ${{ vars.SITE_BASE_URL }}       # 例 https://vivid.verymerry.cc；留空则用 <project>.pages.dev
+
+jobs:
+  validate-tag:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Tag 名必须匹配 publish-vYYYY.MM.DD.N
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if printf '%s' "$TAG" | grep -Eq '^publish-v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$'; then
+            echo "Tag 名合法：$TAG"
+          else
+            echo "::error::Tag「$TAG」不符合 ^publish-vYYYY.MM.DD.N\$ —— fail closed，不发布"
+            exit 1
+          fi
+
+      - name: Tag 指向的 commit 必须能追溯到默认分支
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          default_branch="${{ github.event.repository.default_branch }}"
+          if git merge-base --is-ancestor "$sha" "origin/$default_branch"; then
+            echo "OK：$sha 在 $default_branch 的历史上"
+          else
+            echo "::error::$sha 不在 $default_branch 的历史上 —— 只能发布已合并的提交"
+            exit 1
+          fi
+
+      - name: 版本号必须大于线上已发布版本
+        run: |
+          set -euo pipefail
+          base="${SITE_BASE_URL:-https://${CF_PROJECT}.pages.dev}"
+          echo "线上基准：$base/_meta.json"
+          curl -sS -m 20 "$base/_meta.json" 2>/dev/null \
+            | ./scripts/check-version-monotonic.py "${{ github.ref_name }}"
+
+      - name: 站点目录消失必须带 [remove]
+        run: |
+          set -euo pipefail
+          tag="${{ github.ref_name }}"
+          prev="$(git tag --list 'publish-v*' --sort=-v:refname | grep -vx "$tag" | head -1 || true)"
+          if [ -z "$prev" ]; then
+            echo "没有任何更早的发布 Tag（第一次发布）—— 跳过删除检查"
+            exit 0
+          fi
+          echo "上一个发布 Tag：$prev"
+          git ls-tree -r --name-only "$prev" -- sites | awk -F/ 'NF>=4 {print $2"/"$3}' | sort -u > /tmp/prev_sites.txt
+          git ls-tree -r --name-only HEAD -- sites | awk -F/ 'NF>=4 {print $2"/"$3}' | sort -u > /tmp/cur_sites.txt
+          removed="$(comm -23 /tmp/prev_sites.txt /tmp/cur_sites.txt || true)"
+          if [ -z "$removed" ]; then
+            echo "没有站点目录消失"
+            exit 0
+          fi
+          echo "相对 $prev 消失的站点目录："
+          printf '  %s\n' "$removed"
+          if git log -1 --format=%B HEAD | grep -qF '[remove]'; then
+            echo "commit 信息含 [remove]，确认是有意删除 —— 放行"
+          else
+            echo "::error::有站点目录消失，但 commit 信息里没有 [remove] —— 拒绝发布"
+            exit 1
+          fi
+
+  build:
+    needs: validate-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: 打包 dist/
+        run: ./scripts/build-dist.sh --tag "${{ github.ref_name }}"
+
+      - name: 校验 dist/（文件级，失败关闭）
+        run: ./scripts/validate-site.sh --root dist --tag "${{ github.ref_name }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 14
+
+      - name: 构建信息写进 Job Summary
+        run: |
+          {
+            echo "## 构建 ${{ github.ref_name }}"
+            echo
+            echo '```json'
+            cat dist/_meta.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      previous_id: ${{ steps.previous.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: 记下当前生产部署 id（失败时回滚要用）
+        id: previous
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          url="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$CF_PROJECT/deployments?per_page=20"
+          prev="$(curl -sS -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$url" \
+            | ./scripts/pick-previous-deployment.py || true)"
+          prev="$(printf '%s' "$prev" | tr -d '\r\n')"
+          echo "id=$prev" >> "$GITHUB_OUTPUT"
+          if [ -n "$prev" ]; then
+            echo "当前生产部署：${prev:0:8}"
+          else
+            echo "项目还没有生产部署（首次发布）—— 失败时没有可回退的版本"
+          fi
+
+      - name: 部署到 Cloudflare Pages（Direct Upload，生产分支）
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          tag="${{ github.ref_name }}"
+          set -o pipefail
+          npx --yes wrangler@4 pages deploy dist \
+            --project-name "$CF_PROJECT" \
+            --branch "$DEPLOY_BRANCH" \
+            --commit-hash "${{ github.sha }}" \
+            --commit-message "$tag" | tee /tmp/deploy.log
+          url="$(grep -Eo 'https://[a-zA-Z0-9._-]+\.pages\.dev' /tmp/deploy.log | tail -1 || true)"
+          {
+            echo "## 部署完成 $tag"
+            echo
+            echo "- commit：\`${{ github.sha }}\`"
+            echo "- 本次部署：${url:-（日志里没解析到 URL，见上方输出）}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  smoke:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: 每个 URL 返回 200（每个重试 3 次，间隔 10 秒）
+        run: |
+          set -euo pipefail
+          base="${SITE_BASE_URL:-https://${CF_PROJECT}.pages.dev}"
+          echo "冒烟目标：$base"
+          mapfile -t urls < <(./scripts/smoke-paths.py dist/_meta.json)
+          echo "待检查 ${#urls[@]} 个 URL"
+          failed=()
+          for p in "${urls[@]}"; do
+            url="$base$p"
+            code=""
+            for attempt in 1 2 3; do
+              code="$(curl -o /dev/null -sS -m 20 -w '%{http_code}' "$url" 2>/dev/null || echo 000)"
+              if [ "$code" = "200" ]; then break; fi
+              echo "  第 $attempt 次 $url → $code，10 秒后重试"
+              sleep 10
+            done
+            if [ "$code" = "200" ]; then
+              echo "  ✓ $url"
+            else
+              echo "  ✗ $url → HTTP $code"
+              failed+=("$url → HTTP $code")
+            fi
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            {
+              echo "## 冒烟检查失败"
+              echo
+              echo "以下 URL 重试 3 次仍不是 200："
+              echo
+              for f in "${failed[@]}"; do echo "- \`$f\`"; done
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::冒烟检查失败，将自动回滚到上一个生产部署"
+            exit 1
+          fi
+          {
+            echo "## 冒烟检查通过"
+            echo
+            echo "${#urls[@]} 个 URL 全部返回 200。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  auto-rollback:
+    # 冒烟失败 → 自动回到上一个成功的生产部署（决策 #4）
+    needs: [deploy, smoke]
+    if: failure() && needs.deploy.outputs.previous_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 回滚到上一个生产部署
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: ./scripts/rollback-deployment.sh --deployment-id "${{ needs.deploy.outputs.previous_id }}"
+
+      - name: 说明结果
+        if: always()
+        run: |
+          {
+            echo "## 已自动回滚"
+            echo
+            echo "\`${{ github.ref_name }}\` 的冒烟检查失败，已回滚。"
+            echo
+            echo "- 回滚到的部署：\`${{ needs.deploy.outputs.previous_id }}\`"
+            echo "- 失败详情：见上面 smoke job 的 Job Summary（重试 3 次仍非 200 的 URL 都在那里）"
+            echo "- 该 Tag 的代码仍在 main 的历史上；修好后用**新 Tag** 重发，不要重推这个 Tag"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rollback:
+    # 手工回滚入口（决策 #5）：GitHub → Actions → publish → Run workflow
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 回滚
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TARGET:-}" ]; then
+            echo "未指定目标 —— 回退到上一个生产部署"
+            ./scripts/rollback-deployment.sh --previous
+          elif printf '%s' "$TARGET" | grep -Eq '^publish-v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$'; then
+            echo "目标是发布 Tag：$TARGET"
+            ./scripts/rollback-deployment.sh --tag "$TARGET"
+          else
+            echo "目标是部署 id：$TARGET"
+            ./scripts/rollback-deployment.sh --deployment-id "$TARGET"
+          fi
+
+      - name: 列出最近的生产部署
+        if: always()
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: ./scripts/rollback-deployment.sh --list || true
