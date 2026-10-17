@@ -61,7 +61,7 @@ curl -o /dev/null -w '%{http_code}\n' https://vivid.verymerry.cc/<类型>/<名�
 ### 回滚
 
 **网页方式（推荐，本机不需要凭据）**
-Actions → `publish` → `Run workflow` → `mode` 选 `rollback`：
+Actions → `publish` → `Run workflow` → `action` 选 `rollback`：
 - `target` 留空 → 回到上一个版本
 - `target` 填 Tag（如 `publish-v2026.10.13.3`）→ 精确回滚到那一版
 - `target` 填 version id → 按版本号回滚
