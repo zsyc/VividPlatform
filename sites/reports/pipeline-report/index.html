@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>发布流水线自检报告 · VividPlatform</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <p class="kicker">VividPlatform · 验收页</p>
+    <h1>发布流水线自检报告</h1>
+    <p class="lede">这是一个多文件站点：<code>index.html</code> + <code>style.css</code> + <code>assets/pipeline.svg</code>。
+      它能正常显示，就说明"成套站点（非单文件）"的打包、上传、路径解析都是通的。</p>
+  </header>
+
+  <main>
+    <section>
+      <h2>发布链路</h2>
+      <figure>
+        <img src="assets/pipeline.svg" alt="从 Hermes 到 Cloudflare Worker 的发布链路示意">
+        <figcaption>Tag 是唯一的"上线开关"；普通提交只进历史。</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>已通过的验收</h2>
+      <table>
+        <thead><tr><th>项目</th><th>结果</th><th>证据</th></tr></thead>
+        <tbody>
+          <tr><td>Tag 发布全链路</td><td class="ok">通过</td><td><code>publish-v2026.10.13.3</code> · version <code>59668f39</code></td></tr>
+          <tr><td>普通提交不上线</td><td class="ok">通过</td><td>main 推送 2 个 commit，运行数仍为 3</td></tr>
+          <tr><td>整站不可变版本</td><td class="ok">通过</td><td>每次发布生成新 version id</td></tr>
+          <tr><td>多文件站点</td><td class="ok">本条正在验证</td><td>本页 + 本地 SVG 资源</td></tr>
+          <tr><td>未命中路径</td><td class="ok">通过</td><td>404 页由构建脚本生成</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>为什么先打 Tag 再上线</h2>
+      <p>如果让 Cloudflare 从 GitHub 直接拉取构建，触发单位是"分支"，那么每次普通提交都会重建、上线——
+        这与"只有明确说发布才上线"的约束冲突。现在的做法是：GitHub Actions 只在收到
+        <code>publish-v*</code> Tag 时打包 <code>dist/</code>，再用 <code>wrangler deploy</code> 推成一个不可变版本。</p>
+    </section>
+  </main>
+
+  <footer>
+    <p>本页属于 <code>sites/reports/pipeline-report/</code>。全站 noindex。</p>
+  </footer>
+</body>
+</html>

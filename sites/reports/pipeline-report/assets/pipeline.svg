@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 200" width="820" height="200" role="img" aria-label="发布链路：Hermes 到 GitHub 到 Actions 到 Worker">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#6ea8fe"/>
+    </marker>
+    <style>
+      .box { fill:#171a21; stroke:#2b3240; stroke-width:1.5; }
+      .t { fill:#e6e9ef; font-family:"PingFang SC","Microsoft YaHei",sans-serif; font-size:14px; font-weight:600; }
+      .s { fill:#9aa3b2; font-family:"PingFang SC","Microsoft YaHei",sans-serif; font-size:11.5px; }
+      .l { stroke:#6ea8fe; stroke-width:1.6; fill:none; marker-end:url(#a); }
+      .tag { fill:#6ea8fe; font-family:ui-monospace,monospace; font-size:10.5px; }
+    </style>
+  </defs>
+
+  <rect class="box" x="14"  y="62" width="150" height="66" rx="9"/>
+  <text class="t" x="89"  y="90"  text-anchor="middle">Hermes</text>
+  <text class="s" x="89"  y="110" text-anchor="middle">写内容 / 打 Tag</text>
+
+  <rect class="box" x="222" y="62" width="150" height="66" rx="9"/>
+  <text class="t" x="297" y="90"  text-anchor="middle">GitHub</text>
+  <text class="s" x="297" y="110" text-anchor="middle">main + Tag</text>
+
+  <rect class="box" x="430" y="62" width="170" height="66" rx="9"/>
+  <text class="t" x="515" y="90"  text-anchor="middle">GitHub Actions</text>
+  <text class="s" x="515" y="110" text-anchor="middle">校验 → 打包 dist/</text>
+
+  <rect class="box" x="658" y="62" width="148" height="66" rx="9"/>
+  <text class="t" x="732" y="90"  text-anchor="middle">Cloudflare</text>
+  <text class="s" x="732" y="110" text-anchor="middle">Worker + 静态资源</text>
+
+  <path class="l" d="M168,95 H218"/>
+  <path class="l" d="M376,95 H426"/>
+  <path class="l" d="M604,95 H654"/>
+
+  <text class="tag" x="472" y="52" text-anchor="middle">wrangler deploy</text>
+  <text class="tag" x="297" y="152" text-anchor="middle">push publish-v*</text>
+  <text class="s"  x="515" y="168" text-anchor="middle">版本不可变 · 可回滚</text>
+  <text class="s"  x="89"  y="152" text-anchor="middle">普通提交不上线</text>
+</svg>
