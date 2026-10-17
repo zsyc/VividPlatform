@@ -122,7 +122,13 @@ bash scripts/rollback-worker.sh --tag publish-v2026.10.13.3
 - [x] 发布流水线（`.github/workflows/publish.yml`）
 - [x] Cloudflare Worker 与自定义域名 `vivid.verymerry.cc`（已能访问）
 - [x] 首次发布：`publish-v2026.10.13.3` → version `59668f39`，全链路绿
-- [ ] 回滚演练
-- [ ] 第二个站点（多文件）验证"新增不影响现有站点"
-- [ ] 删除演练（`[remove]` 闸门）
-- [ ] 非法 Tag 在 CI 中 fail-closed
+- [x] 回滚演练（2026-10-17）：
+      `--previous` → 回到 `manual-first-upload`/`e0e85b69`（整站快照回滚，新站点内容一并消失）；
+      `--tag publish-v2026.10.13.3` → 精确回到 `59668f39`
+- [x] 第二个站点（多文件）：`reports/pipeline-report`（HTML + CSS + SVG），发布 `publish-v2026.10.17.1`
+      后 `/reports/pipeline-report/`、`style.css`(text/css)、`assets/pipeline.svg`(image/svg+xml) 全 200，
+      `/tools/hello/` 保留
+- [x] 删除演练（2026-10-17）：不带 `[remove]` 的删除 commit 在 CI 被 step 6 拒绝（`build/deploy/smoke` 全 skipped，
+      线上不受影响）；加 `[remove]` 后发布 `publish-v2026.10.17.3` 通过，`/reports/pipeline-report/` 变 404，
+      `/tools/hello/` 仍 200，首页列表同步移除
+- [ ] 非法 Tag 格式在 CI 中 fail-closed（本地 8/8 已验；CI 侧会留一个永久垃圾 Tag，故未执行）
