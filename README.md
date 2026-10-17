@@ -22,13 +22,83 @@ Hermes → GitHub → GitHub Actions → 部署平台
 - 部署单位是 Worker 的**版本（version）**：每次发布生成一个不可变版本。
 - 回滚命令是 `wrangler rollback <version-id>`（按发布 Tag 找版本）；不是 Pages 的部署回滚。
 - HTTP 层不依赖 Cloudflare 专有能力，将来换到国内服务器只需替换适配层。
-未来目标：国内 Linux 服务器（SSH 上传 + 切版本，域名与 HTTPS 单独处理）。
+  未来目标：国内 Linux 服务器（SSH 上传 + 切版本，域名与 HTTPS 单独处理）。
+
+发布的 6 个 job：
+
+| job | 作用 | 失败后果 |
+| --- | --- | --- |
+| `validate-tag` | Tag 格式、commit 在 main、版本递增、`[remove]` 闸门 | 不部署 |
+| `build` | `scripts/build-dist.sh` 打包出 `dist/` | 不部署 |
+| `deploy` | `wrangler deploy --message <tag>` | 不部署 |
+| `smoke` | 部署后逐路径检查状态码 | 触发自动回滚 |
+| `rollback` | 手动触发的回滚入口（`workflow_dispatch`） | — |
+| `auto-rollback` | `smoke` 失败时自动回到上一版 | — |
+
+## 日常操作
+
+### 发布
+
+```bash
+cd /opt/data/projects/VividPlatform
+# 1. 内容改动提交到 main 并推送（这一步不会上线）
+git add -A && git commit -m "..." && git push origin main
+# 2. 打发布 Tag 并推送（这一步才会上线）
+git tag publish-v2026.10.17.1
+git push origin publish-v2026.10.17.1
+```
+
+然后到 Actions 看 `publish` 工作流。6 个 job 全绿 = 发布完成。
+
+### 验证线上
+
+```bash
+curl -s https://vivid.verymerry.cc/_meta.json          # tag / commit / built_at
+curl -o /dev/null -w '%{http_code}\n' https://vivid.verymerry.cc/
+curl -o /dev/null -w '%{http_code}\n' https://vivid.verymerry.cc/<类型>/<名称>/
+```
+
+### 回滚
+
+**网页方式（推荐，本机不需要凭据）**
+Actions → `publish` → `Run workflow` → `mode` 选 `rollback`：
+- `target` 留空 → 回到上一个版本
+- `target` 填 Tag（如 `publish-v2026.10.13.3`）→ 精确回滚到那一版
+- `target` 填 version id → 按版本号回滚
+
+**本地方式（需要 `CLOUDFLARE_API_TOKEN` 环境变量）**
+
+```bash
+bash scripts/rollback-worker.sh --list        # 看所有版本
+bash scripts/rollback-worker.sh --previous    # 回上一版
+bash scripts/rollback-worker.sh --tag publish-v2026.10.13.3
+```
+
+### 删除站点
+
+删掉站点目录后正常提交，**并在 commit message 里写 `[remove]`**（`validate-tag` 会检查这个闸门），然后打 Tag 发布。整站重新部署后该站点即消失，其他站点不受影响。
+
+## 已知坑（重开会踩，务必记住）
+
+1. **Bot Fight Mode 必须保持关闭**。Free 计划下它会对 GitHub runner 的出口 IP 发 JS 挑战（`cf-mitigated: challenge`），`curl` 永远解不了 → `validate-tag` 读线上 `_meta.json` 得到 403，发布卡死。
+   它无法按主机名/路径配置，也不能用 WAF 规则开白名单；`Application security → Settings → Bot traffic`。
+2. **Security Events 在 Free 计划是抽样日志**：查不到事件 ≠ 没被拦。
+3. **控制台报 `API Request Failed: .../firewall/ua_rules/usage (undefined)` 是假失败**：刷新后确认状态，保存通常已生效。
+4. **重跑不需要发新 Tag**：Actions → 该 run → `Re-run all jobs`，Tag 不变（不违反 Tag 不可变）。
 
 ## 发布约定
 
-- 发布 Tag 形如 `publish-vYYYY.MM.DD.N`，例如 `publish-v2026.10.12.1`。
+- 发布 Tag 形如 `publish-vYYYY.MM.DD.N`，例如 `publish-v2026.10.17.1`。
 - Tag 不可变：不覆盖、不删除。回滚走部署平台的 rollback 接口，而不是重推旧 Tag。
 - 删除内容同样走一次正常发布：在新 Tag 的 commit 里删掉文件，整站重新部署。
+
+## 仓库配置（名字固定，流水线按名读取）
+
+| 类型 | 名称 | 值 |
+| --- | --- | --- |
+| Secret | `CLOUDFLARE_API_TOKEN` | Cloudflare token，权限 `Developer Platform → Workers → Editor` |
+| Secret | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare 账户 ID |
+| Variable | `SITE_BASE_URL` | `https://vivid.verymerry.cc` |
 
 ## 目录
 
@@ -51,4 +121,8 @@ Hermes → GitHub → GitHub Actions → 部署平台
 - [x] 打包与校验脚本（`scripts/`）
 - [x] 发布流水线（`.github/workflows/publish.yml`）
 - [x] Cloudflare Worker 与自定义域名 `vivid.verymerry.cc`（已能访问）
-- [ ] 首次发布（推第一个 `publish-v*` Tag）与回滚演练
+- [x] 首次发布：`publish-v2026.10.13.3` → version `59668f39`，全链路绿
+- [ ] 回滚演练
+- [ ] 第二个站点（多文件）验证"新增不影响现有站点"
+- [ ] 删除演练（`[remove]` 闸门）
+- [ ] 非法 Tag 在 CI 中 fail-closed

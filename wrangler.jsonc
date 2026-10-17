@@ -5,6 +5,9 @@
 {
   "name": "vividplatform",
   "compatibility_date": "2026-10-13",
+  // 关掉每个版本的随机预览域名：本站全站 noindex，不需要预览入口，
+  // 也避免未发布内容通过预览 URL 被外部拿到（同时消除 deploy 时的 WARNING）。
+  "preview_urls": false,
   "assets": {
     "directory": "./dist",
     // 未匹配到资源时返回 404.html（由 scripts/build-dist.sh 生成）
