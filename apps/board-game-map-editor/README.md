@@ -9,19 +9,58 @@
 - 线上内容目录：`sites/tool/board-game-map-editor/`（由本项目的构建命令生成）
 - 设计与验收计划：[`docs/board-game-map-editor-plan.md`](docs/board-game-map-editor-plan.md)
 
-## 安装与启动
+## 在新电脑上运行测试版
 
-要求 Node.js 20+（本项目在 Node 20.11 / npm 10 上验证）。
+要求 Node.js 20+（本项目在 Node 20.11 / npm 10 上验证）和 Git。仓库是私有的，需要配置 SSH key，或使用 HTTPS + GitHub Token。
+
+### 开发模式
 
 ```bash
+git clone git@github.com:zsyc/VividPlatform.git
+cd VividPlatform
+
+# 当前测试分支；合并到 main 后直接使用 main
+git switch feat/board-game-map-editor
+
 cd apps/board-game-map-editor
-npm install
+npm ci
 npm run dev
 ```
 
-终端会打印本地地址（通常是 `http://localhost:5173/`）。
+终端会打印本地地址，通常是 `http://localhost:5173/`。
 
-### 构建与检查
+`npm ci` 会严格按照已提交的 `package-lock.json` 安装依赖，适合新电脑和 CI；日常增加依赖时才使用 `npm install`。
+
+### 局域网访问
+
+```bash
+npm run dev -- --host 0.0.0.0
+```
+
+同一局域网的设备访问终端打印的 Network 地址，例如：
+
+```
+http://192.168.1.20:5173/
+```
+
+Windows 首次可能弹出防火墙提示，需要允许 Node.js 访问。
+
+### 只运行已构建版本（不需要 Node 构建）
+
+仓库中也提交了构建后的静态站点，可以直接用任意静态文件服务器打开：
+
+```bash
+git clone git@github.com:zsyc/VividPlatform.git
+cd VividPlatform/sites/tool/board-game-map-editor
+
+python -m http.server 8080
+```
+
+然后打开 `http://localhost:8080/`。
+
+不要直接双击 `index.html`：页面使用 ES Module 和相对资源路径，必须通过 HTTP 服务访问。
+
+### 检查与构建
 
 ```bash
 npm run typecheck   # vue-tsc
@@ -39,6 +78,8 @@ sites/tool/board-game-map-editor/
 
 发布平台仍然保持“零构建”：`scripts/build-dist.sh` 只拷贝 `sites/`，不会安装 Node 依赖。
 所以**修改源码后必须重新执行 `npm run build`，并把生成的站点文件一起提交**。
+
+分支推送不会触发任何部署；测试版只能在本地按上面的方式运行。正式上线仍走根 README 描述的合并 `main` + 发布 Tag 流程。
 
 ## 基本操作
 
@@ -70,6 +111,14 @@ sites/tool/board-game-map-editor/
 
 编辑后约 0.5 秒写入 `localStorage`（键名 `bgme.map.v1`，视图另存为 `bgme.viewport.v1`）。
 刷新页面会恢复地图和视图。清空浏览器站点数据会丢失自动保存，重要地图请导出 JSON 留档。
+
+`localStorage` 按访问地址隔离。开发版、静态版和线上版的地址不同，数据不会互通：
+
+- 开发版：`http://localhost:5173/`
+- 本地静态版：`http://localhost:8080/`
+- 线上版：`https://vivid.verymerry.cc/tool/board-game-map-editor/`
+
+换电脑、换端口或换访问方式时，请先在旧地址「导出」JSON，再到新地址「导入」。
 
 ## 数据格式
 
