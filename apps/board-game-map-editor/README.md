@@ -7,6 +7,7 @@
 - 自动保存：浏览器 `localStorage`
 - 发布位置：`https://vivid.verymerry.cc/tool/board-game-map-editor/`
 - 线上内容目录：`sites/tool/board-game-map-editor/`（由本项目的构建命令生成）
+- 设计与验收计划：[`docs/board-game-map-editor-plan.md`](docs/board-game-map-editor-plan.md)
 
 ## 安装与启动
 
