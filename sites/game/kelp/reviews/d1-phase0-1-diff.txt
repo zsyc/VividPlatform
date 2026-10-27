@@ -1,0 +1,83 @@
+# D1 §0/§1 变更证据（diff）
+时间: 2026-10-25T06:43:03+00:00
+
+## 1. 版本库基线
+git toplevel: /opt/data/projects/VividPlatform
+当前分支: main
+说明: sites/game/kelp 在父仓库中处于未跟踪状态，没有可用于 git diff 的历史基线；
+      因此用 git status + git ls-files 记录跟踪状态，再用 sha256/mtime 记录文件内容是否发生变化。
+
+## 2. git status（本目录）
+  命令: git status --porcelain -uall -- .   （在 sites/game/kelp 下执行）
+?? sites/game/kelp/AGENTS.md
+?? sites/game/kelp/DECISIONS.md
+?? sites/game/kelp/DESIGN.md
+?? sites/game/kelp/HANDOFF.md
+?? sites/game/kelp/REQUIREMENTS.md
+?? sites/game/kelp/design/ui-d0/visual-constraints.md
+?? sites/game/kelp/docs/SPIKE-engine.md
+?? sites/game/kelp/docs/ux/board-and-hud.md
+?? sites/game/kelp/docs/ux/edge-cases-and-acceptance.md
+?? sites/game/kelp/docs/ux/kanban-loop.png
+?? sites/game/kelp/docs/ux/octopus-turn.md
+?? sites/game/kelp/docs/ux/player-flow.md
+?? sites/game/kelp/docs/ux/shark-turn.md
+?? sites/game/kelp/docs/ux/style-drafts/01-three-directions.png
+?? sites/game/kelp/docs/ux/style-drafts/01-three-directions.svg
+?? sites/game/kelp/docs/ux/style-drafts/02-tidal-specimen-octopus.png
+?? sites/game/kelp/docs/ux/style-drafts/02-tidal-specimen-octopus.svg
+?? sites/game/kelp/docs/ux/style-drafts/03-living-table-preview.png
+?? sites/game/kelp/docs/ux/style-drafts/03-living-table.html
+?? sites/game/kelp/docs/ux/style-drafts/04-living-table-v2.html
+?? sites/game/kelp/docs/ux/style-drafts/04-living-table-v2.png
+?? sites/game/kelp/docs/ux/style-drafts/05-living-table-v3.html
+?? sites/game/kelp/docs/ux/style-drafts/05-living-table-v3.png
+?? sites/game/kelp/docs/ux/style-drafts/05-living-table-v4.html
+?? sites/game/kelp/docs/ux/style-drafts/05-living-table-v4.png
+?? sites/game/kelp/docs/ux/style-drafts/UI-R0-review.txt
+?? "sites/game/kelp/docs/ux/wireframes/01-proportions-\344\270\242\345\274\203.png"
+?? sites/game/kelp/docs/ux/wireframes/01-proportions.svg
+?? sites/game/kelp/docs/ux/wireframes/02-seat-view.png
+?? sites/game/kelp/docs/ux/wireframes/02-seat-view.svg
+?? sites/game/kelp/docs/ux/wireframes/03-seat-view-piles.png
+?? sites/game/kelp/docs/ux/wireframes/03-seat-view-piles.svg
+?? sites/game/kelp/docs/ux/wireframes/04-octopus-seat.png
+?? sites/game/kelp/docs/ux/wireframes/04-octopus-seat.svg
+?? sites/game/kelp/docs/ux/wireframes/04-shark-seat.png
+?? sites/game/kelp/docs/ux/wireframes/04-shark-seat.svg
+?? sites/game/kelp/engine/.gitkeep
+?? sites/game/kelp/engine/kelp-engine.js
+?? sites/game/kelp/package.json
+?? sites/game/kelp/plans/D1.md
+?? sites/game/kelp/reviews/.gitkeep
+?? sites/game/kelp/reviews/d1-phase0-1-diff.txt
+?? sites/game/kelp/scripts/.gitkeep
+?? sites/game/kelp/web/animation/.gitkeep
+?? sites/game/kelp/web/assets/.gitkeep
+?? sites/game/kelp/web/voice/.gitkeep
+  （空表示本目录下所有文件都未被 Git 跟踪，见下一节）
+
+## 3. git ls-files（本目录被跟踪的文件数）
+  跟踪文件数: 0
+
+## 4. 白名单文件的内容指纹（sha256，无内容改动 = 本阶段没有需要落地的 diff）
+  3ca9d4afd21425087cf31893b8f9f63c81b0b8408db5e343ca76e5f8aa26ab9a  package.json  (bytes=23, mtime=2026-10-19T15:06:33+00:00)
+  e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  engine/.gitkeep  (bytes=0, mtime=2026-10-19T15:06:33+00:00)
+  e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  web/animation/.gitkeep  (bytes=0, mtime=2026-10-19T15:06:33+00:00)
+  e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  web/voice/.gitkeep  (bytes=0, mtime=2026-10-19T15:06:33+00:00)
+  e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  scripts/.gitkeep  (bytes=0, mtime=2026-10-19T15:06:33+00:00)
+  e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  reviews/.gitkeep  (bytes=0, mtime=2026-10-19T15:06:33+00:00)
+
+## 5. 阶段白名单文件是否被本阶段改动
+  AGENTS.md / DESIGN.md / plans/D1.md 均属 §0 白名单，但 §0 的验收（三文件存在且非空）在开工时已满足，任务书亦明令不得改动 → 未改动。
+  package.json 与 5 个 .gitkeep 属 §1 白名单，§1 验收在开工时已满足（type=module 且无 deps/scripts/lockfile） → 未改动。
+  mtime 全部为 2026-10-19，本次运行（2026-10-25）未写入上述任何文件。
+
+## 6. 本阶段新增文件（仅 reviews/ 下验收产物）
+?? sites/game/kelp/reviews/.gitkeep
+?? sites/game/kelp/reviews/d1-phase0-1-diff.txt
+
+## 7. 未触碰的只读材料
+  /opt/data/reference/kelp13.txt        sha256=d83f65e0f9e229bc9386bdf5fec28eb12fd0eba90af5fb0a862523ab8c935c0d
+  /opt/data/games/kelp-game.html        sha256=652ec326368bec0fa865d3215748a0b3222cc83ed4de0db96669b058f29ac6aa
+  docs/SPIKE-engine.md                  sha256=cb4d6112b316326c9e27dc5e91680a5cca8e3c0179d2dcf79353c468fd28d600

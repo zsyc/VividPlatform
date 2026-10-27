@@ -1,0 +1,27 @@
+{
+  "variant": "night",
+  "source_images": {
+    "octopus": "assets/board-variants/night-octopus.jpg",
+    "shark": "assets/board-variants/night-shark.jpg"
+  },
+  "status": "calibration-draft",
+  "coordinate_space": {
+    "octopus": {"width": 962, "height": 1280},
+    "shark": {"width": 974, "height": 1280}
+  },
+  "anchors_octopus_draft": {
+    "main_board_bounds": {"left": 70, "top": 350, "right": 885, "bottom": 1170, "confidence": "medium"},
+    "player_frame_top": {"left": 118, "top": 80, "right": 844, "bottom": 350, "confidence": "medium"},
+    "player_frame_bottom": {"left": 118, "top": 1170, "right": 844, "bottom": 1245, "confidence": "low"},
+    "zone_dividers": {"vertical_left": 360, "vertical_right": 590, "horizontal": 667, "confidence": "medium"},
+    "current_space_candidate": {"x": 480, "y": 515, "confidence": "medium"},
+    "block_space_candidate": {"x": 480, "y": 667, "confidence": "low"},
+    "shark_den_candidates": [
+      {"x": 163, "y": 165, "confidence": "low"},
+      {"x": 737, "y": 165, "confidence": "low"},
+      {"x": 163, "y": 735, "confidence": "low"},
+      {"x": 737, "y": 735, "confidence": "low"}
+    ]
+  },
+  "calibration_rule": "Draft candidates only. Do not generate art or mark geometry approved until the overlay is checked against both original photos."
+}

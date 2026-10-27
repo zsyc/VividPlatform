@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kelp 对战页</title>
+  <link rel="stylesheet" href="./game.css">
+</head>
+<body>
+  <main id="app">
+    <header class="topbar"><div><span class="eyebrow">KELP / D1.2</span><h1>海藻对战 · 版图适配</h1></div><div class="role-tools"><label for="role">开发视图</label><select id="role"><option value="octopus">章鱼</option><option value="shark">鲨鱼</option></select><button id="reset">重置</button></div></header>
+    <div class="layout"><section class="table"><div class="seat far">对手 <span id="opponent-status"></span></div><svg id="board" role="img" aria-label="Kelp 版图" viewBox="0 0 820 820"></svg><div class="seat near"><span id="self-name">章鱼</span><span id="hand-count"></span></div></section><aside class="rail"><section class="status"><div class="eyebrow">CURRENT STATE</div><h2 id="phase"></h2><p id="summary" aria-live="polite"></p><div class="badges" id="badges"></div></section><section><h3>可操作命令</h3><div id="commands" class="commands"></div></section><section><h3>轨道</h3><div id="tracks" class="tracks"></div></section><section><h3>手牌 / 资源</h3><div id="cards" class="cards"></div></section></aside></div>
+  </main><script type="module" src="./game.js"></script>
+</body></html>

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kelp · 日间版图几何描摹 v2</title>
+<style>
+@font-face{font-family:KelpSC;src:url('../../../design/ui-d0/NotoSansSC.otf') format('opentype');font-display:swap}
+html,body{margin:0;min-width:320px;background:#073e42}body{display:grid;place-items:center;min-height:100vh;padding:18px}.wrap{width:min(94vw,980px);aspect-ratio:1}.board{width:100%;height:100%;display:block}svg text{font-family:KelpSC,"Microsoft YaHei",sans-serif}.outer{fill:#0a4a45;stroke:#b2d48d;stroke-width:3}.inner{fill:#0c5b52;stroke:#183f3c;stroke-width:6}.rock{fill:#415443;stroke:#a8b28a;stroke-width:3}.kelp{fill:#1a6d4e;stroke:#86bc70;stroke-width:3}.exposed{fill:#83c58f;stroke:#d6e6a5;stroke-width:3}.path{fill:none;stroke:#c7dfb1;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}.path-soft{fill:none;stroke:#487f6a;stroke-width:14;stroke-linecap:round;stroke-linejoin:round;opacity:.75}.current{fill:#65b9c0;stroke:#ecf4cf;stroke-width:3}.block{fill:#e5c989;stroke:#634b37;stroke-width:3}.den{fill:#223044;stroke:#ec6f7b;stroke-width:4}.slot{fill:#f4dda1;stroke:#6c5136;stroke-width:2}.value{fill:#f3e1a8;stroke:#26433b;stroke-width:2}.value-text{fill:#243f38;font:800 13px KelpSC;text-anchor:middle;dominant-baseline:middle}.note{fill:#eaf2cc;font:700 10px KelpSC;text-anchor:middle;paint-order:stroke;stroke:#163f3a;stroke-width:4px}.den-text{fill:#ffd9dc;font:900 15px KelpSC;text-anchor:middle;dominant-baseline:middle}.legend{fill:#dcebbd;font:700 12px KelpSC}.legend-line{stroke:#c7dfb1;stroke-width:3;stroke-dasharray:8 8}.legend-box{fill:#65b9c0;stroke:#ecf4cf;stroke-width:2}.legend-slot{fill:#e5c989;stroke:#634b37;stroke-width:2}
+</style>
+</head>
+<body><div class="wrap"><svg class="board" viewBox="0 0 900 900" role="img" aria-label="根据官方日间版图描摹的几何研究稿">
+<rect class="outer" x="24" y="24" width="852" height="852" rx="28"/>
+<path class="inner" d="M58 58 Q450 34 842 58 L842 842 Q450 866 58 842Z"/>
+<!-- nine official zone roles: corners rocky, four kelp bands, central exposed -->
+<path class="rock" d="M72 72 Q165 42 263 72 L286 222 Q193 205 108 270 L72 236Z"/>
+<path class="kelp" d="M280 70 Q450 43 620 70 L602 224 Q450 198 298 224Z"/>
+<path class="rock" d="M637 72 Q735 42 828 72 L828 236 L792 270 Q707 205 614 222Z"/>
+<path class="kelp" d="M74 275 Q47 450 74 625 L270 602 Q245 450 270 298Z"/>
+<path class="exposed" d="M305 278 Q450 240 595 278 Q625 450 595 572 Q450 610 305 572 Q275 450 305 278Z"/>
+<path class="kelp" d="M630 298 Q655 450 630 602 L826 625 Q853 450 826 275Z"/>
+<path class="rock" d="M72 664 Q160 690 286 678 L263 828 Q165 858 72 828Z"/>
+<path class="kelp" d="M298 676 Q450 702 602 676 L620 830 Q450 857 280 830Z"/>
+<path class="rock" d="M614 678 Q740 690 828 664 L828 828 Q735 858 637 828Z"/>
+<!-- official-style path network: embedded channels, not a decorative outer loop -->
+<path class="path-soft" d="M224 246 C258 228 280 220 312 214 M588 214 C620 220 642 228 676 246 M244 292 C270 320 277 350 278 390 M622 292 C596 320 589 350 588 390 M278 510 C277 550 270 580 244 610 M588 510 C589 550 596 580 622 610 M312 686 C280 680 258 672 224 654 M676 654 C642 672 620 680 588 686"/>
+<path class="path" d="M224 246 C258 228 280 220 312 214 M588 214 C620 220 642 228 676 246 M244 292 C270 320 277 350 278 390 M622 292 C596 320 589 350 588 390 M278 510 C277 550 270 580 244 610 M588 510 C589 550 596 580 622 610 M312 686 C280 680 258 672 224 654 M676 654 C642 672 620 680 588 686"/>
+<!-- Current spaces along the actual channels -->
+<g class="current"><rect x="204" y="224" width="28" height="28" rx="3"/></g><g class="current"><rect x="300" y="198" width="28" height="28" rx="3"/></g><g class="current"><rect x="572" y="198" width="28" height="28" rx="3"/></g><g class="current"><rect x="668" y="224" width="28" height="28" rx="3"/></g><g class="current"><rect x="228" y="278" width="28" height="28" rx="3"/></g><g class="current"><rect x="606" y="278" width="28" height="28" rx="3"/></g><g class="current"><rect x="226" y="596" width="28" height="28" rx="3"/></g><g class="current"><rect x="608" y="596" width="28" height="28" rx="3"/></g><g class="current"><rect x="204" y="640" width="28" height="28" rx="3"/></g><g class="current"><rect x="300" y="672" width="28" height="28" rx="3"/></g><g class="current"><rect x="572" y="672" width="28" height="28" rx="3"/></g><g class="current"><rect x="668" y="640" width="28" height="28" rx="3"/></g>
+<!-- Four dens are part of the rocky corners -->
+<g class="den"><rect x="140" y="142" width="46" height="46" rx="9"/><text class="den-text" x="163" y="165">巢</text></g><g class="den"><rect x="714" y="142" width="46" height="46" rx="9"/><text class="den-text" x="737" y="165">巢</text></g><g class="den"><rect x="714" y="712" width="46" height="46" rx="9"/><text class="den-text" x="737" y="735">巢</text></g><g class="den"><rect x="140" y="712" width="46" height="46" rx="9"/><text class="den-text" x="163" y="735">巢</text></g>
+<!-- nine physical block slots, one per zone -->
+<g class="block"><rect class="slot" x="164" y="214" width="62" height="28" rx="4"/><rect class="slot" x="367" y="142" width="66" height="34" rx="4"/><rect class="slot" x="674" y="214" width="62" height="28" rx="4"/><rect class="slot" x="104" y="425" width="66" height="34" rx="4"/><rect class="slot" x="417" y="395" width="66" height="48" rx="5"/><rect class="slot" x="730" y="425" width="66" height="34" rx="4"/><rect class="slot" x="164" y="650" width="62" height="28" rx="4"/><rect class="slot" x="367" y="720" width="66" height="34" rx="4"/><rect class="slot" x="674" y="650" width="62" height="28" rx="4"/></g>
+<!-- Only zone values are retained; no invented UI labels. -->
+<ellipse class="value" cx="450" cy="327" rx="24" ry="14"/><text class="value-text" x="450" y="327">2+</text>
+<ellipse class="value" cx="450" cy="116" rx="24" ry="14"/><text class="value-text" x="450" y="116">4+</text><ellipse class="value" cx="116" cy="450" rx="24" ry="14"/><text class="value-text" x="116" y="450">4+</text><ellipse class="value" cx="784" cy="450" rx="24" ry="14"/><text class="value-text" x="784" y="450">4+</text><ellipse class="value" cx="450" cy="784" rx="24" ry="14"/><text class="value-text" x="450" y="784">4+</text><ellipse class="value" cx="122" cy="122" rx="24" ry="14"/><text class="value-text" x="122" y="122">5+</text><ellipse class="value" cx="778" cy="122" rx="24" ry="14"/><text class="value-text" x="778" y="122">5+</text><ellipse class="value" cx="122" cy="778" rx="24" ry="14"/><text class="value-text" x="122" y="778">5+</text><ellipse class="value" cx="778" cy="778" rx="24" ry="14"/><text class="value-text" x="778" y="778">5+</text>
+<text class="legend" x="72" y="858">几何描摹稿 · 只验证官方版图比例 / 拓扑 / 槽位关系</text><line class="legend-line" x1="610" y1="850" x2="655" y2="850"/><text class="legend" x="665" y="855">鲨鱼路径</text><rect class="legend-box" x="758" y="838" width="20" height="20" rx="2"/><text class="legend" x="785" y="855">Current</text>
+</svg></div></body></html>

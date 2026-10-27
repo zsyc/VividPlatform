@@ -1,0 +1,804 @@
+--- /opt/data/profiles/dev/cache/scratch/before/kelp-engine.js	2026-10-25 10:24:29.925002433 +0000
++++ engine/kelp-engine.js	2026-10-25 10:30:03.484341174 +0000
+@@ -1465,18 +1465,23 @@
+   });
+ 
+   if (block.type === 'octopus') {
++    // 规则书 p.17：逃脱只是「本次未分胜负」；双方剩余对峙牌与第几次对峙要留到下一次打击。
++    const previous = s.confrontation;
+     s.confrontation = {
+-      round: 1,
+-      remaining: { octopus: [...CONFRONTATION_COLORS], shark: [...CONFRONTATION_COLORS] },
++      active: true,
++      round: previous ? previous.round : 1,
++      remaining: previous
++        ? previous.remaining
++        : { octopus: [...CONFRONTATION_COLORS], shark: [...CONFRONTATION_COLORS] },
+       chosen: { octopus: null, shark: null },
+       dieValue: die.value,
+-      lastResult: null,
++      lastResult: previous ? previous.lastResult : null,
+     };
+     s.phase = 'confrontation';
+     events.push({
+       type: 'CONFRONTATION_STARTED',
+-      round: 1,
+-      message: '打击到章鱼：进入对峙，双方秘密选择颜色。',
++      round: s.confrontation.round,
++      message: `打击到章鱼：进入对峙（第 ${s.confrontation.round} 次），双方秘密选择颜色。`,
+     });
+     return null;
+   }
+@@ -1627,7 +1632,7 @@
+   const guard = guardPhase(s, ['confrontation']);
+   if (guard) return guard;
+   const confrontation = s.confrontation;
+-  if (!confrontation) return '没有进行中的对峙';
++  if (!confrontation || !confrontation.active) return '没有进行中的对峙';
+   const role = cmd.role;
+   if (role !== 'octopus' && role !== 'shark') return 'role 必须是 octopus 或 shark';
+   if (confrontation.chosen[role]) return '该方已经选择';
+@@ -1675,6 +1680,8 @@
+     outcome: 'escape',
+     message: `对峙第 ${round} 次：章鱼用${COLOR_NAMES[octopusColor]}牌逃脱；双方移除${COLOR_NAMES[octopusColor]}牌。`,
+   });
++  // 本次对峙结束，但剩余牌与「第几次对峙」保留给下一次打击（规则书 p.17：第三次必定成功）。
++  confrontation.active = false;
+   confrontation.round = round + 1;
+   confrontation.chosen = { octopus: null, shark: null };
+ 
+@@ -1855,6 +1862,7 @@
+     octopus: octopusSection,
+     confrontation: s.confrontation
+       ? {
++          active: Boolean(s.confrontation.active),
+           round: s.confrontation.round,
+           remaining: clone(s.confrontation.remaining),
+           selfChoice: s.confrontation.chosen[role],
+@@ -2080,7 +2088,7 @@
+     }
+   }
+ 
+-  if (s.confrontation) {
++  if (s.confrontation && s.confrontation.active) {
+     options.confrontationColors = [...s.confrontation.remaining[role]];
+   }
+ 
+@@ -2168,7 +2176,7 @@
+ 
+   if (phase === 'gameover') return commands;
+ 
+-  if (s.confrontation) {
++  if (s.confrontation && s.confrontation.active) {
+     if (!s.confrontation.chosen[role]) {
+       for (const color of s.confrontation.remaining[role]) {
+         commands.push({
+@@ -2185,6 +2193,10 @@
+   if (s.pendingTrap) {
+     const choices = options.trapChoices || { kind: s.pendingTrap.type, spaces: [], zoneIds: [] };
+     if (choices.kind === 'discard-1-current') {
++      if (choices.spaces.length === 0) {
++        // 场上没有水流骰时陷阱无效果，但必须给出可提交的结算命令，否则阶段无法推进。
++        commands.push({ type: 'RESOLVE_TRAP', choice: {}, label: '场上没有水流骰：确认陷阱无效果' });
++      }
+       for (const space of choices.spaces) {
+         commands.push({
+           type: 'RESOLVE_TRAP',
+--- /opt/data/profiles/dev/cache/scratch/before/kelp-engine.test.js	2026-10-25 10:24:29.925002433 +0000
++++ engine/kelp-engine.test.js	2026-10-25 10:29:56.052289060 +0000
+@@ -71,33 +71,58 @@
+   return draw ? { type: 'OCTOPUS_DRAW' } : null;
+ }
+ 
+-/** 只依据视图提供的候选构造鲨鱼命令。 */
+-function composeSharkCommand(state) {
+-  const view = getView(state, 'shark');
++/** 只依据视图提供的候选构造一条命令；role 决定读谁的视图。 */
++function composeGenericCommand(state, role) {
++  const view = getView(state, role);
+   const commands = view.legalCommands;
+   if (commands.length === 0) return null;
+ 
+-  const order = ['DRAW_AND_ROLL', 'PLACE_CURRENT', 'MOVE', 'SEARCH', 'STRIKE', 'RESOLVE_TRAP', 'CONFRONTATION_CHOICE', 'END_SHARK_TURN'];
+-  for (const type of order) {
+-    const found = commands.find((command) => command.type === type);
+-    if (!found) continue;
+-    const command = { type: found.type };
+-    for (const key of ['spaceId', 'steps', 'direction', 'zoneId', 'role', 'color']) {
+-      if (found[key] !== undefined && found[key] !== null) command[key] = found[key];
+-    }
+-    if (found.type === 'RESOLVE_TRAP') {
+-      const requires = found.requires || {};
+-      if (requires.kind === 'hide-2') {
+-        command.choice = { zoneIds: requires.zoneIds.slice(0, 2).map((item) => item.zoneId) };
+-      } else if (requires.kind === 'discard-2-currents') {
+-        command.choice = { spaceIds: requires.spaces.slice(0, 1).map((item) => item.spaceId) };
+-      } else {
+-        command.choice = {};
+-      }
++  const order = [
++    'DRAW_AND_ROLL',
++    'MOVE',
++    'SEARCH',
++    'STRIKE',
++    'END_SHARK_TURN',
++    'PLACE_CURRENT',
++    'RESOLVE_TRAP',
++    'CONFRONTATION_CHOICE',
++  ];
++  const found = order.map((type) => commands.find((command) => command.type === type)).find(Boolean) || commands[0];
++  const command = { type: found.type };
++  for (const key of ['spaceId', 'steps', 'direction', 'zoneId', 'role', 'color', 'dieId']) {
++    if (found[key] !== undefined && found[key] !== null) command[key] = found[key];
++  }
++  if (found.type === 'RESOLVE_TRAP') {
++    const requires = found.requires || {};
++    if (requires.kind === 'hide-2') {
++      command.choice = { zoneIds: requires.zoneIds.slice(0, 2).map((item) => item.zoneId) };
++    } else if (requires.kind === 'discard-2-currents') {
++      command.choice = { spaceIds: requires.spaces.slice(0, 2).map((item) => item.spaceId) };
++    } else {
++      command.choice = found.choice ? JSON.parse(JSON.stringify(found.choice)) : {};
+     }
+-    return command;
+   }
+-  return { type: commands[0].type };
++  return command;
++}
++
++function composeSharkCommand(state) {
++  return composeGenericCommand(state, 'shark');
++}
++
++/**
++ * 按当前阶段挑一条可推进的命令。
++ * 对峙与陷阱阶段双方都有合法命令，因此两种角色都试一遍，避免自动推进卡死。
++ */
++function nextCommand(state) {
++  const roleOrder = state.activeRole === 'octopus' ? ['octopus', 'shark'] : ['shark', 'octopus'];
++  for (const role of roleOrder) {
++    if (getView(state, role).legalCommands.length === 0) continue;
++    const command = role === 'octopus'
++      ? (composeOctopusCommand(state) || composeGenericCommand(state, 'octopus'))
++      : composeGenericCommand(state, 'shark');
++    if (command) return command;
++  }
++  return null;
+ }
+ 
+ /** 推进至多 steps 条命令，返回 { state, commands }。 */
+@@ -106,10 +131,12 @@
+   const commands = [];
+   for (let index = 0; index < steps; index += 1) {
+     if (state.phase === 'gameover') break;
+-    const command = state.activeRole === 'octopus' ? composeOctopusCommand(state) : composeSharkCommand(state);
++    const command = nextCommand(state);
+     if (!command) break;
+     const result = applyCommand(state, command);
+-    if (result.events.some((event) => event.type === 'COMMAND_REJECTED')) break;
++    if (result.events.some((event) => event.type === 'COMMAND_REJECTED')) {
++      throw new Error(`自动推进被拒：${JSON.stringify(command)} → ${JSON.stringify(result.events)}`);
++    }
+     state = result.state;
+     commands.push(command);
+   }
+@@ -283,3 +310,315 @@
+     assert.ok(Array.isArray(discard.hideCandidates));
+   }
+ });
++
++/* ------------------------------------------------------------------ */
++/* D1 §3/§4 结算集：四食物、饥饿第七格、对峙、陷阱、搜索到章鱼          */
++/* 布阵工具只改 JSON 状态的摆位（zone.blockId / block.zoneId 同步维护）， */
++/* 不复制任何规则判定；结算一律经 applyCommand。                        */
++/* ------------------------------------------------------------------ */
++
++function blockIdOf(state, type, subtype) {
++  const id = Object.keys(state.blocks).find((key) => {
++    const block = state.blocks[key];
++    return block.type === type && (subtype === undefined || block.subtype === subtype);
++  });
++  if (!id) throw new Error(`找不到方块：${type}/${subtype || ''}`);
++  return id;
++}
++
++/** 把 blockId 摆到 zoneId；原方块退回板边，保持 zone.blockId 与 block.zoneId 一致。 */
++function placeBlock(state, zoneId, blockId) {
++  const zone = state.zones.find((item) => item.id === zoneId);
++  if (!zone) throw new Error(`没有区域：${zoneId}`);
++  const block = state.blocks[blockId];
++  const origin = block.zoneId ? state.zones.find((item) => item.id === block.zoneId) : null;
++  if (origin && origin.id !== zoneId && origin.blockId === blockId) origin.blockId = null;
++  const previous = zone.blockId ? state.blocks[zone.blockId] : null;
++  if (previous && previous.id !== blockId) {
++    previous.zoneId = null;
++    previous.location = 'reserve';
++    if (!state.reserve.includes(previous.id)) state.reserve.push(previous.id);
++  }
++  state.reserve = state.reserve.filter((id) => id !== blockId);
++  block.location = 'zone';
++  block.zoneId = zoneId;
++  zone.blockId = blockId;
++  return block;
++}
++
++function blockInZone(state, zoneId) {
++  const zone = state.zones.find((item) => item.id === zoneId);
++  return zone.blockId ? state.blocks[zone.blockId] : null;
++}
++
++function setPool(state, dice) {
++  state.shark.pool = dice.map((die) => ({ ...die }));
++}
++
++function beginSharkActions(state, space, facing = 'cw') {
++  state.phase = 'shark-actions';
++  state.activeRole = 'shark';
++  state.shark.position = { space, facing };
++  return state;
++}
++
++test('四食物获胜', () => {
++  const state = createGame(5);
++  state.foodTrack = ['cape-rock-lobster', 'sea-snail', 'south-african-abalone'];
++  placeBlock(state, 'center', 'blk-octopus');
++  const foodId = blockIdOf(state, 'food', 'red-rock-crab');
++  placeBlock(state, 'kelp-n', foodId);
++  state.octopus.hand.push({ uid: 'test-eat-crab', cardId: 'eat-red-rock-crab' });
++
++  const result = applyCommand(state, {
++    type: 'OCTOPUS_PLAY_CARD',
++    cardUid: 'test-eat-crab',
++    reveal: [],
++    target: { zoneId: 'kelp-n' },
++  });
++
++  const eaten = result.events.find((event) => event.type === 'FOOD_EATEN');
++  assert.ok(eaten, '必须产生 FOOD_EATEN');
++  assert.equal(eaten.track, 4);
++  const over = result.events.find((event) => event.type === 'GAME_OVER');
++  assert.ok(over, '第 4 个食物必须立即结束对局');
++  assert.equal(over.winner, 'octopus');
++  assert.equal(result.state.phase, 'gameover');
++  assert.equal(result.state.winner, 'octopus');
++  assert.equal(result.state.endReason, 'four-food');
++  assert.equal(result.state.foodTrack.length, 4);
++  assert.equal(result.state.blocks[foodId].location, 'food-track');
++  assert.equal(blockInZone(result.state, 'kelp-n').type, 'shell', '食物方块由备用贝壳替换（规则书 p.9）');
++  assert.deepEqual(getView(result.state, 'octopus').legalCommands, [], '对局结束后不再有合法命令');
++});
++
++test('饥饿到第七格失败', () => {
++  const state = createGame(9);
++  beginSharkActions(state, 2);
++  setPool(state, [{ id: 'test-red', color: 'strike', value: 6 }]);
++  state.shark.hunger = [1, 2, 3, 4, 5, 6];
++  placeBlock(state, 'kelp-n', blockIdOf(state, 'shell'));
++
++  const result = applyCommand(state, { type: 'STRIKE', dieId: 'test-red', zoneId: 'kelp-n' });
++
++  const hunger = result.events.find((event) => event.type === 'HUNGER_ADDED');
++  assert.ok(hunger, '打击非章鱼方块必须放红骰上饥饿轨（规则书 p.14）');
++  assert.equal(hunger.count, 7);
++  const over = result.events.find((event) => event.type === 'GAME_OVER');
++  assert.ok(over, '第 7 颗饥饿骰必须立即结束对局');
++  assert.equal(over.winner, 'octopus');
++  assert.equal(result.state.phase, 'gameover');
++  assert.equal(result.state.endReason, 'exhausted');
++  assert.equal(result.state.winner, 'octopus');
++  assert.equal(result.state.shark.hunger.length, 7);
++  assert.deepEqual(getView(result.state, 'shark').legalCommands, []);
++});
++
++/** 用一次真实打击把对局推进到对峙阶段。 */
++function strikeOctopus(state) {
++  beginSharkActions(state, 2);
++  setPool(state, [{ id: 'test-red', color: 'strike', value: 6 }]);
++  state.blocks['blk-octopus'].visibility = 'hidden';
++  placeBlock(state, 'kelp-n', 'blk-octopus');
++  return applyCommand(state, { type: 'STRIKE', dieId: 'test-red', zoneId: 'kelp-n' });
++}
++
++/** 对同一区域的章鱼再次打击：下一次对峙要等新的打击（规则书 p.17）。 */
++function strikeOctopusAgain(state, dieId) {
++  state.phase = 'shark-actions';
++  state.activeRole = 'shark';
++  state.shark.position = { space: 2, facing: 'cw' };
++  setPool(state, [{ id: dieId, color: 'strike', value: 6 }]);
++  return applyCommand(state, { type: 'STRIKE', dieId, zoneId: 'kelp-n' });
++}
++
++function confrontationChoice(state, role, color) {
++  return applyCommand(state, { type: 'CONFRONTATION_CHOICE', role, color });
++}
++
++test('三张对峙牌消耗与必胜', () => {
++  const started = strikeOctopus(createGame(21));
++  const opened = started.events.find((event) => event.type === 'CONFRONTATION_STARTED');
++  assert.ok(opened, '打击到章鱼必须进入对峙');
++  let state = started.state;
++  assert.equal(state.phase, 'confrontation');
++  assert.deepEqual(state.confrontation.remaining.octopus, ['yellow', 'red', 'turquoise']);
++  assert.deepEqual(state.confrontation.remaining.shark, ['yellow', 'red', 'turquoise']);
++
++  // 第 1 次对峙：颜色不匹配 → 章鱼逃脱；双方各消耗一张「章鱼所选颜色」的牌。
++  state = confrontationChoice(state, 'octopus', 'yellow').state;
++  const round1 = confrontationChoice(state, 'shark', 'red');
++  const resolved1 = round1.events.find((event) => event.type === 'CONFRONTATION_RESOLVED');
++  assert.equal(resolved1.outcome, 'escape');
++  state = round1.state;
++  assert.deepEqual(state.confrontation.remaining.octopus, ['red', 'turquoise'], '章鱼失去用掉的黄牌');
++  assert.deepEqual(state.confrontation.remaining.shark, ['red', 'turquoise'], '鲨鱼失去与之匹配的黄牌，而非自己打出的红牌');
++  assert.equal(state.confrontation.active, false, '逃脱后本次对峙结束，对局继续');
++  assert.equal(state.confrontation.round, 2);
++  assert.equal(state.phase, 'shark-actions');
++  assert.equal(state.shark.hunger.length, 1, '逃脱后的红骰上饥饿轨（规则书 p.14）');
++
++  // 第 2 次对峙：鲨鱼再次打击章鱼；仍不匹配 → 再消耗一对同色牌，双方各剩 1 张。
++  const restrike2 = strikeOctopusAgain(state, 'test-red-2');
++  assert.ok(restrike2.events.some((event) => event.type === 'CONFRONTATION_STARTED'));
++  state = confrontationChoice(restrike2.state, 'octopus', 'turquoise').state;
++  const round2 = confrontationChoice(state, 'shark', 'red');
++  assert.equal(round2.events.find((event) => event.type === 'CONFRONTATION_RESOLVED').outcome, 'escape');
++  state = round2.state;
++  assert.deepEqual(state.confrontation.remaining.octopus, ['red']);
++  assert.deepEqual(state.confrontation.remaining.shark, ['red']);
++  assert.equal(state.confrontation.round, 3);
++  assert.equal(state.shark.hunger.length, 2);
++
++  // 第 3 次对峙：鲨鱼必定胜利并立即结束对局（规则书 p.17）。
++  const restrike3 = strikeOctopusAgain(state, 'test-red-3');
++  state = confrontationChoice(restrike3.state, 'octopus', 'red').state;
++  const round3 = confrontationChoice(state, 'shark', 'red');
++  const resolved3 = round3.events.find((event) => event.type === 'CONFRONTATION_RESOLVED');
++  assert.equal(resolved3.round, 3);
++  assert.equal(resolved3.outcome, 'shark-win');
++  const over = round3.events.find((event) => event.type === 'GAME_OVER');
++  assert.ok(over, '第 3 次对峙必须结束对局');
++  assert.equal(over.winner, 'shark');
++  assert.equal(round3.state.phase, 'gameover');
++  assert.equal(round3.state.winner, 'shark');
++  assert.equal(round3.state.endReason, 'confrontation');
++  assert.deepEqual(getView(round3.state, 'shark').legalCommands, []);
++
++  // 第 3 次对峙的「必定胜利」不以颜色匹配为前提：即使不匹配也判鲨鱼胜。
++  const forced = strikeOctopus(createGame(22)).state;
++  forced.confrontation.round = 3;
++  forced.confrontation.remaining = { octopus: ['yellow'], shark: ['red'] };
++  forced.confrontation.chosen = { octopus: null, shark: null };
++  const forcedOctopus = confrontationChoice(forced, 'octopus', 'yellow').state;
++  const forcedShark = confrontationChoice(forcedOctopus, 'shark', 'red');
++  const forcedResolved = forcedShark.events.find((event) => event.type === 'CONFRONTATION_RESOLVED');
++  assert.equal(forcedResolved.outcome, 'shark-win', '第 3 次对峙颜色不匹配时鲨鱼仍必胜');
++  assert.equal(forcedShark.state.winner, 'shark');
++});
++
++test('四种陷阱效果', () => {
++  // 1) 隐藏至多 2 个方块：由一次真实搜索触发；该陷阱方块本身不能被此效果隐藏。
++  const trapState = createGame(31);
++  beginSharkActions(trapState, 2);
++  setPool(trapState, [{ id: 'test-yellow', color: 'search', value: 6 }]);
++  const trapId = blockIdOf(trapState, 'trap', 'hide-2');
++  placeBlock(trapState, 'kelp-n', trapId);
++  trapState.blocks[trapId].visibility = 'hidden';
++
++  const searched = applyCommand(trapState, { type: 'SEARCH', dieId: 'test-yellow', zoneId: 'kelp-n' });
++  const pending = searched.state;
++  assert.equal(pending.phase, 'trap');
++  assert.equal(pending.pendingTrap.type, 'hide-2');
++  assert.ok(searched.events.some((event) => event.type === 'TRAP_TRIGGERED'));
++
++  const illegal = applyCommand(pending, { type: 'RESOLVE_TRAP', choice: { zoneIds: ['kelp-n'] } });
++  assert.ok(illegal.events.some((event) => event.type === 'COMMAND_REJECTED'), '陷阱方块不能被自己隐藏');
++  assert.equal(serializer(illegal.state), serializer(pending));
++
++  // 另两个方块变为已揭示，作为「隐藏至多 2 个方块」的目标。
++  const hideTargets = pending.zones.filter((zone) => zone.id !== 'kelp-n' && zone.blockId).slice(0, 2);
++  for (const zone of hideTargets) pending.blocks[zone.blockId].visibility = 'revealed';
++  const resolved = applyCommand(pending, {
++    type: 'RESOLVE_TRAP',
++    choice: { zoneIds: hideTargets.map((zone) => zone.id) },
++  });
++  for (const zone of hideTargets) {
++    assert.equal(resolved.state.blocks[zone.blockId].visibility, 'hidden');
++  }
++  assert.equal(resolved.state.blocks[trapId].visibility, 'revealed', '触发过的陷阱方块保持揭示');
++  assert.equal(resolved.state.pendingTrap, null);
++  assert.equal(resolved.state.phase, 'shark-actions');
++  assert.ok(resolved.events.some((event) => event.type === 'TRAP_RESOLVED'));
++
++  // 2) 弃 1 个水流：只弃选中的那一个，骰子回骰袋。
++  const one = createGame(32);
++  one.phase = 'trap';
++  one.activeRole = 'shark';
++  one.pendingTrap = { type: 'discard-1-current', zoneId: 'kelp-n' };
++  one.currentSpaces[1].value = 2;
++  one.currentSpaces[5].value = 3;
++  const bagBeforeOne = one.shark.bag.length;
++  const oneResult = applyCommand(one, { type: 'RESOLVE_TRAP', choice: { spaceId: 'cur-1' } });
++  const discardedOne = oneResult.events.find((event) => event.type === 'CURRENT_DISCARDED');
++  assert.equal(discardedOne.count, 1);
++  assert.equal(oneResult.state.currentSpaces[1].value, null);
++  assert.equal(oneResult.state.currentSpaces[5].value, 3, '只能弃 1 个水流');
++  assert.equal(oneResult.state.shark.bag.length, bagBeforeOne + 1);
++
++  // 3) 弃至多 2 个水流：可弃 2 个，两个骰都回骰袋。
++  const two = createGame(33);
++  two.phase = 'trap';
++  two.activeRole = 'shark';
++  two.pendingTrap = { type: 'discard-2-currents', zoneId: 'kelp-n' };
++  two.currentSpaces[1].value = 2;
++  two.currentSpaces[5].value = 3;
++  const bagBeforeTwo = two.shark.bag.length;
++  const twoResult = applyCommand(two, { type: 'RESOLVE_TRAP', choice: { spaceIds: ['cur-1', 'cur-5'] } });
++  const discardedTwo = twoResult.events.find((event) => event.type === 'CURRENT_DISCARDED');
++  assert.equal(discardedTwo.count, 2);
++  assert.equal(twoResult.state.currentSpaces[1].value, null);
++  assert.equal(twoResult.state.currentSpaces[5].value, null);
++  assert.equal(twoResult.state.shark.bag.length, bagBeforeTwo + 2);
++
++  // 4) 鲨鱼回任一合法巢穴：被水流占据的巢穴格先清空（骰回骰袋），朝向回中央。
++  const den = createGame(34);
++  den.phase = 'trap';
++  den.activeRole = 'shark';
++  den.pendingTrap = { type: 'move-shark-to-den', zoneId: 'kelp-n' };
++  den.shark.position = { space: 6, facing: 'cw' };
++  den.currentSpaces[0].value = 1;
++  const denResult = applyCommand(den, { type: 'RESOLVE_TRAP', choice: { spaceId: 'cur-0' } });
++  assert.ok(denResult.events.some((event) => event.type === 'SHARK_MOVED_TO_DEN'));
++  assert.ok(denResult.events.some((event) => event.type === 'CURRENT_RETURNED'), '占据巢穴的水流骰回骰袋');
++  assert.equal(denResult.state.shark.position.space, 0);
++  assert.equal(denResult.state.shark.position.facing, 'center');
++  assert.equal(denResult.state.currentSpaces[0].value, null);
++
++  // 4b) 空闲巢穴：只移动，不产生额外弃骰事件。
++  const freeDen = createGame(35);
++  freeDen.phase = 'trap';
++  freeDen.activeRole = 'shark';
++  freeDen.pendingTrap = { type: 'move-shark-to-den', zoneId: 'kelp-n' };
++  freeDen.shark.position = { space: 6, facing: 'cw' };
++  const freeResult = applyCommand(freeDen, { type: 'RESOLVE_TRAP', choice: { spaceId: 'cur-4' } });
++  assert.equal(freeResult.state.shark.position.space, 4);
++  assert.ok(!freeResult.events.some((event) => event.type === 'CURRENT_RETURNED'));
++
++  // 5) 边界：场上没有水流骰时，「弃 1 个水流」必须给出可提交的结算命令，否则 UI 无法推进。
++  const empty = createGame(36);
++  empty.phase = 'trap';
++  empty.activeRole = 'shark';
++  empty.pendingTrap = { type: 'discard-1-current', zoneId: 'kelp-n' };
++  const emptyCommands = getView(empty, 'shark').legalCommands.filter((command) => command.type === 'RESOLVE_TRAP');
++  assert.equal(emptyCommands.length, 1, '没有水流骰时也必须有一条可提交的 RESOLVE_TRAP');
++  const emptyResult = applyCommand(empty, emptyCommands[0]);
++  assert.ok(emptyResult.events.some((event) => event.type === 'TRAP_NO_EFFECT'));
++  assert.ok(emptyResult.events.some((event) => event.type === 'TRAP_RESOLVED'));
++  assert.equal(emptyResult.state.phase, 'shark-actions');
++  assert.equal(emptyResult.state.pendingTrap, null);
++});
++
++test('鲨鱼搜索到章鱼', () => {
++  const state = createGame(41);
++  beginSharkActions(state, 2);
++  setPool(state, [{ id: 'test-yellow', color: 'search', value: 6 }]);
++  state.blocks['blk-octopus'].visibility = 'hidden';
++  placeBlock(state, 'kelp-n', 'blk-octopus');
++  const hungerBefore = state.shark.hunger.length;
++
++  const result = applyCommand(state, { type: 'SEARCH', dieId: 'test-yellow', zoneId: 'kelp-n' });
++  const types = result.events.map((event) => event.type);
++
++  assert.ok(types.includes('BLOCK_SEARCHED'));
++  assert.ok(types.includes('OCTOPUS_FOUND'), '搜索到章鱼只记录发现（规则书 p.14）');
++  assert.ok(!types.includes('CONFRONTATION_STARTED'), '搜索不触发对峙');
++  assert.ok(!types.includes('GAME_OVER'), '搜索不结束对局');
++  assert.equal(result.state.blocks['blk-octopus'].visibility, 'revealed');
++  assert.equal(result.state.shark.hunger.length, hungerBefore, '搜索不增加 Hunger');
++  assert.equal(result.state.phase, 'shark-actions');
++  assert.equal(result.state.shark.pool.length, 0);
++  assert.equal(result.state.shark.growth[0].filled, 1, '搜索骰上成长轨（规则书 p.15）');
++  assert.equal(result.state.winner, null);
++  assert.deepEqual(JSON.parse(serializer(result.events)), result.events);
++});
+--- /dev/null	2026-10-18 14:17:38.087279370 +0000
++++ scripts/check-engine-boundaries.mjs	2026-10-25 10:28:10.962552181 +0000
+@@ -0,0 +1,169 @@
++#!/usr/bin/env node
++/**
++ * 引擎 / 表现层边界检查（plans/D1.md §2 / §6）。
++ *
++ * 扫描 engine/ 下的全部 JavaScript，确认规则引擎不接触表现层：
++ * - 无 DOM / 浏览器 API
++ * - 无动画 API（requestAnimationFrame / setTimeout / setInterval / performance.now）
++ * - 无随机源绕过（Math.random / crypto.randomUUID）
++ * - 无时钟（Date.now / new Date / Date()）
++ * - 无网络 API（fetch / XMLHttpRequest / WebSocket / EventSource / sendBeacon / URL 请求）
++ * - 无 Node 平台 API（process / require / import）
++ * - 无 console 输出
++ *
++ * 用法：node scripts/check-engine-boundaries.mjs
++ * 退出码：0 = 全部通过；1 = 存在越界引用或读取失败。
++ */
++
++import { readdirSync, readFileSync } from 'node:fs';
++import { join, dirname } from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const here = dirname(fileURLToPath(import.meta.url));
++const engineDir = join(here, '..', 'engine');
++
++const CHECKS = [
++  {
++    id: 'dom',
++    label: 'DOM / 浏览器 API',
++    pattern: /\b(document|window|navigator|localStorage|sessionStorage|HTMLElement|SVGElement|Element|NodeList|addEventListener|removeEventListener|querySelector|querySelectorAll|getElementById|createElement|classList|innerHTML|textContent)\b/,
++  },
++  {
++    id: 'animation',
++    label: '动画 / 定时 API',
++    pattern: /\b(requestAnimationFrame|cancelAnimationFrame|setTimeout|clearTimeout|setInterval|clearInterval|setImmediate|performance)\b/,
++  },
++  {
++    id: 'random',
++    label: '随机源绕过',
++    pattern: /\bMath\.random\b|\bcrypto\.(getRandomValues|randomUUID)\b/,
++  },
++  {
++    id: 'clock',
++    label: '时钟',
++    pattern: /\bDate\.now\b|\bnew Date\b|\bDate\s*\(\s*\)/,
++  },
++  {
++    id: 'network',
++    label: '网络 API',
++    pattern: /\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|EventSourcePolyfill)\b/,
++  },
++  {
++    id: 'platform',
++    label: 'Node / 宿主平台 API',
++    pattern: /\bprocess\b|\brequire\s*\(|\b__dirname\b|\bglobalThis\b/,
++  },
++  {
++    id: 'logging',
++    label: 'console 输出',
++    pattern: /\bconsole\.\w+/,
++  },
++];
++
++/** 去掉块注释、行注释与字符串字面量，避免把说明文字当代码判定。 */
++function stripNonCode(source) {
++  let output = '';
++  let index = 0;
++  const length = source.length;
++  while (index < length) {
++    const char = source[index];
++    const next = source[index + 1];
++    if (char === '/' && next === '*') {
++      const end = source.indexOf('*/', index + 2);
++      index = end === -1 ? length : end + 2;
++      output += ' ';
++      continue;
++    }
++    if (char === '/' && next === '/') {
++      const end = source.indexOf('\n', index + 2);
++      index = end === -1 ? length : end;
++      output += ' ';
++      continue;
++    }
++    if (char === '"' || char === "'" || char === '`') {
++      const quote = char;
++      index += 1;
++      while (index < length) {
++        if (source[index] === '\\') {
++          index += 2;
++          continue;
++        }
++        if (source[index] === quote) {
++          index += 1;
++          break;
++        }
++        index += 1;
++      }
++      output += '""';
++      continue;
++    }
++    output += char;
++    index += 1;
++  }
++  return output;
++}
++
++let files;
++try {
++  files = readdirSync(engineDir).filter((name) => name.endsWith('.js')).sort();
++} catch (error) {
++  console.error(`FAIL 无法读取 engine/：${error.message}`);
++  process.exit(1);
++}
++
++if (files.length === 0) {
++  console.error('FAIL engine/ 下没有任何 .js 文件');
++  process.exit(1);
++}
++
++const violations = [];
++for (const file of files) {
++  const raw = readFileSync(join(engineDir, file), 'utf8');
++  const code = stripNonCode(raw);
++  const isTest = /\.test\.(js|mjs)$/.test(file);
++
++  if (!isTest && /(^|\n)\s*import\b/.test(code)) {
++    violations.push({ file, check: 'import', label: '引擎必须是零依赖模块', line: findLine(code, /\bimport\b/) });
++  }
++  if (isTest) {
++    // 测试文件只允许 node: 内建模块，不得引入浏览器、网络或第三方依赖。
++    const specifiers = [...raw.matchAll(/(?:from\s*|import\s*\(\s*)['"]([^'"]+)['"]/g)].map((match) => match[1]);
++    for (const specifier of specifiers) {
++      if (!specifier.startsWith('node:') && !specifier.startsWith('./')) {
++        violations.push({ file, check: 'import', label: `测试文件只能引用 node: 内建模块：${specifier}`, line: findLine(code, new RegExp(escapeRegExp(specifier))) });
++      }
++    }
++  }
++  for (const check of CHECKS) {
++    const match = code.match(check.pattern);
++    if (match) {
++      violations.push({ file, check: check.id, label: check.label, token: match[0], line: findLine(code, check.pattern) });
++    }
++  }
++}
++
++function escapeRegExp(value) {
++  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
++}
++
++function findLine(code, pattern) {
++  const lines = code.split('\n');
++  for (let index = 0; index < lines.length; index += 1) {
++    if (pattern.test(lines[index])) return index + 1;
++  }
++  return 0;
++}
++
++console.log(`engine/ 扫描文件：${files.join(', ')}`);
++console.log(`检查项：${CHECKS.map((check) => check.label).join('、')}；另禁止 import`);
++
++if (violations.length > 0) {
++  for (const violation of violations) {
++    const detail = violation.token ? `（命中 ${violation.token}）` : '';
++    console.error(`FAIL ${violation.file}:${violation.line} ${violation.label}${detail}`);
++  }
++  console.error(`边界检查未通过：${violations.length} 处越界引用`);
++  process.exit(1);
++}
++
++console.log('PASS 引擎与表现层解耦：无 DOM、无动画/定时、无 Math.random、无时钟、无网络、无宿主平台 API、无 console');
+--- /dev/null	2026-10-18 14:17:38.087279370 +0000
++++ docs/rules-d1.md	2026-10-25 10:29:08.519955763 +0000
+@@ -0,0 +1,129 @@
++# D1 规则结算依据
++
++规则来源：`/opt/data/reference/kelp13.txt`（Shark vs. Octopus，rulebook v1.3，只读）。页码指规则书页脚页码。
++旧原型 `/opt/data/games/kelp-game.html` 不参与本文件，也不作为规则依据（理由见 `docs/SPIKE-engine.md`）。
++
++本文件记录 `engine/kelp-engine.js` 中每条已实现规则：页码、命令、前置、状态变化、事件、对应测试名。
++`engine/` 的任何结算都可以用「命令 + 初始状态」在 Node 原生测试里复现，不需要浏览器。
++
++## 1. 引擎接口
++
++| 导出 | 作用 | 约束 |
++|---|---|---|
++| `createGame(seed)` | 生成初始状态；`seed` 必须是 uint32 | 同 seed 初始状态 JSON 字节串完全一致 |
++| `applyCommand(state, command)` | 结算一条命令，返回 `{ state, events }` | 不变更输入 state；非法命令返回 `COMMAND_REJECTED` 且返回状态与输入深度相等 |
++| `getView(state, role)` | 角色视图（`'octopus'` / `'shark'`） | 只含该角色可见信息；视图内自带 `legalCommands`、`board.geometry`、`options` |
++
++状态只含 JSON 值：`rng`（uint32，mulberry32）、`history`（命令记录，含 `rngBefore`/`rngAfter`）、`turn`、`phase`、`activeRole`、公开状态与章鱼私密状态。
++随机性只经 `state.rng` 与命令参数消耗；`history` 从初始状态顺序重放后与当前状态 JSON 相同。
++
++`phase` 取值：`octopus`、`shark-draw`、`shark-move`、`shark-actions`、`trap`、`confrontation`、`gameover`。
++
++## 2. 结算表
++
++### 2.1 四食物胜利
++
++| 项 | 内容 |
++|---|---|
++| 页码 | p.9（Eat 流程）、p.10（"If you place a food block on the last spot on the Food Track, you win the game immediately."）、p.17（End of game · Octopus victory） |
++| 命令 | `OCTOPUS_PLAY_CARD`，`cardId` 为 Eat 卡，`target.zoneId` 指向场上食物方块 |
++| 前置 | 章鱼方块与该食物方块正交相邻；手牌有同名 Eat 卡；板边有备用贝壳 |
++| 状态变化 | 食物与章鱼转 `revealed`；食物方块换成备用贝壳（揭示）；食物移入 `foodTrack`；Eat 卡进 `trash`；`foodTrack` 满 4 张 → `phase = 'gameover'`、`winner = 'octopus'`、`endReason = 'four-food'` |
++| 事件 | `BLOCK_REVEALED`、`FOOD_EATEN`（`track = 4`）、`GAME_OVER`（`winner = 'octopus'`、`reason = 'four-food'`） |
++| 测试名 | `四食物获胜` |
++
++### 2.2 饥饿轨第七颗骰
++
++| 项 | 内容 |
++|---|---|
++| 页码 | p.12（Hunger Track）、p.16（Energy 花费同样上饥饿轨）、p.17（Octopus victory · 鲨鱼力竭） |
++| 命令 | `STRIKE`（目标为章鱼以外方块）；另 `CONFRONTATION_CHOICE` 逃脱结算也会放红骰 |
++| 前置 | 骰池有红骰；骰子点数 ≥ 目标区域值；`shark.hunger` 已有 6 颗 |
++| 状态变化 | 该红骰加入 `shark.hunger`；长度达到 7 → `phase = 'gameover'`、`winner = 'octopus'`、`endReason = 'exhausted'` |
++| 事件 | `HUNGER_ADDED`（`count = 7`）、`GAME_OVER`（`winner = 'octopus'`、`reason = 'exhausted'`） |
++| 测试名 | `饥饿到第七格失败` |
++
++### 2.3 三张对峙牌
++
++| 项 | 内容 |
++|---|---|
++| 页码 | p.14（打击章鱼立即进入对峙）、p.17（Confrontation：颜色匹配即鲨鱼胜利；逃脱后双方弃掉匹配色的牌；第三次对峙鲨鱼必定成功） |
++| 命令 | `STRIKE`（目标为章鱼方块）→ `CONFRONTATION_CHOICE`（双方各一条，`role` + `color`） |
++| 前置 | 红骰点数 ≥ 章鱼所在区域值；`confrontation.remaining[role]` 含所选颜色 |
++| 状态变化 | 打击时建立 `confrontation`（`round`、`remaining` 各 3 色）并进入 `phase = 'confrontation'`；双方都选题后：颜色匹配 → `phase = 'gameover'`、`winner = 'shark'`、`endReason = 'confrontation'`；不匹配 → 双方 `remaining` 各删除「章鱼所选颜色」，`round + 1`，红骰上饥饿轨，`phase = 'shark-actions'`，剩余牌与次数保留到下一次打击；`round === 3` 时无论颜色是否匹配都判鲨鱼胜 |
++| 事件 | `BLOCK_STRUCK`、`CONFRONTATION_STARTED`（`round`）、`CONFRONTATION_CHOSEN`、`CONFRONTATION_RESOLVED`（`outcome` 为 `'escape'` 或 `'shark-win'`）、`HUNGER_ADDED`、`GAME_OVER` |
++| 测试名 | `三张对峙牌消耗与必胜` |
++
++### 2.4 四种陷阱
++
++共同部分：陷阱在鲨鱼 `SEARCH`/`STRIKE` 揭示时触发（p.14「If you trigger a trap, its effect comes into play」，陷阱定义见 p.11）。
++触发后 `phase = 'trap'` 并产生 `TRAP_TRIGGERED`；章鱼用 `RESOLVE_TRAP` 提交选择，结算完成产生 `TRAP_RESOLVED` 并回到 `phase = 'shark-actions'`。
++
++| 陷阱 | 页码 | 命令 | 前置 | 状态变化 | 事件 |
++|---|---|---|---|---|---|
++| 隐藏 2 个方块 | p.11（Hide 2 blocks） | `RESOLVE_TRAP` `choice.zoneIds`（≤2） | 目标是已揭示方块；不能是该陷阱方块自身 | 这些方块转 `hidden`；陷阱方块保持 `revealed` | `BLOCK_HIDDEN`（每条一个）、`TRAP_RESOLVED` |
++| 弃 1 个水流 | p.11（Discard 1 Current） | `RESOLVE_TRAP` `choice.spaceId` | 场上有水流骰 | 该水流格清空，骰回骰袋 | `CURRENT_DISCARDED`（`count = 1`）、`TRAP_RESOLVED` |
++| 弃至多 2 个水流 | p.11（Discard 2 Currents） | `RESOLVE_TRAP` `choice.spaceIds`（≤2） | 选中的格子都有水流骰且不重复 | 这些格子清空，骰回骰袋 | `CURRENT_DISCARDED`（`count` = 弃掉的颗数）、`TRAP_RESOLVED` |
++| 鲨鱼回巢 | p.11（Move the Shark to a den） | `RESOLVE_TRAP` `choice.spaceId` | 目标是 4 个巢穴水流格之一 | 鲨鱼移动到该格、`facing = 'center'`；若该格被水流骰占据，先清空并回骰袋（p.11：四个巢穴都被占据时移除其中一个） | `SHARK_MOVED_TO_DEN`、必要时 `CURRENT_RETURNED`、`TRAP_RESOLVED` |
++
++测试名：`四种陷阱效果`（同一测试内四段，分别覆盖上表四行与「陷阱方块不可自隐藏」「占据巢穴的水流骰须回袋」两条边界）。
++
++### 2.5 搜索到章鱼
++
++| 项 | 内容 |
++|---|---|
++| 页码 | p.14（Search：只揭示；「If you find the Octopus with a Search die, you now know their position. Apart from that, there is no effect.」）、p.15（搜索骰上成长轨） |
++| 命令 | `SEARCH`（`dieId` + `zoneId`） |
++| 前置 | 黄骰点数 ≥ 区域值；目标区域与鲨鱼所在水流格正交相邻；目标方块处于隐藏状态 |
++| 状态变化 | 方块转 `revealed`；该黄骰移出骰池并进 `shark.growth`；不产生对峙、不结束对局、`shark.hunger` 不变 |
++| 事件 | `BLOCK_SEARCHED`、`OCTOPUS_FOUND`；不产生 `CONFRONTATION_STARTED`/`GAME_OVER` |
++| 测试名 | `鲨鱼搜索到章鱼` |
++
++### 2.6 状态契约（非规则书条目）
++
++| 项 | 内容 | 测试名 |
++|---|---|---|
++| 确定性初始化 | 同 seed 初始状态 JSON 字节串一致；不同 seed 不同 | `同 seed 初始状态字节串相同`、`不同 seed 初始状态不同` |
++| JSON 状态 | 状态可 `JSON.stringify`/`parse` 往返；`rng` 为 uint32 | `状态只含 JSON 值且 rng 为 uint32` |
++| 非法命令 | 返回 `COMMAND_REJECTED`，返回状态与输入 JSON 深度相等，输入 state 不被改变 | `非法命令返回 COMMAND_REJECTED 且状态深度相等`、`applyCommand 不变更输入状态` |
++| 命令回放 | 从初始状态按 `history` 顺序重放，结果 JSON 与当前状态一致（≥12 条命令） | `序列化重放：12 条以上命令回放后状态一致` |
++| 视图隔离 | 鲨鱼视图里隐藏方块只有 `{ zoneId, visibility }`；无 `blocks`、`rng`、`seed`、手牌、市场；`octopusZoneId` 仅在章鱼已揭示时给出 | `视图隔离：鲨鱼视图不泄漏隐藏方块与章鱼私密信息` |
++| 合法命令 | `legalCommands` 由引擎给出，并自带支付费用与目标候选 | `合法命令自带候选，UI 不必复制规则判定` |
++
++## 3. 事件清单
++
++事件只描述已发生的规则事实，不含动画时长、CSS 类名、DOM 节点、坐标变换或渲染指令。
++
++`TURN_STARTED`、`CARD_PLAYED`、`CARD_DISCARDED`、`CARD_LEARNED`、`CARD_RECALLED`、`CARDS_DRAWN`、`DISCARD_RESHUFFLED`、`BLOCK_REVEALED`、`BLOCK_HIDDEN`、`BLOCK_GAINED`、`BLOCK_EXCHANGED_OUT`、`BLOCKS_SWAPPED`、`FOOD_EATEN`、`FOOD_EFFECT_USED`、`HAND_SIZE_INCREASED`、`DICE_ROLLED`、`DICE_REROLLED`、`CURRENT_PLACED`、`CURRENT_DISCARDED`、`CURRENT_RETURNED`、`SHARK_MOVED`、`SHARK_MOVED_TO_DEN`、`BLOCK_SEARCHED`、`BLOCK_STRUCK`、`OCTOPUS_FOUND`、`TRAP_TRIGGERED`、`TRAP_RESOLVED`、`TRAP_NO_EFFECT`、`GROWTH_DIE_PLACED`、`GROWTH_DIE_TO_BAG`、`GROWTH_TILE_FLIPPED`、`HUNGER_ADDED`、`CONFRONTATION_STARTED`、`CONFRONTATION_CHOSEN`、`CONFRONTATION_RESOLVED`、`ENERGY_STORED`、`GAME_OVER`、`COMMAND_REJECTED`。
++
++## 4. D1 解读（规则书未逐条公布的部分）
++
++以下条目是 D1 的实现选择，登记在此以便评审逐条核对；它们不改变规则书已写明的结算。
++
++| 项 | D1 选择 | 依据 |
++|---|---|---|
++| 章鱼卡表 | 只实现规则书点名的卡：`Hide`、`Fast Learning`、`Sharp Senses`、`Nimble Dodge` 与 4 张 `Eat` 卡 | p.5、p.8、p.9、p.10、p.19 点名的卡；完整 24 张牌面未在规则书公布 |
++| 章鱼卡费用 | `Hide` 0、`Fast Learning` 0（起始卡）、`Sharp Senses` 1、`Nimble Dodge` 1、`Eat` 0 | p.7「The cost varies between 0-3」未逐张列出，按最低可用档位取值 |
++| 骰面 | 蓝色水流骰 1–3；黄色搜索骰 1–6；红色打击骰 1–6 | p.4 水流格标 1/2/3；p.13「values run from higher to lower」；p.14 区域值 4+/5+ |
++| 骰袋空时的抽骰 | 按 `cur-0…cur-15` 顺序取场上的水流骰回袋，直到够抽 | p.17 FAQ「Draw & Roll：remove Current dice of your choice」；选择顺序交给引擎以外会引入策略，D1 固定顺序以保证可回放 |
++| 打击陷阱的结算顺序 | 先把红骰放上饥饿轨，再结算陷阱 | p.14「After a lost confrontation or a strike against another block, any used red dice are placed on the bottom empty space on the Hunger Track immediately」 |
++| 对峙状态保留 | 逃脱后 `confrontation.active = false`，`remaining` 与 `round` 保留到下一次打击 | p.17「On the next confrontation…」「On the third confrontation, the Shark definitely succeeds」 |
++| 区域值 | 中央 2+；四个海藻区 4+；四个岩礁角区 5+ | p.4 版图解剖图（`/opt/data/reference/page4.png`）；DESIGN.md §2.1 |
++| 水流格顺序 | 16 格固定阅读顺序，巢穴格落在序位 0/4/8/12 | p.4 巢穴位于岩礁区；DESIGN.md §2.1 |
++| 范围外 | `Energy` 买牌（p.16）与 23 张鲨鱼卡不在 D1 §3 结算集内；饥饿轨目前只经打击与对峙逃脱累积 | plans/D1.md §3 结算集 |
++
++## 5. 复现命令
++
++```sh
++cd /opt/data/projects/VividPlatform/sites/game/kelp
++node --test engine/kelp-engine.test.js
++node scripts/check-engine-boundaries.mjs
++```
++
++命名规则测试：
++
++```sh
++node --test --test-name-pattern="四食物|第七格|对峙|陷阱|搜索到章鱼" engine/kelp-engine.test.js
++```
++
++验收记录（测试输出、边界扫描、变异检查）在 `reviews/d1-phase2-4-test.log`、`reviews/d1-phase2-4-boundaries.log`、`reviews/d1-phase2-4-mutation.log`。

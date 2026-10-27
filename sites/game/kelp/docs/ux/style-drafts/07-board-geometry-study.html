@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kelp · 版图几何研究稿</title>
+<style>
+@font-face{font-family:KelpSC;src:url('../../../design/ui-d0/NotoSansSC.otf') format('opentype');font-display:swap}
+:root{font-family:KelpSC,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;color:#eff9ef;background:#003d50;--deep:#063c3d;--water:#006f72;--board:#0b4547;--line:#8ed7bf;--current:#61bfc6;--current-hi:#f0d264;--kelp:#1b7658;--kelp-dark:#104b39;--rock:#4b5849;--rock-dark:#283a35;--sand:#88c98c;--paper:#e4d09e;--den:#e45f77;--ink:#eff9ef;--muted:#a8c8c1;--orange:#f05a24;--oct:#e94b70}
+*{box-sizing:border-box}html,body{margin:0;min-width:320px;background:radial-gradient(ellipse at 38% 18%,#168b83 0,#006f72 38%,#003d50 100%);color:var(--ink)}body{padding:28px}.page{width:min(1280px,100%);margin:0 auto}.kicker{font-size:12px;letter-spacing:.14em;color:#a4e4b1;font-weight:800}.title{display:flex;align-items:end;gap:18px;margin:5px 0 10px}.title h1{margin:0;font-size:30px;line-height:1.1}.title p{margin:0;color:var(--muted);font-size:14px}.brief{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;margin-bottom:18px}.brief>div{padding:14px 16px;border:1px solid #75d4be55;border-radius:14px;background:#062e3bd9}.brief strong{color:#f0d264}.brief ul{margin:8px 0 0;padding-left:20px;color:#d8ece5;font-size:13px;line-height:1.7}.legend{font-size:12px;line-height:1.7;color:var(--muted)}.legend b{color:var(--ink)}.study{display:grid;grid-template-columns:minmax(620px,1fr) 300px;gap:16px;align-items:start}.board-card{padding:12px;border:1px solid #75d4be66;border-radius:18px;background:#063c3ddd;box-shadow:0 18px 45px #00182266}.board-wrap{position:relative;aspect-ratio:1;max-width:820px;margin:auto}.board-wrap svg{display:block;width:100%;height:100%}svg text{font-family:KelpSC,"Microsoft YaHei",sans-serif}.map-bg{fill:#082f35;stroke:#8ed7bf44;stroke-width:2}.terrain{fill:#0b5250;stroke:#65c4aa44;stroke-width:2}.rock-zone{fill:url(#rock);stroke:#a8b78b99;stroke-width:3}.kelp-zone{fill:url(#kelp);stroke:#78d09eaa;stroke-width:3}.center-zone{fill:url(#sand);stroke:#dcf0b899;stroke-width:3}.zone-title{fill:#f4f7d9;font-size:14px;font-weight:800;text-anchor:middle;paint-order:stroke;stroke:#123f3b;stroke-width:5px}.zone-value{fill:#073c37;font-size:13px;font-weight:900;text-anchor:middle}.value-pill{fill:#e9dcac;stroke:#123f3b;stroke-width:2}.zone-note{fill:#e8f2d5;font-size:10px;text-anchor:middle;opacity:.9}.path-under{fill:none;stroke:#0a3438;stroke-width:22;stroke-linecap:round;stroke-linejoin:round;opacity:.8}.path-main{fill:none;stroke:#77d5c8;stroke-width:7;stroke-linecap:round;stroke-linejoin:round}.path-arrow{fill:#f0d264;opacity:.95}.current{fill:#0b4c55;stroke:#a7eee0;stroke-width:3}.current text{fill:#efffff;font-size:10px;font-weight:900;text-anchor:middle;dominant-baseline:middle}.current.active{fill:#f0d264;stroke:#fff8d0;stroke-width:4}.current.reachable{fill:#2eb7c7;stroke:#d4fbff;stroke-width:4}.current-label{fill:#d9fff3;font-size:9px;font-weight:800;text-anchor:middle}.den{fill:#151f31;stroke:#f26b7e;stroke-width:4}.den text{fill:#ffd7d9;font-size:12px;font-weight:900;text-anchor:middle;dominant-baseline:middle}.block-space{fill:#073c37;stroke:#e4d09e;stroke-width:3}.block-space text{fill:#f8e9c4;font-size:9px;font-weight:800;text-anchor:middle;dominant-baseline:middle}.callout{fill:#062e3bf0;stroke:#65c4aa99;stroke-width:1.5}.callout-text{fill:#eff9ef;font-size:12px;font-weight:800}.callout-text.sub{fill:#a8c8c1;font-size:10px;font-weight:400}.leader{fill:none;stroke:#d9f2e7;stroke-width:2;stroke-dasharray:4 5;opacity:.8}.octopus-mark{fill:#e94b70;stroke:#ffd5dd;stroke-width:2}.octopus-mark text{fill:#fff;font-size:10px;font-weight:900;text-anchor:middle;dominant-baseline:middle}.measure{fill:none;stroke:#f0d264;stroke-width:2;stroke-dasharray:5 5}.measure-text{fill:#fff2b2;font-size:11px;font-weight:700;text-anchor:middle}.side h2{margin:0 0 10px;font-size:17px}.side .card{padding:14px 15px;border:1px solid #75d4be55;border-radius:14px;background:#062e3bd9;margin-bottom:12px}.side p{margin:0;color:#d8ece5;font-size:13px;line-height:1.65}.side ol{margin:8px 0 0;padding-left:22px;color:#d8ece5;font-size:13px;line-height:1.75}.side .good{border-color:#f0d26488}.side .bad{border-color:#e94b7088}.foot{margin-top:16px;padding:12px 14px;border:1px dashed #75d4be66;border-radius:12px;color:var(--muted);font-size:12px;line-height:1.6}@media(max-width:900px){body{padding:16px}.brief,.study{grid-template-columns:1fr}.title{display:block}.title p{margin-top:8px}.side{display:grid;grid-template-columns:1fr 1fr;gap:12px}.side h2{grid-column:1/-1}.side .card{margin:0}}@media(max-width:620px){.title h1{font-size:23px}.side{display:block}.side .card{margin-bottom:12px}}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="kicker">KELP / GEOMETRY STUDY · D0.5 后的重构方向</div>
+  <div class="title"><h1>版图几何研究稿：路径服务于区域</h1><p>只研究版图骨架，不放完整 HUD、牌库或右栏。</p></div>
+  <section class="brief">
+    <div><strong>这版只回答一个问题：</strong>玩家能否一眼看出“章鱼方块放在哪里”和“鲨鱼沿哪里移动”。路径不再是远离版图的装饰圆环，而是贴着九个区域形成的连续水域通道。</div>
+    <div class="legend"><b>语义图例</b><br>绿色地形 = 区域主体<br>木色槽 = 章鱼 Block Space<br>蓝色节点 = Current Space<br>红框 = Shark Den<br>黄线 = 移动路径 / 当前候选</div>
+  </section>
+  <section class="study">
+    <div class="board-card">
+      <div class="board-wrap">
+        <svg viewBox="0 0 820 820" role="img" aria-label="紧凑连续海床版图几何研究稿">
+          <defs>
+            <linearGradient id="kelp" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#267c5a"/><stop offset="1" stop-color="#0e4433"/></linearGradient>
+            <linearGradient id="rock" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#627056"/><stop offset="1" stop-color="#303b35"/></linearGradient>
+            <linearGradient id="sand" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a7d99b"/><stop offset="1" stop-color="#5aaa83"/></linearGradient>
+          </defs>
+          <rect class="map-bg" x="12" y="12" width="796" height="796" rx="34"/>
+          <path class="terrain" d="M32 32H788V788H32Z"/>
+          <!-- The nine zones fill the board; no empty annular moat. -->
+          <path class="rock-zone" d="M36 36 Q118 20 215 50 L246 190 Q174 210 108 254 L36 226Z"/>
+          <path class="kelp-zone" d="M224 42 Q410 8 596 42 L570 230 Q410 205 250 230Z"/>
+          <path class="rock-zone" d="M605 50 Q702 20 784 38 L784 226 Q712 210 574 190Z"/>
+          <path class="kelp-zone" d="M46 240 Q18 410 46 580 L235 550 Q214 410 235 270Z"/>
+          <path class="center-zone" d="M270 255 Q410 222 550 255 Q588 410 550 565 Q410 600 270 565 Q232 410 270 255Z"/>
+          <path class="kelp-zone" d="M585 270 Q606 410 585 550 L774 580 Q802 410 774 240Z"/>
+          <path class="rock-zone" d="M36 594 Q112 610 246 630 L215 770 Q118 800 36 782Z"/>
+          <path class="kelp-zone" d="M250 590 Q410 615 570 590 L596 778 Q410 812 224 778Z"/>
+          <path class="rock-zone" d="M574 630 Q708 610 784 594 L784 782 Q702 800 605 770Z"/>
+          <!-- Compact movement route, following the seams between zones. -->
+          <path class="path-under" d="M196 205 Q282 170 340 176 Q410 154 480 176 Q538 170 624 205 Q650 274 642 332 Q666 410 642 488 Q650 546 624 615 Q538 650 480 644 Q410 666 340 644 Q282 650 196 615 Q170 546 178 488 Q154 410 178 332 Q170 274 196 205Z"/>
+          <path class="path-main" d="M196 205 Q282 170 340 176 Q410 154 480 176 Q538 170 624 205 Q650 274 642 332 Q666 410 642 488 Q650 546 624 615 Q538 650 480 644 Q410 666 340 644 Q282 650 196 615 Q170 546 178 488 Q154 410 178 332 Q170 274 196 205Z"/>
+          <path class="path-arrow" d="M337 166l-17 7 15 12zM650 329l-15-11 0 22zM483 653l-15-12 17-7zM170 491l15-11 0 22z"/>
+          <!-- Current spaces sit in the channel, not outside the board. -->
+          <g class="current active"><circle cx="196" cy="205" r="18"/><text x="196" y="205">现</text></g>
+          <g class="current reachable"><circle cx="286" cy="174" r="18"/><text x="286" y="174">可</text></g>
+          <g class="current"><circle cx="410" cy="162" r="18"/><text x="410" y="162">水</text></g>
+          <g class="current"><circle cx="534" cy="174" r="18"/><text x="534" y="174">格</text></g>
+          <g class="current"><circle cx="624" cy="205" r="18"/><text x="624" y="205">流</text></g>
+          <g class="current"><circle cx="648" cy="310" r="18"/><text x="648" y="310">占</text></g>
+          <g class="current"><circle cx="648" cy="410" r="18"/><text x="648" y="410">水</text></g>
+          <g class="current"><circle cx="648" cy="510" r="18"/><text x="648" y="510">格</text></g>
+          <g class="current"><circle cx="624" cy="615" r="18"/><text x="624" y="615">流</text></g>
+          <g class="current"><circle cx="534" cy="646" r="18"/><text x="534" y="646">水</text></g>
+          <g class="current"><circle cx="410" cy="658" r="18"/><text x="410" y="658">格</text></g>
+          <g class="current"><circle cx="286" cy="646" r="18"/><text x="286" y="646">流</text></g>
+          <g class="current"><circle cx="196" cy="615" r="18"/><text x="196" y="615">水</text></g>
+          <g class="current"><circle cx="172" cy="510" r="18"/><text x="172" y="510">格</text></g>
+          <g class="current"><circle cx="172" cy="410" r="18"/><text x="172" y="410">流</text></g>
+          <g class="current"><circle cx="172" cy="310" r="18"/><text x="172" y="310">水</text></g>
+          <!-- Dens are attached to rocky corners, not counted as current spaces. -->
+          <g class="den"><rect x="174" y="176" width="42" height="42" rx="10"/><text x="195" y="197">巢</text></g>
+          <g class="den"><rect x="604" y="176" width="42" height="42" rx="10"/><text x="625" y="197">巢</text></g>
+          <g class="den"><rect x="604" y="602" width="42" height="42" rx="10"/><text x="625" y="623">巢</text></g>
+          <g class="den"><rect x="174" y="602" width="42" height="42" rx="10"/><text x="195" y="623">巢</text></g>
+          <!-- Zone labels and values. -->
+          <g><text class="zone-title" x="410" y="105">北海藻区</text><ellipse class="value-pill" cx="410" cy="126" rx="24" ry="13"/><text class="zone-value" x="410" y="131">4+</text>
+          <text class="zone-title" x="410" y="405">中央暴露区</text><ellipse class="value-pill" cx="410" cy="430" rx="24" ry="13"/><text class="zone-value" x="410" y="435">2+</text>
+          <text class="zone-title" x="126" y="392">西海藻区</text><ellipse class="value-pill" cx="126" cy="418" rx="24" ry="13"/><text class="zone-value" x="126" y="423">4+</text>
+          <text class="zone-title" x="694" y="392">东海藻区</text><ellipse class="value-pill" cx="694" cy="418" rx="24" ry="13"/><text class="zone-value" x="694" y="423">4+</text>
+          <text class="zone-title" x="132" y="112">岩礁区</text><ellipse class="value-pill" cx="132" cy="136" rx="24" ry="13"/><text class="zone-value" x="132" y="141">5+</text>
+          <text class="zone-title" x="688" y="112">岩礁区</text><ellipse class="value-pill" cx="688" cy="136" rx="24" ry="13"/><text class="zone-value" x="688" y="141">5+</text>
+          <text class="zone-title" x="132" y="718">岩礁区</text><ellipse class="value-pill" cx="132" cy="692" rx="24" ry="13"/><text class="zone-value" x="132" y="697">5+</text>
+          <text class="zone-title" x="688" y="718">岩礁区</text><ellipse class="value-pill" cx="688" cy="692" rx="24" ry="13"/><text class="zone-value" x="688" y="697">5+</text></g>
+          <!-- Block spaces are inside zones and use a different shape. -->
+          <g class="block-space"><rect x="360" y="145" width="100" height="28" rx="7"/><text x="410" y="161">BLOCK</text></g>
+          <g class="block-space"><rect x="82" y="430" width="90" height="28" rx="7"/><text x="127" y="446">BLOCK</text></g>
+          <g class="block-space"><rect x="648" y="430" width="90" height="28" rx="7"/><text x="693" y="446">BLOCK</text></g>
+          <g class="block-space"><rect x="360" y="645" width="100" height="28" rx="7"/><text x="410" y="661">BLOCK</text></g>
+          <g class="block-space"><rect x="370" y="468" width="80" height="48" rx="8"/><text x="410" y="496">BLOCK</text></g>
+          <g class="block-space"><rect x="92" y="165" width="74" height="28" rx="7"/><text x="129" y="181">BLOCK</text></g>
+          <g class="block-space"><rect x="654" y="165" width="74" height="28" rx="7"/><text x="691" y="181">BLOCK</text></g>
+          <g class="block-space"><rect x="92" y="635" width="74" height="28" rx="7"/><text x="129" y="651">BLOCK</text></g>
+          <g class="block-space"><rect x="654" y="635" width="74" height="28" rx="7"/><text x="691" y="651">BLOCK</text></g>
+          <!-- One sample piece: shown only to prove the slot is inside the zone. -->
+          <rect class="octopus-mark" x="396" y="480" width="28" height="48" rx="7"/><text x="410" y="505" fill="#fff" font-size="10" font-weight="900" text-anchor="middle">章</text>
+          <!-- Two geometry callouts. -->
+          <path class="leader" d="M287 174L90 88H35"/><rect class="callout" x="24" y="48" width="172" height="46" rx="8"/><text class="callout-text" x="36" y="68">Current Space</text><text class="callout-text sub" x="36" y="85">鲨鱼停留 / 水流骰 / 移动节点</text>
+          <path class="leader" d="M410 480L410 735"/><rect class="callout" x="306" y="738" width="208" height="48" rx="8"/><text class="callout-text" x="318" y="758">Block Space</text><text class="callout-text sub" x="318" y="775">章鱼方块槽位，不是路径点</text>
+        </svg>
+      </div>
+    </div>
+    <aside class="side">
+      <h2>这版与上一版的根本区别</h2>
+      <div class="card good"><p><b>路径不再包围空白。</b><br>九个区域扩大为版图主体，Current Space 落在区域之间的水域通道。</p></div>
+      <div class="card good"><p><b>路径与槽位分属两种语言。</b><br>圆形蓝节点连接鲨鱼路径；木色矩形只表示章鱼 Block Space。</p></div>
+      <div class="card good"><p><b>巢穴是第三种位置。</b><br>四角红框单独表达 Shark Den，不混入 Current Space 计数。</p></div>
+      <div class="card bad"><p><b>暂不放完整 UI。</b><br>牌库、状态栏、日志和动作提示先不进入这张研究稿，避免再次用 HUD 掩盖版图构图问题。</p></div>
+      <div class="card"><p><b>需要你先判断：</b></p><ol><li>九个区域是否已经成为画面主体；</li><li>鲨鱼路径是否像“经过区域之间的水道”，而非装饰圆环；</li><li>Block Space 与 Current Space 是否一眼可分；</li><li>四角巢穴是否有独立空间意义。</li></ol></div>
+    </aside>
+  </section>
+  <div class="foot">研究依据：/opt/data/reference/page4.png、/opt/data/reference/page3.png、DESIGN.md §2.1 与 §7。此稿只用于构图评审，不是正式 UI，也不替代 getView(state, role).board.geometry。</div>
+</div>
+</body>
+</html>

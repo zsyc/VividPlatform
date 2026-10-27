@@ -1,0 +1,956 @@
+# D1.3 变更清单（sites/game/kelp 尚未纳入 Git 跟踪，因此逐文件给出新增 diff）
+# 生成时间：2026-10-25T13:44:43Z
+
+## git status --short（仓库根）
+?? sites/game/
+
+## 本阶段新增/修改的文件
+-rwxr-xr-x 1 hermes hermes 28519 Oct 25 13:42 scripts/capture-review.mjs
+-rwxr-xr-x 1 hermes hermes 10316 Oct 25 13:44 scripts/verify.sh
+
+## diff --no-index /dev/null scripts/verify.sh
+diff --git a/scripts/verify.sh b/scripts/verify.sh
+new file mode 100755
+index 0000000..59a3222
+--- /dev/null
++++ b/scripts/verify.sh
+@@ -0,0 +1,248 @@
++#!/usr/bin/env bash
++# Kelp 一键验收（plans/D1.md §6）。
++#
++# 只做四件事：跑测试、跑边界扫描、起一个文档根为 web/ 的静态服务器、驱动浏览器验收。
++# 本脚本不含任何规则判定；页面行为由脚本调用的 node 程序与浏览器检查负责。
++#
++# 顺序（任一失败立即以非 0 退出，并保留真实输出）：
++#   1. node --test engine/kelp-engine.test.js
++#   2. node scripts/check-engine-boundaries.mjs
++#   3. node scripts/check-ui-boundaries.mjs
++#   4. 静态服务器（127.0.0.1，4173-4199 首个可绑定端口，文档根 web/；
++#      唯一额外放行的是页面按 AGENTS.md 必须引入的 /engine/kelp-engine.js，
++#      见第 4 步注释与 reviews/d1-3-report.md「服务器范围」一节）
++#   5. node scripts/capture-review.mjs（截图 + 控制台记录 + 1280x633 / 1440x900 两视口）
++#
++# 产物全部写在 reviews/：
++#   reviews/d1-home.png                 首屏截图（1280x633）
++#   reviews/d1-home-1440x900.png        第二视口截图
++#   reviews/d1-console.log              浏览器控制台记录
++#   reviews/d1-verify-engine.log        引擎测试输出
++#   reviews/d1-verify-boundary.log      边界扫描输出
++#   reviews/d1-verify-browser.log       浏览器验收输出
++
++set -euo pipefail
++
++cd "$(dirname "${BASH_SOURCE[0]}")/.."
++ROOT="$PWD"
++REVIEWS="$ROOT/reviews"
++
++SHOT="$REVIEWS/d1-home.png"
++ALT_SHOT="$REVIEWS/d1-home-1440x900.png"
++CONSOLE_LOG="$REVIEWS/d1-console.log"
++ENGINE_LOG="$REVIEWS/d1-verify-engine.log"
++BOUNDARY_LOG="$REVIEWS/d1-verify-boundary.log"
++BROWSER_LOG="$REVIEWS/d1-verify-browser.log"
++
++SERVER_PID=""
++PORT=""
++
++step() { printf '\n==== %s ====\n' "$1"; }
++fail() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
++
++cleanup() {
++  local status=$?
++  if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
++    kill "$SERVER_PID" 2>/dev/null || true
++    wait "$SERVER_PID" 2>/dev/null || true
++  fi
++  return "$status"
++}
++trap cleanup EXIT INT TERM
++
++mkdir -p "$REVIEWS"
++rm -f "$SHOT" "$ALT_SHOT" "$CONSOLE_LOG" "$ENGINE_LOG" "$BOUNDARY_LOG" "$BROWSER_LOG"
++
++printf 'Kelp 一键验收开始：%s\n' "$ROOT"
++
++# ---------------------------------------------------------------------------
++step "1/5 引擎测试 node --test engine/kelp-engine.test.js"
++set +e
++node --test engine/kelp-engine.test.js 2>&1 | tee "$ENGINE_LOG"
++TEST_STATUS=${PIPESTATUS[0]}
++set -e
++[[ "$TEST_STATUS" -eq 0 ]] || fail "引擎测试退出码 $TEST_STATUS（${ENGINE_LOG}）"
++grep -Eq '^(# fail 0|ℹ fail 0)$' "$ENGINE_LOG" || fail "引擎测试失败数不为 0（${ENGINE_LOG}）"
++grep -Eq '^(# skipped 0|ℹ skipped 0)$' "$ENGINE_LOG" || fail "引擎测试跳过数不为 0（${ENGINE_LOG}）"
++printf 'PASS 引擎测试：失败 0、跳过 0\n'
++
++# ---------------------------------------------------------------------------
++step "2/5 引擎边界扫描 node scripts/check-engine-boundaries.mjs"
++set +e
++node scripts/check-engine-boundaries.mjs 2>&1 | tee "$BOUNDARY_LOG"
++ENGINE_BOUNDARY_STATUS=${PIPESTATUS[0]}
++set -e
++[[ "$ENGINE_BOUNDARY_STATUS" -eq 0 ]] || fail "引擎边界扫描退出码 $ENGINE_BOUNDARY_STATUS（${BOUNDARY_LOG}）"
++printf 'PASS 引擎边界扫描\n'
++
++# ---------------------------------------------------------------------------
++step "3/5 UI 边界扫描 node scripts/check-ui-boundaries.mjs"
++set +e
++node scripts/check-ui-boundaries.mjs 2>&1 | tee -a "$BOUNDARY_LOG"
++UI_BOUNDARY_STATUS=${PIPESTATUS[0]}
++set -e
++[[ "$UI_BOUNDARY_STATUS" -eq 0 ]] || fail "UI 边界扫描退出码 $UI_BOUNDARY_STATUS（${BOUNDARY_LOG}）"
++printf 'PASS UI 边界扫描\n'
++
++# ---------------------------------------------------------------------------
++step "4/5 占位目录检查与静态服务器（文档根 web/）"
++for dir in web/animation web/voice; do
++  [[ -d "$dir" ]] || fail "$dir 目录缺失"
++  [[ -f "$dir/.gitkeep" ]] || fail "$dir/.gitkeep 缺失"
++  extras=$(find "$dir" -mindepth 1 -maxdepth 1 ! -name '.gitkeep' -print)
++  [[ -z "$extras" ]] || fail "$dir 只允许 .gitkeep，发现：$extras"
++done
++printf 'PASS web/animation 与 web/voice 只有 .gitkeep\n'
++
++for candidate in $(seq 4173 4199); do
++  if ! (exec 3<>"/dev/tcp/127.0.0.1/$candidate") 2>/dev/null; then
++    PORT="$candidate"
++    break
++  fi
++done
++[[ -n "$PORT" ]] || fail "4173-4199 之间没有可绑定端口"
++
++# 服务器文档根固定为 web/，仓库其他目录一律 404。
++# 唯一例外是 UI 按 AGENTS.md 必须原生 ESM 引入的引擎模块：线上站点根目录是
++# sites/game/kelp（REQUIREMENTS.md 第 1 条，build-dist.sh 原样拷贝整个站点目录），
++# 所以 web/index.html 里的 `../engine/kelp-engine.js` 在线上解析为 /engine/kelp-engine.js。
++# 本地验收用同名只读别名复现该路径，不暴露 engine/ 的其他文件。
++SERVER_JS=$(cat <<'JS'
++const http = require('node:http');
++const fs = require('node:fs');
++const path = require('node:path');
++const port = Number(process.argv[1]);
++const root = process.argv[2];
++const siteRoot = process.argv[3];
++const aliases = new Map([['/engine/kelp-engine.js', path.join(siteRoot, 'engine', 'kelp-engine.js')]]);
++const types = {
++  '.html': 'text/html; charset=utf-8',
++  '.js': 'text/javascript; charset=utf-8',
++  '.mjs': 'text/javascript; charset=utf-8',
++  '.css': 'text/css; charset=utf-8',
++  '.json': 'application/json; charset=utf-8',
++  '.svg': 'image/svg+xml',
++  '.png': 'image/png',
++  '.ico': 'image/x-icon'
++};
++const server = http.createServer((req, res) => {
++  const url = new URL(req.url, 'http://127.0.0.1');
++  if (url.pathname === '/favicon.ico') {
++    res.writeHead(204);
++    res.end();
++    return;
++  }
++  let relative = decodeURIComponent(url.pathname);
++  if (relative.endsWith('/')) relative += 'index.html';
++  const aliased = aliases.has(relative);
++  const file = aliased ? aliases.get(relative) : path.join(root, path.normalize(relative));
++  if (!aliased && !file.startsWith(root + path.sep)) {
++    res.writeHead(403);
++    res.end('forbidden');
++    return;
++  }
++  fs.stat(file, (error, stat) => {
++    if (error || !stat.isFile()) {
++      res.writeHead(404);
++      res.end('not found: ' + relative);
++      return;
++    }
++    res.writeHead(200, {
++      'content-type': types[path.extname(file).toLowerCase()] || 'application/octet-stream',
++      'content-length': stat.size,
++      'cache-control': 'no-store'
++    });
++    fs.createReadStream(file).pipe(res);
++  });
++});
++server.on('error', (error) => {
++  console.error('[verify] 静态服务器启动失败：' + error.message);
++  process.exit(1);
++});
++server.listen(port, '127.0.0.1', () => {
++  console.log('[verify] 静态服务器 http://127.0.0.1:' + port + ' 文档根 ' + root);
++  console.log('[verify] 只读别名 /engine/kelp-engine.js -> ' + aliases.get('/engine/kelp-engine.js'));
++});
++JS
++)
++
++node -e "$SERVER_JS" "$PORT" "$ROOT/web" "$ROOT" &
++SERVER_PID=$!
++
++ready=0
++for _ in $(seq 1 100); do
++  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
++    fail "静态服务器在开始监听前退出（端口 $PORT）"
++  fi
++  if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
++    ready=1
++    break
++  fi
++  sleep 0.1
++done
++[[ "$ready" -eq 1 ]] || fail "静态服务器未在预期时间内监听 127.0.0.1:$PORT"
++printf 'PASS 静态服务器 127.0.0.1:%s（文档根 web/ + /engine/kelp-engine.js 只读别名）\n' "$PORT"
++
++# 服务器范围检查：web/ 之外的文件一律不可取，唯一例外是页面引入的引擎模块。
++node -e '
++const base = "http://127.0.0.1:" + process.argv[1];
++const probes = [
++  ["/index.html", [200]],
++  ["/game.js", [200]],
++  ["/engine/kelp-engine.js", [200]],
++  ["/AGENTS.md", [403, 404]],
++  ["/plans/D1.md", [403, 404]],
++  ["/engine/kelp-engine.test.js", [403, 404]]
++];
++(async () => {
++  for (const [path, allowed] of probes) {
++    const status = (await fetch(base + path)).status;
++    const pass = allowed.includes(status);
++    console.log("[verify] 服务器范围 " + path + " -> " + status + (pass ? " OK" : " FAIL"));
++    if (!pass) process.exit(1);
++  }
++})().catch((error) => {
++  console.error("[verify] 服务器范围检查异常：" + error.message);
++  process.exit(1);
++});
++' "$PORT" || fail "静态服务器暴露了 web/ 之外的路径（或页面资源 404）"
++printf 'PASS 服务器只暴露 web/ 与 /engine/kelp-engine.js\n'
++
++# ---------------------------------------------------------------------------
++step "5/5 浏览器验收 node scripts/capture-review.mjs"
++set +e
++node scripts/capture-review.mjs \
++  --url "http://127.0.0.1:$PORT" \
++  --out "reviews/d1-home.png" \
++  --console "reviews/d1-console.log" \
++  --width 1280 --height 633 \
++  --alt-width 1440 --alt-height 900 2>&1 | tee "$BROWSER_LOG"
++BROWSER_STATUS=${PIPESTATUS[0]}
++set -e
++[[ "$BROWSER_STATUS" -eq 0 ]] || fail "浏览器验收退出码 $BROWSER_STATUS（${BROWSER_LOG}）"
++
++[[ -s "$SHOT" ]] || fail "reviews/d1-home.png 不存在或为空"
++[[ -s "$CONSOLE_LOG" ]] || fail "reviews/d1-console.log 不存在或为空"
++
++if grep -Eq '^\[(console\.error|console\.assert|pageerror|unhandledrejection|network\.error)\]' "$CONSOLE_LOG"; then
++  grep -En '^\[(console\.error|console\.assert|pageerror|unhandledrejection|network\.error)\]' "$CONSOLE_LOG" >&2 || true
++  fail "reviews/d1-console.log 含错误记录"
++fi
++grep -Eq '^\[result\] PASS' "$CONSOLE_LOG" || fail "reviews/d1-console.log 未记录通过结论"
++
++# ---------------------------------------------------------------------------
++step "验收结果"
++printf '命令 1  node --test engine/kelp-engine.test.js                 退出码 %s\n' "$TEST_STATUS"
++printf '命令 2  node scripts/check-engine-boundaries.mjs              退出码 %s\n' "$ENGINE_BOUNDARY_STATUS"
++printf '命令 3  node scripts/check-ui-boundaries.mjs                  退出码 %s\n' "$UI_BOUNDARY_STATUS"
++printf '命令 4  静态服务器 127.0.0.1:%s（文档根 web/ + 引擎模块只读别名）  已由 trap 停止\n' "$PORT"
++printf '命令 5  node scripts/capture-review.mjs                       退出码 %s\n' "$BROWSER_STATUS"
++printf '截图    %s（%s 字节）\n' "$SHOT" "$(wc -c <"$SHOT" | tr -d ' ')"
++if [[ -s "$ALT_SHOT" ]]; then
++  printf '截图    %s（%s 字节）\n' "$ALT_SHOT" "$(wc -c <"$ALT_SHOT" | tr -d ' ')"
++fi
++printf '日志    %s\n' "$CONSOLE_LOG"
++printf '日志    %s\n' "$ENGINE_LOG"
++printf '日志    %s\n' "$BOUNDARY_LOG"
++printf '日志    %s\n' "$BROWSER_LOG"
++printf 'PASS 一键验收全部通过\n'
+
+## diff --no-index /dev/null scripts/capture-review.mjs
+diff --git a/scripts/capture-review.mjs b/scripts/capture-review.mjs
+new file mode 100755
+index 0000000..18aae77
+--- /dev/null
++++ b/scripts/capture-review.mjs
+@@ -0,0 +1,666 @@
++#!/usr/bin/env node
++/**
++ * Kelp 对战页浏览器验收（plans/D1.md §5、§6）。
++ *
++ * 职责：只驱动浏览器观察页面，不实现任何规则判定：
++ * 1. 打开页面并等待版图/引擎视图渲染完成。
++ * 2. 断言版图、两条轨道、命令区、角色与阶段信息均来自页面自身渲染。
++ * 3. 断言首屏在两种视口下都没有横向/纵向滚动。
++ * 4. 截图写入 --out，控制台记录写入 --console。
++ * 5. 切到鲨鱼视角审计隐藏方块渲染是否有身份泄露。
++ * 6. 切回章鱼视角提交一条合法命令，确认页面状态确实推进。
++ * 7. 汇总 console.error / pageerror / 未处理 rejection / 网络失败，任一出现即退出非 0。
++ *
++ * 用法：
++ *   node scripts/capture-review.mjs --url http://127.0.0.1:4173 \
++ *     --out reviews/d1-home.png --console reviews/d1-console.log
++ *
++ * 可选参数：
++ *   --width 1280 --height 633          首屏视口（默认 1280×633）
++ *   --alt-width 1440 --alt-height 900  第二视口（默认 1440×900）
++ *   --chrome <path>                    指定 Chromium/Chrome 可执行文件
++ *   --timeout 30000                    页面加载与交互等待上限（毫秒）
++ *
++ * 浏览器查找顺序：--chrome → KELP_CHROME_PATH / CHROME_PATH / CHROME_BIN →
++ * /opt/hermes/tools 下的 chromium-<版本>/chrome-linux/chrome → 系统 Chromium/Chrome 常见位置。
++ * 只使用 Node 内置能力（child_process + 全局 WebSocket + CDP），不安装任何 npm 依赖。
++ *
++ * 退出码：0 = 全部检查通过；1 = 任一检查失败或浏览器无法启动。
++ */
++
++import { spawn } from 'node:child_process';
++import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { dirname, join, resolve } from 'node:path';
++
++const USAGE = `用法：node scripts/capture-review.mjs --url <页面地址> --out <截图路径> --console <控制台日志路径>
++可选：--width 1280 --height 633 --alt-width 1440 --alt-height 900 --chrome <浏览器路径> --timeout <毫秒>`;
++
++const ERROR_KINDS = new Set(['console.error', 'console.assert', 'pageerror', 'unhandledrejection', 'network.error', 'fatal']);
++const CHROME_FALLBACKS = [
++  '/usr/bin/chromium',
++  '/usr/bin/chromium-browser',
++  '/usr/bin/google-chrome',
++  '/usr/bin/google-chrome-stable',
++  '/opt/google/chrome/chrome',
++  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
++];
++
++const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
++
++/* ------------------------------------------------------------------ */
++/* 参数                                                                */
++/* ------------------------------------------------------------------ */
++
++function parseArgs(argv) {
++  const options = { width: 1280, height: 633, altWidth: 1440, altHeight: 900, timeout: 30000 };
++  const flags = {
++    '--url': 'url',
++    '--out': 'out',
++    '--console': 'console',
++    '--width': 'width',
++    '--height': 'height',
++    '--alt-width': 'altWidth',
++    '--alt-height': 'altHeight',
++    '--chrome': 'chrome',
++    '--timeout': 'timeout',
++  };
++  const numeric = new Set(['width', 'height', 'altWidth', 'altHeight', 'timeout']);
++  for (let index = 0; index < argv.length; index += 1) {
++    const arg = argv[index];
++    if (arg === '--help' || arg === '-h') {
++      console.log(USAGE);
++      process.exit(0);
++    }
++    let flag = arg;
++    let inline;
++    if (arg.startsWith('--') && arg.includes('=')) {
++      const cut = arg.indexOf('=');
++      flag = arg.slice(0, cut);
++      inline = arg.slice(cut + 1);
++    }
++    const key = flags[flag];
++    if (!key) throw new Error(`未知参数：${arg}\n${USAGE}`);
++    const value = inline === undefined ? argv[++index] : inline;
++    if (value === undefined) throw new Error(`参数 ${flag} 缺少取值\n${USAGE}`);
++    if (numeric.has(key)) {
++      const parsed = Number(value);
++      if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`参数 ${flag} 必须是正数，收到 ${value}`);
++      options[key] = Math.trunc(parsed);
++    } else {
++      options[key] = value;
++    }
++  }
++  for (const required of ['url', 'out', 'console']) {
++    if (!options[required]) throw new Error(`缺少必填参数 --${required}\n${USAGE}`);
++  }
++  return options;
++}
++
++/* ------------------------------------------------------------------ */
++/* 浏览器                                                              */
++/* ------------------------------------------------------------------ */
++
++function findChrome(explicit) {
++  const candidates = [];
++  if (explicit) candidates.push(explicit);
++  for (const name of ['KELP_CHROME_PATH', 'CHROME_PATH', 'CHROME_BIN']) {
++    if (process.env[name]) candidates.push(process.env[name]);
++  }
++  const toolsDir = '/opt/hermes/tools';
++  if (existsSync(toolsDir)) {
++    const bundled = readdirSync(toolsDir)
++      .filter((entry) => entry.startsWith('chromium-'))
++      .sort()
++      .reverse();
++    for (const entry of bundled) {
++      candidates.push(join(toolsDir, entry, 'chrome-linux', 'chrome'));
++      candidates.push(join(toolsDir, entry, 'chrome-linux64', 'chrome'));
++    }
++  }
++  candidates.push(...CHROME_FALLBACKS);
++  const found = candidates.find((candidate) => candidate && existsSync(candidate));
++  if (!found) throw new Error(`未找到 Chromium/Chrome，已尝试：\n${candidates.join('\n')}`);
++  return found;
++}
++
++const CHROME_FLAGS = [
++  '--headless=new',
++  '--remote-debugging-port=0',
++  '--no-sandbox',
++  '--disable-gpu',
++  '--disable-dev-shm-usage',
++  '--no-first-run',
++  '--no-default-browser-check',
++  '--disable-extensions',
++  '--disable-background-networking',
++  '--disable-component-update',
++  '--disable-sync',
++  '--metrics-recording-only',
++  '--mute-audio',
++  '--force-color-profile=srgb',
++  '--font-render-hinting=none',
++];
++
++async function waitForDevToolsPort(userDataDir, child, timeoutMs, readStderr) {
++  const file = join(userDataDir, 'DevToolsActivePort');
++  const deadline = Date.now() + timeoutMs;
++  while (Date.now() < deadline) {
++    if (child.exitCode !== null) {
++      throw new Error(`浏览器在暴露调试端口前退出（code=${child.exitCode}）\n${readStderr()}`);
++    }
++    if (existsSync(file)) {
++      const lines = readFileSync(file, 'utf8').trim().split('\n');
++      if (lines.length >= 2 && lines[0]) return { port: Number(lines[0]), path: lines[1].trim() };
++    }
++    await sleep(100);
++  }
++  throw new Error(`等待 DevToolsActivePort 超时（${timeoutMs}ms）\n${readStderr()}`);
++}
++
++/* ------------------------------------------------------------------ */
++/* 极简 CDP 客户端（全局 WebSocket，无第三方依赖）                      */
++/* ------------------------------------------------------------------ */
++
++class Cdp {
++  constructor(socket) {
++    this.socket = socket;
++    this.nextId = 1;
++    this.pending = new Map();
++    this.handlers = new Map();
++    socket.addEventListener('message', (event) => this.#receive(event));
++    socket.addEventListener('close', () => {
++      for (const { reject } of this.pending.values()) reject(new Error('CDP 连接已关闭'));
++      this.pending.clear();
++    });
++  }
++
++  static async connect(url, timeoutMs) {
++    const socket = new WebSocket(url);
++    await new Promise((resolveOpen, rejectOpen) => {
++      const timer = setTimeout(() => rejectOpen(new Error(`连接 CDP 超时：${url}`)), timeoutMs);
++      socket.addEventListener(
++        'open',
++        () => {
++          clearTimeout(timer);
++          resolveOpen();
++        },
++        { once: true },
++      );
++      socket.addEventListener(
++        'error',
++        () => {
++          clearTimeout(timer);
++          rejectOpen(new Error(`连接 CDP 失败：${url}`));
++        },
++        { once: true },
++      );
++    });
++    return new Cdp(socket);
++  }
++
++  #receive(event) {
++    let message;
++    try {
++      message = JSON.parse(typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8'));
++    } catch {
++      return;
++    }
++    if (typeof message.id === 'number' && this.pending.has(message.id)) {
++      const { resolveSend, rejectSend } = this.pending.get(message.id);
++      this.pending.delete(message.id);
++      if (message.error) rejectSend(new Error(`${message.error.message}${message.error.data ? `：${message.error.data}` : ''}`));
++      else resolveSend(message.result);
++      return;
++    }
++    if (message.method) {
++      const listeners = this.handlers.get(message.method);
++      if (listeners) for (const listener of listeners) listener(message.params || {});
++    }
++  }
++
++  send(method, params = {}, sessionId) {
++    const id = this.nextId++;
++    return new Promise((resolveSend, rejectSend) => {
++      this.pending.set(id, { resolveSend, rejectSend });
++      this.socket.send(JSON.stringify({ id, method, params, sessionId }));
++    });
++  }
++
++  on(method, listener) {
++    const listeners = this.handlers.get(method) || [];
++    listeners.push(listener);
++    this.handlers.set(method, listeners);
++  }
++
++  close() {
++    try {
++      this.socket.close();
++    } catch {
++      /* 已关闭 */
++    }
++  }
++}
++
++/* ------------------------------------------------------------------ */
++/* 页面内探针（不实现规则，只读 DOM）                                  */
++/* ------------------------------------------------------------------ */
++
++const PAGE_PROBE = `(() => {
++  if (window.__kelpReview) return true;
++  window.__reviewUnhandled = window.__reviewUnhandled || [];
++  window.addEventListener('unhandledrejection', (event) => {
++    const reason = event && event.reason;
++    const text = reason && (reason.stack || reason.message) ? (reason.stack || reason.message) : reason;
++    window.__reviewUnhandled.push(String(text === undefined ? 'unknown rejection' : text));
++  });
++  const text = (selector) => {
++    const node = document.querySelector(selector);
++    return node ? String(node.textContent || '').trim() : '';
++  };
++  const snapshot = () => {
++    const root = document.documentElement;
++    const board = document.querySelector('#board');
++    const buttons = document.querySelectorAll('#commands button.command');
++    return {
++      readyState: document.readyState,
++      role: (document.querySelector('#role') || {}).value || '',
++      phase: text('#phase'),
++      summary: text('#summary'),
++      badges: text('#badges'),
++      tracks: text('#tracks'),
++      cards: text('#cards'),
++      commandsText: text('#commands'),
++      zoneCount: board ? board.querySelectorAll('polygon.zone').length : 0,
++      blockCount: board ? board.querySelectorAll('.block').length : 0,
++      hiddenCount: board ? board.querySelectorAll('.block.hidden').length : 0,
++      commandCount: buttons.length,
++      commandLabels: Array.prototype.map.call(buttons, (node) => String(node.textContent || '').trim()),
++      scroll: {
++        scrollWidth: root.scrollWidth,
++        clientWidth: root.clientWidth,
++        innerWidth: window.innerWidth,
++        scrollHeight: root.scrollHeight,
++        clientHeight: root.clientHeight,
++        innerHeight: window.innerHeight
++      },
++      unhandled: (window.__reviewUnhandled || []).slice()
++    };
++  };
++  const setRole = (role) => {
++    const select = document.querySelector('#role');
++    if (!select) return 'missing-role-control';
++    select.value = role;
++    select.dispatchEvent(new Event('change', { bubbles: true }));
++    return select.value;
++  };
++  const auditShark = () => {
++    const problems = [];
++    const keywords = ['章鱼', '食物', '陷阱', '贝壳', '双壳'];
++    const allowedAttributes = ['class', 'x', 'y', 'width', 'height', 'rx', 'ry', 'aria-label', 'role', 'tabindex'];
++    const board = document.querySelector('#board');
++    if (!board) return { blockCount: 0, hiddenCount: 0, revealedCount: 0, problems: ['缺少 #board 版图'] };
++    const blocks = Array.prototype.slice.call(board.querySelectorAll('.block'));
++    const hidden = blocks.filter((node) => node.classList.contains('hidden'));
++    hidden.forEach((node) => {
++      const own = String(node.textContent || '').trim();
++      if (own && own !== '？') problems.push('隐藏方块文本泄露：' + own);
++      Array.prototype.forEach.call(node.getAttributeNames(), (name) => {
++        if (allowedAttributes.indexOf(name) === -1) {
++          problems.push('隐藏方块出现非白名单属性 ' + name + '="' + node.getAttribute(name) + '"');
++        }
++      });
++      const dataset = node.dataset || {};
++      Object.keys(dataset).forEach((key) => {
++        if (key !== 'zoneId' && key !== 'visibility') problems.push('隐藏方块 data-' + key + ' 越界');
++      });
++      const accessible = node.getAttribute('aria-label') || node.getAttribute('title') || '';
++      if (accessible && !/隐藏方块$/.test(accessible)) problems.push('隐藏方块可访问名泄露：' + accessible);
++      const html = node.outerHTML;
++      if (/block-|\\bb\\d{1,3}\\b/.test(html)) problems.push('隐藏方块 outerHTML 含内部 id：' + html);
++      keywords.forEach((keyword) => {
++        if (html.indexOf(keyword) !== -1) problems.push('隐藏方块含类型关键词「' + keyword + '」');
++      });
++    });
++    Array.prototype.forEach.call(board.querySelectorAll('text.block-text'), (label) => {
++      const previous = label.previousElementSibling;
++      const belongsToHidden = Boolean(
++        previous && previous.classList && previous.classList.contains('block') && previous.classList.contains('hidden'),
++      );
++      const value = String(label.textContent || '').trim();
++      if (belongsToHidden && value !== '？') problems.push('隐藏方块标签文本泄露：' + value);
++    });
++    return {
++      blockCount: blocks.length,
++      hiddenCount: hidden.length,
++      revealedCount: blocks.length - hidden.length,
++      problems: problems
++    };
++  };
++  const clickFirstCommand = () => {
++    const button = document.querySelector('#commands button.command');
++    if (!button) return { status: 'no-command', label: '', picks: 0 };
++    const labelText = String(button.textContent || '').trim();
++    button.click();
++    if (!document.querySelector('#submit-selection')) return { status: 'dispatched', label: labelText, picks: 0 };
++    let picks = 0;
++    while (picks < 8) {
++      const submit = document.querySelector('#submit-selection');
++      if (!submit) return { status: 'selection-lost', label: labelText, picks: picks };
++      if (!submit.disabled) break;
++      const option = document.querySelector('#commands [data-gain]:not(.selected)');
++      if (!option) break;
++      option.click();
++      picks += 1;
++    }
++    const finalSubmit = document.querySelector('#submit-selection');
++    if (!finalSubmit) return { status: 'selection-lost', label: labelText, picks: picks };
++    if (finalSubmit.disabled) return { status: 'selection-blocked', label: labelText, picks: picks };
++    finalSubmit.click();
++    return { status: 'dispatched-selection', label: labelText, picks: picks };
++  };
++  window.__kelpReview = {
++    snapshot: snapshot,
++    setRole: setRole,
++    auditShark: auditShark,
++    clickFirstCommand: clickFirstCommand
++  };
++  return true;
++})()`;
++
++/* ------------------------------------------------------------------ */
++/* 记录                                                                */
++/* ------------------------------------------------------------------ */
++
++const records = [];
++const seen = new Set();
++
++function record(kind, message) {
++  const single = String(message).replace(/\r/g, '').split('\n')[0];
++  const line = `[${kind}] ${single}`;
++  if (seen.has(line)) return;
++  seen.add(line);
++  records.push(line);
++  const stream = ERROR_KINDS.has(kind) ? process.stderr : process.stdout;
++  stream.write(`${line}\n`);
++}
++
++function argText(arg) {
++  if (!arg) return '';
++  if (arg.unserializableValue) return String(arg.unserializableValue);
++  if (arg.value !== undefined && (arg.value === null || typeof arg.value !== 'object')) return String(arg.value);
++  if (arg.description) return String(arg.description).split('\n')[0];
++  if (arg.preview && arg.preview.properties) {
++    return `{${arg.preview.properties.map((property) => `${property.name}: ${property.value}`).join(', ')}}`;
++  }
++  return arg.type || '';
++}
++
++function describeException(details) {
++  if (!details) return 'unknown exception';
++  const exception = details.exception || {};
++  const text = exception.description || exception.value || details.text || 'unknown exception';
++  const frame = (details.stackTrace && details.stackTrace.callFrames && details.stackTrace.callFrames[0]) || null;
++  return `${String(text).split('\n')[0]}${frame ? ` @ ${frame.url}:${frame.lineNumber + 1}` : ''}`;
++}
++
++/* ------------------------------------------------------------------ */
++/* 主流程                                                              */
++/* ------------------------------------------------------------------ */
++
++async function main() {
++  const options = parseArgs(process.argv.slice(2));
++  const outPath = resolve(options.out);
++  const consolePath = resolve(options.console);
++  const altPath = `${outPath.replace(/\.png$/i, '')}-${options.altWidth}x${options.altHeight}.png`;
++  mkdirSync(dirname(outPath), { recursive: true });
++  mkdirSync(dirname(consolePath), { recursive: true });
++
++  const problems = [];
++  const check = (ok, label, detail) => {
++    record(ok ? 'check' : 'check.fail', `${ok ? 'PASS' : 'FAIL'} ${label}${detail ? `（${detail}）` : ''}`);
++    if (!ok) problems.push(`${label}${detail ? `：${detail}` : ''}`);
++  };
++
++  let child = null;
++  let cdp = null;
++  let userDataDir = null;
++  let stderrText = '';
++
++  try {
++    const chromePath = findChrome(options.chrome);
++    userDataDir = mkdtempSync(join(tmpdir(), 'kelp-review-'));
++    child = spawn(
++      chromePath,
++      [...CHROME_FLAGS, `--user-data-dir=${userDataDir}`, `--window-size=${options.width},${options.height}`, 'about:blank'],
++      { stdio: ['ignore', 'pipe', 'pipe'] },
++    );
++    child.stdout.on('data', () => {});
++    child.stderr.on('data', (chunk) => {
++      stderrText = `${stderrText}${chunk}`;
++      if (stderrText.length > 20000) stderrText = stderrText.slice(-20000);
++    });
++
++    const devtools = await waitForDevToolsPort(userDataDir, child, options.timeout, () => stderrText);
++    cdp = await Cdp.connect(`ws://127.0.0.1:${devtools.port}${devtools.path}`, options.timeout);
++
++    const version = await cdp.send('Browser.getVersion');
++    record('meta', `浏览器 ${version.product}`);
++    record('meta', `地址 ${options.url}`);
++    record('meta', `视口 ${options.width}x${options.height} / ${options.altWidth}x${options.altHeight}`);
++
++    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
++    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
++    const page = (method, params) => cdp.send(method, params, sessionId);
++
++    cdp.on('Runtime.consoleAPICalled', (params) => {
++      const text = (params.args || []).map(argText).join(' ');
++      const kind = params.type === 'error' ? 'console.error' : params.type === 'assert' ? 'console.assert' : `console.${params.type}`;
++      record(kind, text || '(空)');
++    });
++    cdp.on('Runtime.exceptionThrown', (params) => record('pageerror', describeException(params.exceptionDetails)));
++    cdp.on('Log.entryAdded', (params) => {
++      const entry = params.entry || {};
++      const detail = [entry.source, entry.text, entry.url].filter(Boolean).join(' | ');
++      if (entry.level === 'error') record(entry.source === 'network' ? 'network.error' : 'pageerror', detail);
++      else record(`log.${entry.level || 'info'}`, detail);
++    });
++
++    await page('Page.enable');
++    await page('Runtime.enable');
++    await page('Log.enable');
++    await page('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_PROBE });
++
++    const evaluate = async (expression) => {
++      const result = await page('Runtime.evaluate', {
++        expression,
++        returnByValue: true,
++        awaitPromise: true,
++        userGesture: true,
++      });
++      if (result.exceptionDetails) throw new Error(`页面脚本异常：${describeException(result.exceptionDetails)}`);
++      return result.result.value;
++    };
++
++    const snapshot = async () => evaluate('window.__kelpReview ? window.__kelpReview.snapshot() : null');
++
++    const waitFor = async (probe, label, timeoutMs) => {
++      const deadline = Date.now() + timeoutMs;
++      while (Date.now() < deadline) {
++        let value = null;
++        try {
++          value = await probe();
++        } catch {
++          value = null;
++        }
++        if (value) return value;
++        await sleep(80);
++      }
++      const last = await snapshot().catch(() => null);
++      throw new Error(`等待超时：${label}${last ? `（当前 phase=${JSON.stringify(last.phase)} 版图区域=${last.zoneCount}）` : ''}`);
++    };
++
++    const viewports = [
++      { label: `${options.width}x${options.height}`, width: options.width, height: options.height, path: outPath, primary: true },
++      { label: `${options.altWidth}x${options.altHeight}`, width: options.altWidth, height: options.altHeight, path: altPath, primary: false },
++    ];
++
++    for (const viewport of viewports) {
++      record('viewport', `开始检查 ${viewport.label}`);
++      await page('Emulation.setDeviceMetricsOverride', {
++        width: viewport.width,
++        height: viewport.height,
++        deviceScaleFactor: 1,
++        mobile: false,
++      });
++      await page('Page.navigate', { url: options.url });
++      await waitFor(
++        async () => {
++          const state = await snapshot();
++          return state && state.readyState === 'complete' && state.zoneCount > 0 ? state : null;
++        },
++        `${viewport.label} 页面加载与版图渲染`,
++        options.timeout,
++      );
++      await sleep(150);
++
++      const initial = await snapshot();
++
++      check(initial.role === 'octopus', `${viewport.label} 初始角色为章鱼`, `实际 ${initial.role || '(空)'}`);
++      check(initial.zoneCount >= 9, `${viewport.label} 版图区域渲染`, `polygon.zone=${initial.zoneCount}`);
++      check(initial.blockCount >= 9, `${viewport.label} 版图方块渲染`, `block=${initial.blockCount}`);
++      check(initial.phase.length > 0, `${viewport.label} 阶段信息非空`, initial.phase);
++      check(initial.badges.length > 0, `${viewport.label} 状态徽章非空`, initial.badges);
++      check(initial.tracks.includes('食物轨'), `${viewport.label} 食物轨渲染`, '');
++      check(initial.tracks.includes('成长轨'), `${viewport.label} 成长轨渲染`, '');
++      check(initial.cards.length > 0, `${viewport.label} 手牌/资源区非空`, '');
++      check(initial.commandCount > 0, `${viewport.label} 命令区有可执行命令`, `count=${initial.commandCount}`);
++
++      const { scroll } = initial;
++      check(
++        scroll.scrollWidth <= scroll.clientWidth + 1,
++        `${viewport.label} 无横向滚动`,
++        `scrollWidth=${scroll.scrollWidth} clientWidth=${scroll.clientWidth}`,
++      );
++      check(
++        scroll.scrollHeight <= scroll.clientHeight + 1,
++        `${viewport.label} 无纵向滚动`,
++        `scrollHeight=${scroll.scrollHeight} clientHeight=${scroll.clientHeight}`,
++      );
++      check(
++        Math.abs(scroll.innerWidth - viewport.width) <= 1,
++        `${viewport.label} 视口宽度生效`,
++        `innerWidth=${scroll.innerWidth}`,
++      );
++
++      const shot = await page('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
++      writeFileSync(viewport.path, Buffer.from(shot.data, 'base64'));
++      const shotSize = existsSync(viewport.path) ? statSync(viewport.path).size : 0;
++      check(shotSize > 0, `${viewport.label} 截图写入`, `${viewport.path} ${shotSize} 字节`);
++
++      // 鲨鱼视角：隐藏方块只能出现「？」且不得带身份属性。
++      await evaluate('window.__kelpReview.setRole("shark")');
++      await sleep(80);
++      const sharkView = await snapshot();
++      check(sharkView.role === 'shark', `${viewport.label} 切到鲨鱼视角`, `实际 ${sharkView.role}`);
++      check(sharkView.blockCount > 0, `${viewport.label} 鲨鱼视角版图仍有方块`, `block=${sharkView.blockCount}`);
++      check(sharkView.hiddenCount > 0, `${viewport.label} 鲨鱼视角存在隐藏方块`, `hidden=${sharkView.hiddenCount}`);
++      const audit = await evaluate('window.__kelpReview.auditShark()');
++      for (const problem of audit.problems) check(false, `${viewport.label} 鲨鱼视角隐藏信息审计`, problem);
++      if (audit.problems.length === 0) {
++        check(true, `${viewport.label} 鲨鱼视角隐藏信息审计`, `hidden=${audit.hiddenCount}/${audit.blockCount}`);
++      }
++
++      // 章鱼视角提交一条合法命令，确认页面经 applyCommand 推进。
++      await evaluate('window.__kelpReview.setRole("octopus")');
++      await sleep(80);
++      const before = await snapshot();
++      const action = await evaluate('window.__kelpReview.clickFirstCommand()');
++      check(action.status !== 'no-command', `${viewport.label} 提交前存在合法命令`, '');
++      if (action.status === 'selection-blocked' || action.status === 'selection-lost') {
++        check(false, `${viewport.label} 命令目标选择可完成`, `status=${action.status} picks=${action.picks}`);
++      }
++      const after = await waitFor(
++        async () => {
++          const current = await snapshot();
++          const changed =
++            current.summary !== before.summary ||
++            current.phase !== before.phase ||
++            current.commandLabels.join('|') !== before.commandLabels.join('|');
++          return changed ? current : null;
++        },
++        `${viewport.label} 命令提交后页面状态更新`,
++        8000,
++      ).catch((error) => {
++        check(false, `${viewport.label} 命令提交后页面状态更新`, error.message);
++        return null;
++      });
++      if (after) {
++        check(true, `${viewport.label} 命令提交后页面状态更新`, `${action.status}「${action.label}」→ ${after.summary}`);
++      }
++      const finalState = after || (await snapshot());
++      const rejected = /COMMAND_REJECTED|命令被拒绝/.test(finalState.summary + finalState.commandsText);
++      check(!rejected, `${viewport.label} 未出现 COMMAND_REJECTED`, finalState.summary);
++
++      for (const reason of finalState.unhandled || []) record('unhandledrejection', reason);
++      record('viewport', `完成 ${viewport.label}`);
++    }
++
++    for (const kind of ['console.error', 'console.assert', 'pageerror', 'unhandledrejection', 'network.error']) {
++      const hits = records.filter((line) => line.startsWith(`[${kind}]`));
++      if (hits.length) check(false, `控制台无 ${kind}`, `${hits.length} 条`);
++    }
++
++    if (problems.length === 0) {
++      record('result', `PASS 浏览器验收通过（截图 ${outPath}${existsSync(altPath) ? ` / ${altPath}` : ''}）`);
++    } else {
++      record('result', `FAIL 浏览器验收 ${problems.length} 项未通过`);
++    }
++  } catch (error) {
++    record('fatal', error && error.message ? error.message : String(error));
++    record('result', 'FAIL 浏览器验收中止');
++    problems.push(error && error.message ? error.message : String(error));
++  } finally {
++    const header = [
++      '# Kelp 浏览器验收记录（scripts/capture-review.mjs 生成，请勿手工编辑）',
++      `[meta] url=${options.url}`,
++      `[meta] viewport=${options.width}x${options.height} alt=${options.altWidth}x${options.altHeight}`,
++      `[meta] screenshot=${outPath}`,
++      '',
++    ];
++    writeFileSync(consolePath, `${header.concat(records).join('\n')}\n`, 'utf8');
++    if (cdp) cdp.close();
++    if (child) {
++      try {
++        child.kill('SIGTERM');
++      } catch {
++        /* 已退出 */
++      }
++      await Promise.race([new Promise((done) => child.once('exit', done)), sleep(3000)]);
++      try {
++        child.kill('SIGKILL');
++      } catch {
++        /* 已退出 */
++      }
++    }
++    if (userDataDir) {
++      try {
++        rmSync(userDataDir, { recursive: true, force: true });
++      } catch {
++        /* 临时目录清理失败不影响验收结论 */
++      }
++    }
++  }
++
++  if (problems.length > 0) {
++    process.stderr.write(`\n浏览器验收未通过，共 ${problems.length} 项：\n${problems.map((item) => ` - ${item}`).join('\n')}\n`);
++    process.exitCode = 1;
++    return;
++  }
++  process.stdout.write(`\n浏览器验收通过；截图 ${outPath}；控制台记录 ${consolePath}\n`);
++}
++
++main().catch((error) => {
++  process.stderr.write(`浏览器验收脚本异常：${error && error.stack ? error.stack : error}\n`);
++  process.exitCode = 1;
++});
+
+## 本阶段未修改的文件（sha256 前 16 位 / 字节 / 路径）
+7200f9982cd45411     79144  engine/kelp-engine.js
+cc4cdef66e46da4b     28762  engine/kelp-engine.test.js
+c6f7ba38f7773730      1390  web/index.html
+095df691709161af      5700  web/game.js
+535e5c37f260f8ef      3102  web/game.css
+f932cd61de633f67      5610  scripts/check-engine-boundaries.mjs
+7a21f290ce50cde4      1229  scripts/check-ui-boundaries.mjs
+3ca9d4afd2142508        23  package.json
+74acabe7f794e974      2858  AGENTS.md
+a4786532a04446b7     12766  DESIGN.md
+a0cdd025b020717b     11506  plans/D1.md
+
+## web/ 占位目录（只允许 .gitkeep）
+web/animation/.gitkeep
+web/voice/.gitkeep
