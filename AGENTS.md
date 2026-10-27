@@ -125,6 +125,19 @@ on:
 **本机没有 `CLOUDFLARE_API_TOKEN`**，所以不要在本地执行 `wrangler deploy` / `rollback`。
 部署只能由 Actions 做（或用户临时提供凭据）。
 
+### 另一个工作流：`ci.yml`（只校验，永不部署）
+
+| 项 | 值 |
+|---|---|
+| 触发 | `push: branches: [main]` + `pull_request: branches: [main]` |
+| 做 | `build-dist.sh` → `validate-site.sh`，约 40–70 秒 |
+| 不做 | **没有 secrets、没有 wrangler、不接触线上** |
+| 为什么存在 | 合并/提 PR 时就知道内容能不能过，而不是等到打 Tag |
+
+**硬禁令**：`ci.yml` 里永远不得出现 `secrets.`、`wrangler`、`CLOUDFLARE*`。
+发布是 `publish.yml` 的专属职责，两者混在一起就等于让普通提交上线（违反铁律 ①）。
+注意 tag push **不会**触发 `ci.yml`（它只听分支），所以发布不会重复跑校验。
+
 ---
 
 ## 5. 常用命令（本地，全部可离线运行）

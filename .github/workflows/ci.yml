@@ -6,8 +6,14 @@ name: ci
 on:
   push:
     branches: [main]
+    # 纯文档改动不跑校验（不影响 dist）；只要动了 sites/ scripts/ workflows/ 就跑。
+    # 注意：一次 push 里只要有一个非 .md 文件变化，仍然会跑。
+    paths-ignore:
+      - '**.md'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
 
 permissions:
   contents: read
