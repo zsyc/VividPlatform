@@ -1,0 +1,43 @@
+# 只做校验，不做部署。
+# 禁令：本文件不得出现 secrets / deploy / wrangler / 任何 Cloudflare 凭据。
+# 发布只能走 publish.yml（见 AGENTS.md 铁律 ①）。违反即等于把分支提交直接上线。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 打包 dist/（用非发布 tag，只为生成 _meta.json）
+        run: ./scripts/build-dist.sh --tag "ci-${{ github.sha }}"
+
+      - name: 校验 dist/（失败关闭；不带 --tag，故不检查发布 Tag 格式）
+        run: ./scripts/validate-site.sh --root dist
+
+      - name: 构建摘要
+        if: always()
+        run: |
+          {
+            echo "## ci 校验 ${{ github.sha }}"
+            echo
+            echo '```json'
+            cat dist/_meta.json 2>/dev/null || echo '{}'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

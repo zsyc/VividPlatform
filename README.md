@@ -37,6 +37,23 @@ Hermes → GitHub → GitHub Actions → 部署平台
 
 ## 日常操作
 
+### 分支开发（新功能 / 新工具 / 新游戏）
+
+```bash
+git switch -c feat/<slug>                      # 从 main 切出
+# …开发，随时 commit / push 到远端（不会上线）
+bash scripts/build-dist.sh --tag "check" && bash scripts/validate-site.sh
+git switch main && git merge --no-ff feat/<slug>
+git push origin main
+git branch -d feat/<slug> && git push origin --delete feat/<slug>
+```
+
+- 分支 push **不触发任何工作流**（触发器只有 `publish-v*` Tag）。
+- 里程碑达成、本地打包与校验都通过，才合并回 `main`。**合并也不会上线**。
+- 一个分支 = 一个里程碑；合并后删除分支。
+- **Tag 只能打在合并后的 `main` 上**：`validate-tag` 会检查 commit 能否追溯到默认分支，未合并的会被拒。
+- 不强推 `main`、不 rebase 已推送的共享分支。
+
 ### 发布
 
 ```bash
@@ -106,7 +123,7 @@ bash scripts/rollback-worker.sh --tag publish-v2026.10.13.3
 
 | 路径 | 用途 |
 | --- | --- |
-| `sites/<类型>/<名称>/` | 单个网站或页面，类型如 `games` / `tools` / `reports` / `temporary` |
+| `sites/<类型>/<名称>/` | 单个网站或页面，类型如 `game` / `tool` / `report` / `temporary`（**单数**） |
 | `shared/` | 多个站点复用的 CSS、JS、图片 |
 | `scripts/` | 打包与校验脚本 |
 | `deploy/` | 部署适配层，按 `DEPLOY_TARGET` 选择 |
