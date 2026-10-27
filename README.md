@@ -134,6 +134,7 @@ bash scripts/rollback-worker.sh --tag publish-v2026.10.13.3
 | 路径 | 用途 |
 | --- | --- |
 | `sites/<类型>/<名称>/` | 单个网站或页面，类型如 `game` / `tool` / `report` / `temporary`（**单数**） |
+| `apps/board-game-map-editor/` | 桌游地图编辑器源码；`npm run build` 输出到 `sites/tool/board-game-map-editor/` |
 | `shared/` | 多个站点复用的 CSS、JS、图片 |
 | `scripts/` | 打包与校验脚本 |
 | `deploy/` | 部署适配层，按 `DEPLOY_TARGET` 选择 |

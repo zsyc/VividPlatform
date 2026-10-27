@@ -1,0 +1,104 @@
+import {
+  SCHEMA_VERSION,
+  type BoardMap,
+  type MapEdge,
+  type MapNode,
+} from '../types/map'
+
+export function nowIso(): string {
+  return new Date().toISOString()
+}
+
+/** 生成稳定且不会与显示编号耦合的 ID。 */
+export function makeId(prefix: 'node' | 'edge'): string {
+  const uuid =
+    globalThis.crypto?.randomUUID?.() ??
+    `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `${prefix}-${uuid}`
+}
+
+export function createEmptyMap(title = '未命名地图'): BoardMap {
+  const timestamp = nowIso()
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    title,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    nodes: [],
+    edges: [],
+  }
+}
+
+export function cloneMap(map: BoardMap): BoardMap {
+  // 不能用 structuredClone 直接克隆 Vue 的响应式 Proxy（浏览器会抛 DataCloneError）。
+  // 地图本来就是纯可序列化数据，JSON 往返既安全又能顺带去掉不存在字段。
+  return JSON.parse(JSON.stringify(map)) as BoardMap
+}
+
+/** 只比较可编辑内容，不把 updatedAt 的变化当成一次编辑。 */
+export function mapContentKey(map: BoardMap): string {
+  return JSON.stringify({
+    title: map.title,
+    nodes: map.nodes,
+    edges: map.edges,
+  })
+}
+
+export function findNode(map: BoardMap, id: string | null): MapNode | undefined {
+  if (!id) return undefined
+  return map.nodes.find((node) => node.id === id)
+}
+
+export function findEdge(map: BoardMap, id: string | null): MapEdge | undefined {
+  if (!id) return undefined
+  return map.edges.find((edge) => edge.id === id)
+}
+
+export function edgeIdsForNode(map: BoardMap, nodeId: string): string[] {
+  return map.edges
+    .filter((edge) => edge.from === nodeId || edge.to === nodeId)
+    .map((edge) => edge.id)
+}
+
+/** 无向连接使用无序键，避免 A→B 与 B→A 被当成两条不同连接。 */
+export function connectionKey(a: string, b: string): string {
+  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`
+}
+
+export function hasConnection(map: BoardMap, a: string, b: string): boolean {
+  return map.edges.some(
+    (edge) =>
+      (edge.from === a && edge.to === b) || (edge.from === b && edge.to === a),
+  )
+}
+
+/** 取最小的未占用正整数，作为新节点的默认显示编号。 */
+export function nextNodeLabel(nodes: MapNode[]): string {
+  const used = new Set<number>()
+  for (const node of nodes) {
+    const value = node.label.trim()
+    if (/^\d+$/.test(value)) {
+      const parsed = Number.parseInt(value, 10)
+      if (Number.isSafeInteger(parsed) && parsed > 0) used.add(parsed)
+    }
+  }
+  let candidate = 1
+  while (used.has(candidate)) candidate += 1
+  return String(candidate)
+}
+
+export function roundCoord(value: number): number {
+  return Math.round(value * 10) / 10
+}
+
+export function displayName(node: MapNode): string {
+  const label = node.label.trim()
+  const name = node.name?.trim()
+  if (label && name) return `${label}（${name}）`
+  return label || name || '未命名节点'
+}
+
+export function nodeLabel(node: MapNode | undefined): string {
+  if (!node) return '未知节点'
+  return node.label.trim() || node.name?.trim() || '未命名'
+}
