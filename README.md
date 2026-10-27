@@ -103,6 +103,16 @@ bash scripts/rollback-worker.sh --tag publish-v2026.10.13.3
 3. **控制台报 `API Request Failed: .../firewall/ua_rules/usage (undefined)` 是假失败**：刷新后确认状态，保存通常已生效。
 4. **重跑不需要发新 Tag**：Actions → 该 run → `Re-run all jobs`，Tag 不变（不违反 Tag 不可变）。
 
+### 自动校验（ci.yml）
+
+| 触发 | 内容 |
+|---|---|
+| push 到 `main` | `build-dist.sh` + `validate-site.sh`（约 40–70 秒） |
+| 开 / 更新 PR | 同上 |
+| **tag push** | **不触发**（发布只走 `publish.yml`） |
+
+纯文档改动（`**.md`）不会触发它。它**没有任何凭据、不接触线上**，删掉也不影响发布。
+
 ## 发布约定
 
 - 发布 Tag 形如 `publish-vYYYY.MM.DD.N`，例如 `publish-v2026.10.17.1`。
