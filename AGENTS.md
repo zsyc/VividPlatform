@@ -90,8 +90,10 @@ on:
 ├── README.md                        操作手册（发布/验证/回滚/删除/已知坑）
 ├── AGENTS.md                        本文件
 ├── wrangler.jsonc                   Cloudflare Worker 配置（assets.directory = ./dist）
-├── sites/                           ← 内容层
+├── sites/                           ← 内容层（**产物**，可直接发布，永不手改）
 │   └── <类别>/<名称>/index.html      类别：game | tool | report | temporary（**单数**）
+├── src/                             ← 站点**源码**（仅当该站点需要构建时才存在）
+│   └── <名称>/package.json            每个子目录必须有 package.json；产物必须输出到 sites/
 ├── scripts/                         ← 逻辑层（真正的程序：bash + python）
 │   ├── build-dist.sh                打包 sites/ → dist/，生成列表页/404/robots/_headers/_meta.json
 │   ├── validate-site.sh             校验 dist/（8 项，失败关闭）
@@ -106,7 +108,8 @@ on:
 
 | 层 | 可以改什么 | 不许做什么 |
 |---|---|---|
-| `sites/` | 加站点、改页面、加资源 | 不放构建脚本、不放 `.env`、不放 `node_modules` |
+| `sites/` | 加站点、改页面、加资源 | **改由 `src/` 构建出来的产物请改源码**；不放 `.env`、不放 `node_modules` |
+| `src/` | 改站点源码（Vue/TS 等） | 不放平台脚本（那是 `scripts/`）；构建产物必须落到 `sites/`，不要留在 `src/<名称>/dist/` |
 | `scripts/` | 加校验/改算法 | 让脚本依赖本机路径、依赖网络才能跑核心逻辑 |
 | `.github/workflows/` | 加 job、调顺序 | 把多行 python/bash 内嵌进 `run: \|`（缩进会被破坏） |
 | `dist/` | 什么都不改 | **绝不提交**。它是派生物，任何时候都能从源码重建 |

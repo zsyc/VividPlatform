@@ -21,7 +21,7 @@ done
 [ -d "$ROOT" ] || { echo "错误：目录不存在 $ROOT" >&2; exit 2; }
 
 # 顶层唯一允许的条目（目录必须带结尾斜杠）
-ALLOWED_TOP=".github/ .gitignore AGENTS.md README.md dist/ scripts/ sites/ wrangler.jsonc"
+ALLOWED_TOP=".github/ .gitignore AGENTS.md README.md dist/ scripts/ sites/ src/ wrangler.jsonc"
 # sites/ 下的类别白名单（单数）
 ALLOWED_CATEGORIES="game tool report temporary"
 
@@ -57,6 +57,18 @@ if [ -d "$ROOT/sites" ]; then
       *) err "非法类别目录：sites/$cat/ —— 只允许 $ALLOWED_CATEGORIES" ;;
     esac
   done < <(find "$ROOT/sites" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+fi
+
+echo "== src/ 是站点源码（不是平台脚本）=="
+if [ -d "$ROOT/src" ]; then
+  apps=0
+  while IFS= read -r d; do
+    apps=$((apps + 1))
+    if [ ! -f "$d/package.json" ]; then
+      err "src/${d##*/}/ 缺少 package.json —— src/ 只放需要构建的站点源码；平台脚本应放 scripts/"
+    fi
+  done < <(find "$ROOT/src" -mindepth 1 -maxdepth 1 -type d | sort)
+  [ "$apps" -gt 0 ] && ok "$apps 个站点源码目录都有 package.json"
 fi
 
 echo "== 每个站点目录必须有 index.html =="
