@@ -5,6 +5,21 @@
 
 ---
 
+## 0. 两条红线（比后面的结构图更该先看）
+
+**① 站点内容只有一个去处**：`sites/<类别>/<名称>/`，类别限 `game` / `tool` / `report` / `temporary`（单数），
+每个站点根必须有 `index.html`。
+
+**② 发布只由 `publish-v*` Tag 触发**
+
+禁止改 `publish.yml` 的 `on:`；禁止给 `ci.yml` 加 `secrets.` / `wrangler` / 部署步骤。
+这两个开关一改，普通提交就可能上线，而表面上一片绿。
+
+> 仓库根的结构由 `scripts/check-layout.sh` 校验：顶层条目、类别名、站点入口不合规都会让 CI 变红。
+> 它报错时会把「合法位置」和「怎么登记新增条目」一并打印出来。
+
+---
+
 ## 1. 这个仓库是什么
 
 一个**静态网站发布平台**：把任意静态页面（小游戏、工具页、报告、临时页、单文件 HTML 或整套站点）
@@ -75,8 +90,10 @@ on:
 ├── README.md                        操作手册（发布/验证/回滚/删除/已知坑）
 ├── AGENTS.md                        本文件
 ├── wrangler.jsonc                   Cloudflare Worker 配置（assets.directory = ./dist）
-├── sites/                           ← 内容层
+├── sites/                           ← 内容层（**产物**，可直接发布，永不手改）
 │   └── <类别>/<名称>/index.html      类别：game | tool | report | temporary（**单数**）
+├── src/                             ← 站点**源码**（仅当该站点需要构建时才存在）
+│   └── <名称>/package.json            每个子目录必须有 package.json；产物必须输出到 sites/
 ├── scripts/                         ← 逻辑层（真正的程序：bash + python）
 │   ├── build-dist.sh                打包 sites/ → dist/，生成列表页/404/robots/_headers/_meta.json
 │   ├── validate-site.sh             校验 dist/（8 项，失败关闭）
@@ -91,7 +108,8 @@ on:
 
 | 层 | 可以改什么 | 不许做什么 |
 |---|---|---|
-| `sites/` | 加站点、改页面、加资源 | 不放构建脚本、不放 `.env`、不放 `node_modules` |
+| `sites/` | 加站点、改页面、加资源 | **改由 `src/` 构建出来的产物请改源码**；不放 `.env`、不放 `node_modules` |
+| `src/` | 改站点源码（Vue/TS 等） | 不放平台脚本（那是 `scripts/`）；构建产物必须落到 `sites/`，不要留在 `src/<名称>/dist/` |
 | `scripts/` | 加校验/改算法 | 让脚本依赖本机路径、依赖网络才能跑核心逻辑 |
 | `.github/workflows/` | 加 job、调顺序 | 把多行 python/bash 内嵌进 `run: \|`（缩进会被破坏） |
 | `dist/` | 什么都不改 | **绝不提交**。它是派生物，任何时候都能从源码重建 |

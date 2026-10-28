@@ -31,6 +31,9 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: 布局校验（顶层白名单 + 类别白名单）
+        run: ./scripts/check-layout.sh
+
       - name: 打包 dist/（用非发布 tag，只为生成 _meta.json）
         run: ./scripts/build-dist.sh --tag "ci-${{ github.sha }}"
 
