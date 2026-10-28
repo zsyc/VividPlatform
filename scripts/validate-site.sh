@@ -45,14 +45,14 @@ bad()     { printf '   ✗ %s\n' "$1"; fail=1; }
 warn()    { printf '   ! %s\n' "$1"; }
 
 section "目标目录"
-if [ -d "$ROOT" ]; then ok "$ROOT"; else bad "目录不存在：$ROOT（先跑 scripts/build-dist.sh）"; exit 1; fi
+if [ -d "$ROOT" ]; then ok "$ROOT"; else bad "目录不存在：${ROOT}（先跑 scripts/build-dist.sh）"; exit 1; fi
 
 if [ -n "$TAG" ]; then
   section "发布 Tag"
   if printf '%s' "$TAG" | grep -Eq '^publish-v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$'; then
-    ok "「$TAG」符合 ^publish-vYYYY.MM.DD.N\$"
+    ok "「${TAG}」符合 ^publish-vYYYY.MM.DD.N\$"
   else
-    bad "「$TAG」不符合 ^publish-vYYYY.MM.DD.N\$ —— fail closed，不发布"
+    bad "「${TAG}」不符合 ^publish-vYYYY.MM.DD.N\$ —— fail closed，不发布"
   fi
 fi
 
@@ -61,7 +61,7 @@ file_count="$(find "$ROOT" -type f | wc -l | tr -d ' ')"
 if [ "$file_count" -ge "$MAX_FILES" ]; then
   bad "$file_count 个文件，达到或超过上限 $MAX_FILES"
 else
-  ok "$file_count 个文件（上限 $MAX_FILES）"
+  ok "$file_count 个文件（上限 ${MAX_FILES}）"
 fi
 
 max_bytes=$((MAX_FILE_MIB * 1024 * 1024))

@@ -22,7 +22,7 @@ cd VividPlatform
 # 当前测试分支；合并到 main 后直接使用 main
 git switch feat/board-game-map-editor
 
-cd apps/board-game-map-editor
+cd src/board-game-map-editor
 npm ci
 npm run dev
 ```
@@ -68,7 +68,7 @@ npm test            # Vitest，当前 46 个用例
 npm run build       # 类型检查 + 构建
 ```
 
-`npm run build` 不会生成 `apps/.../dist`，而是直接写入仓库的内容层：
+`npm run build` 不会生成 `src/.../dist`，而是直接写入仓库的内容层：
 
 ```
 sites/tool/board-game-map-editor/
