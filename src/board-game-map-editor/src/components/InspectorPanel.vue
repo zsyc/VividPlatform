@@ -2,13 +2,17 @@
 import { computed } from 'vue'
 import type {
   BoardMap,
+  LineCap,
   MapEdge,
+  MapLine,
   MapNode,
+  NodeShape,
   RouteType,
   Selection,
 } from '../types/map'
-import { ROUTE_TYPES } from '../types/map'
+import { LINE_CAPS, NODE_SHAPES, ROUTE_TYPES } from '../types/map'
 import { nodeLabel } from '../core/document'
+import { nodeHeight, nodeShape, nodeSides, nodeWidth } from '../core/geometry'
 
 const props = defineProps<{
   doc: BoardMap
@@ -18,24 +22,53 @@ const props = defineProps<{
 const emit = defineEmits<{
   'field-focus': []
   'field-blur': []
+  'notify': [text: string]
   'update-node-field': [id: string, field: 'label' | 'name' | 'region', value: string]
+  'update-node-shape': [ids: string[], shape: NodeShape]
+  'update-node-color': [ids: string[], color: string]
+  'update-node-opacity': [ids: string[], opacity: number]
+  'update-node-stroke-color': [ids: string[], color: string]
+  'update-node-show-stroke': [ids: string[], show: boolean]
+  'update-node-size': [id: string, width: number, height: number]
+  'update-node-sides': [id: string, sides: number]
+  'update-edge-color': [id: string, color: string]
+  'update-edge-directed': [id: string, directed: boolean]
+  'update-line-cap': [id: string, cap: LineCap]
+  'update-line-color': [id: string, color: string]
+  'update-line-width': [id: string, width: number]
+  'update-line-dashed': [id: string, dashed: boolean]
+  'delete-line': [id: string]
   'delete-node': [id: string]
+  'delete-nodes': [ids: string[]]
   'delete-edge': [id: string]
   'select-node': [id: string]
   'set-route-type': [edgeId: string, type: RouteType]
   'reset-route': [edgeId: string]
 }>()
 
-const selectedNode = computed<MapNode | undefined>(() => {
-  if (props.selection.kind !== 'node') return undefined
-  const id = props.selection.id
-  return props.doc.nodes.find((node) => node.id === id)
-})
+const selectedIds = computed<string[]>(() => props.selection.nodes)
+
+const selectedNodes = computed<MapNode[]>(() =>
+  selectedIds.value
+    .map((id) => props.doc.nodes.find((node) => node.id === id))
+    .filter((node): node is MapNode => Boolean(node)),
+)
+
+const primaryNode = computed<MapNode | undefined>(() => selectedNodes.value[0])
+
+const hasNodes = computed(() => selectedNodes.value.length > 0)
+const isMulti = computed(() => selectedNodes.value.length > 1)
 
 const selectedEdge = computed<MapEdge | undefined>(() => {
-  if (props.selection.kind !== 'edge') return undefined
-  const id = props.selection.id
+  const id = props.selection.edges[0]
+  if (!id) return undefined
   return props.doc.edges.find((edge) => edge.id === id)
+})
+
+const selectedLine = computed<MapLine | undefined>(() => {
+  const id = props.selection.lines[0]
+  if (!id) return undefined
+  return props.doc.lines.find((line) => line.id === id)
 })
 
 const edgeFrom = computed(() =>
@@ -51,12 +84,14 @@ const edgeTo = computed(() =>
 )
 
 const nodeConnectionCount = computed(() => {
-  if (!selectedNode.value) return 0
+  if (!primaryNode.value) return 0
   return props.doc.edges.filter(
     (edge) =>
-      edge.from === selectedNode.value?.id || edge.to === selectedNode.value?.id,
+      edge.from === primaryNode.value?.id || edge.to === primaryNode.value?.id,
   ).length
 })
+
+const edgeColor = computed(() => selectedEdge.value?.color ?? '#94a3b8')
 
 const ROUTE_LABELS: Record<RouteType, string> = {
   straight: '直线',
@@ -70,6 +105,38 @@ const ROUTE_HINTS: Record<RouteType, string> = {
   bezier: '拖动两个橙色圆形控制点调整曲率，虚线是控制臂。',
 }
 
+const SHAPE_LABELS: Record<NodeShape, string> = {
+  circle: '圆形',
+  rect: '矩形',
+  ellipse: '椭圆',
+  triangle: '三角',
+  polygon: '多边形',
+}
+
+const selectedShape = computed(() =>
+  primaryNode.value ? nodeShape(primaryNode.value) : 'circle',
+)
+const selectedWidth = computed(() =>
+  primaryNode.value ? nodeWidth(primaryNode.value) : 40,
+)
+const selectedHeight = computed(() =>
+  primaryNode.value ? nodeHeight(primaryNode.value) : 40,
+)
+const selectedSides = computed(() =>
+  primaryNode.value ? nodeSides(primaryNode.value) : 5,
+)
+/** rect / ellipse 允许宽度与高度独立。 */
+const freeAspect = computed(
+  () => selectedShape.value === 'rect' || selectedShape.value === 'ellipse',
+)
+/** 颜色/透明度以第一个选中节点为参考；批量修改会应用到所有选中节点。 */
+const primaryColor = computed(() => primaryNode.value?.color ?? '#ffffff')
+const primaryOpacity = computed(() => primaryNode.value?.opacity ?? 1)
+const opacityPercent = computed(() => Math.round(primaryOpacity.value * 100))
+/** 边框：颜色与是否显示。 */
+const primaryStroke = computed(() => primaryNode.value?.stroke ?? '#475569')
+const primaryShowStroke = computed(() => primaryNode.value?.showStroke ?? true)
+
 function inputValue(event: Event): string {
   return (event.target as HTMLInputElement).value
 }
@@ -78,14 +145,180 @@ function updateNode(
   field: 'label' | 'name' | 'region',
   event: Event,
 ): void {
-  if (!selectedNode.value) return
-  emit('update-node-field', selectedNode.value.id, field, inputValue(event))
+  if (!primaryNode.value) return
+  emit('update-node-field', primaryNode.value.id, field, inputValue(event))
 }
 
 function setRoute(type: RouteType): void {
   if (!selectedEdge.value) return
   if (selectedEdge.value.route.type === type) return
   emit('set-route-type', selectedEdge.value.id, type)
+}
+
+function setShape(shape: NodeShape): void {
+  if (selectedIds.value.length === 0 || selectedShape.value === shape) return
+  emit('update-node-shape', selectedIds.value, shape)
+}
+
+function numberValue(event: Event): number {
+  const value = Number.parseFloat((event.target as HTMLInputElement).value)
+  return Number.isFinite(value) ? value : 40
+}
+
+function setSize(event: Event, applyHeight: boolean): void {
+  if (!primaryNode.value) return
+  const value = numberValue(event)
+  emit(
+    'update-node-size',
+    primaryNode.value.id,
+    value,
+    applyHeight ? value : selectedHeight.value,
+  )
+}
+
+function setHeight(event: Event): void {
+  if (!primaryNode.value) return
+  emit(
+    'update-node-size',
+    primaryNode.value.id,
+    selectedWidth.value,
+    numberValue(event),
+  )
+}
+
+function setSides(event: Event): void {
+  if (!primaryNode.value) return
+  emit('update-node-sides', primaryNode.value.id, numberValue(event))
+}
+
+function setColor(event: Event): void {
+  const color = (event.target as HTMLInputElement).value
+  if (selectedIds.value.length === 0) return
+  emit('update-node-color', selectedIds.value, color)
+}
+
+function setStrokeColor(event: Event): void {
+  const color = (event.target as HTMLInputElement).value
+  if (selectedIds.value.length === 0) return
+  emit('update-node-stroke-color', selectedIds.value, color)
+}
+
+function setShowStroke(show: boolean): void {
+  if (selectedIds.value.length === 0 || primaryShowStroke.value === show) return
+  emit('update-node-show-stroke', selectedIds.value, show)
+}
+
+function pickStrokeColor(): void {
+  void pickScreenColor((hex) => {
+    emit('field-focus')
+    emit('update-node-stroke-color', selectedIds.value, hex)
+    emit('field-blur')
+  })
+}
+
+function setOpacity(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value) / 100
+  if (selectedIds.value.length === 0) return
+  emit('update-node-opacity', selectedIds.value, value)
+}
+
+async function pickScreenColor(onPicked: (hex: string) => void): Promise<void> {
+  const Ctor = window.EyeDropper
+  if (!Ctor) {
+    emit('notify', '当前浏览器不支持屏幕取色，请使用 Chrome / Edge 桌面版')
+    return
+  }
+  try {
+    const result = await new Ctor().open()
+    if (result?.sRGBHex) onPicked(result.sRGBHex)
+  } catch {
+    // 用户取消了取色，什么都不做。
+  }
+}
+
+function pickNodeColor(): void {
+  void pickScreenColor((hex) => {
+    emit('field-focus')
+    emit('update-node-color', selectedIds.value, hex)
+    emit('field-blur')
+  })
+}
+
+function pickEdgeColor(): void {
+  if (!selectedEdge.value) return
+  void pickScreenColor((hex) => {
+    emit('field-focus')
+    emit('update-edge-color', selectedEdge.value?.id ?? '', hex)
+    emit('field-blur')
+  })
+}
+
+function setEdgeColor(event: Event): void {
+  if (!selectedEdge.value) return
+  emit(
+    'update-edge-color',
+    selectedEdge.value.id,
+    (event.target as HTMLInputElement).value,
+  )
+}
+
+function setEdgeDirected(directed: boolean): void {
+  if (!selectedEdge.value || selectedEdge.value.directed === directed) return
+  emit('update-edge-directed', selectedEdge.value.id, directed)
+}
+
+const lineColor = computed(() => selectedLine.value?.color ?? '#475569')
+const lineWidth = computed(() => selectedLine.value?.width ?? 3)
+const lineCap = computed(() => selectedLine.value?.cap ?? 'none')
+
+const LINE_CAP_LABELS: Record<LineCap, string> = {
+  none: '无',
+  arrow: '箭头',
+  dot: '圆点',
+  'hollow-dot': '空心圆点',
+  'hollow-arrow': '空心箭头',
+}
+
+function setLineCap(cap: LineCap): void {
+  if (!selectedLine.value || selectedLine.value.cap === cap) return
+  emit('update-line-cap', selectedLine.value.id, cap)
+}
+
+function setLineColor(event: Event): void {
+  if (!selectedLine.value) return
+  emit(
+    'update-line-color',
+    selectedLine.value.id,
+    (event.target as HTMLInputElement).value,
+  )
+}
+
+function pickLineColor(): void {
+  if (!selectedLine.value) return
+  void pickScreenColor((hex) => {
+    emit('field-focus')
+    emit('update-line-color', selectedLine.value?.id ?? '', hex)
+    emit('field-blur')
+  })
+}
+
+function setLineWidth(event: Event): void {
+  if (!selectedLine.value) return
+  emit('update-line-width', selectedLine.value.id, numberValue(event))
+}
+
+function setLineDashed(dashed: boolean): void {
+  if (!selectedLine.value || selectedLine.value.dashed === dashed) return
+  emit('update-line-dashed', selectedLine.value.id, dashed)
+}
+
+function deleteSelected(): void {
+  if (selectedIds.value.length === 0) return
+  if (selectedIds.value.length === 1) {
+    emit('delete-node', selectedIds.value[0])
+  } else {
+    emit('delete-nodes', selectedIds.value)
+  }
 }
 
 function coord(value: number): string {
@@ -95,72 +328,230 @@ function coord(value: number): string {
 
 <template>
   <div class="inspector">
-    <template v-if="selectedNode">
+    <template v-if="hasNodes">
       <header class="section-head">
         <div>
-          <p class="eyebrow">节点</p>
-          <h2>{{ nodeLabel(selectedNode) }}</h2>
+          <p class="eyebrow">{{ isMulti ? '节点 · 多选' : '节点' }}</p>
+          <h2>{{ isMulti ? `${selectedNodes.length} 个节点` : nodeLabel(primaryNode) }}</h2>
         </div>
-        <span class="pill">{{ nodeConnectionCount }} 条连接</span>
+        <span v-if="!isMulti" class="pill">{{ nodeConnectionCount }} 条连接</span>
       </header>
 
+      <template v-if="!isMulti">
+        <div class="field">
+          <label for="node-label">显示编号 / 名称</label>
+          <input
+            id="node-label"
+            :value="primaryNode?.label"
+            placeholder="例如 12"
+            autocomplete="off"
+            @input="updateNode('label', $event)"
+            @focus="emit('field-focus')"
+            @blur="emit('field-blur')"
+          />
+          <p class="hint">画在节点里的内容。允许重复，校验会提示。</p>
+        </div>
+
+        <div class="field">
+          <label for="node-name">备注名称 <span>可选</span></label>
+          <input
+            id="node-name"
+            :value="primaryNode?.name ?? ''"
+            placeholder="例如 起点 / 港口"
+            autocomplete="off"
+            @input="updateNode('name', $event)"
+            @focus="emit('field-focus')"
+            @blur="emit('field-blur')"
+          />
+        </div>
+
+        <div class="field">
+          <label for="node-region">区域 <span>可选</span></label>
+          <input
+            id="node-region"
+            :value="primaryNode?.region ?? ''"
+            placeholder="例如 北境"
+            autocomplete="off"
+            @input="updateNode('region', $event)"
+            @focus="emit('field-focus')"
+            @blur="emit('field-blur')"
+          />
+        </div>
+      </template>
+
       <div class="field">
-        <label for="node-label">显示编号 / 名称</label>
-        <input
-          id="node-label"
-          :value="selectedNode.label"
-          placeholder="例如 12"
-          autocomplete="off"
-          @input="updateNode('label', $event)"
-          @focus="emit('field-focus')"
-          @blur="emit('field-blur')"
-        />
-        <p class="hint">画在节点圆圈里的内容。允许重复，校验会提示。</p>
+        <label>形状</label>
+        <div class="shape-grid" role="group" aria-label="节点形状">
+          <button
+            v-for="shape in NODE_SHAPES"
+            :key="shape"
+            type="button"
+            :class="{ active: selectedShape === shape }"
+            :aria-pressed="selectedShape === shape"
+            :title="SHAPE_LABELS[shape]"
+            @click="setShape(shape)"
+          >
+            <svg viewBox="0 0 24 24" class="shape-icon" aria-hidden="true">
+              <circle v-if="shape === 'circle'" cx="12" cy="12" r="8" />
+              <rect v-else-if="shape === 'rect'" x="5" y="6" width="14" height="12" />
+              <ellipse
+                v-else-if="shape === 'ellipse'"
+                cx="12"
+                cy="12"
+                rx="9"
+                ry="6"
+              />
+              <path v-else-if="shape === 'triangle'" d="M12 5 L20 18 L4 18 Z" />
+              <path v-else d="M12 4 L19 8.5 L17 17 L7 17 L5 8.5 Z" />
+            </svg>
+            <span>{{ SHAPE_LABELS[shape] }}</span>
+          </button>
+        </div>
+        <p class="hint">画布上选中节点后，可拖动 8 个手柄调整大小。</p>
+      </div>
+
+      <template v-if="!isMulti">
+        <div class="field">
+          <label>大小（地图坐标）</label>
+          <div v-if="freeAspect" class="size-row">
+            <label class="size-item">
+              <span>宽</span>
+              <input
+                type="number"
+                min="12"
+                step="1"
+                :value="Math.round(selectedWidth)"
+                @change="setSize($event, false)"
+              />
+            </label>
+            <label class="size-item">
+              <span>高</span>
+              <input
+                type="number"
+                min="12"
+                step="1"
+                :value="Math.round(selectedHeight)"
+                @change="setHeight($event)"
+              />
+            </label>
+          </div>
+          <input
+            v-else
+            type="number"
+            min="12"
+            step="1"
+            :value="Math.round(selectedWidth)"
+            @change="setSize($event, true)"
+          />
+          <p class="hint">矩形 / 椭圆可独立调宽高（可调成正方形 / 圆形）；其他形状按比例缩放。</p>
+        </div>
+
+        <div v-if="selectedShape === 'polygon'" class="field">
+          <label>多边形边数（3–12）</label>
+          <input
+            type="number"
+            min="3"
+            max="12"
+            step="1"
+            :value="selectedSides"
+            @change="setSides($event)"
+          />
+        </div>
+      </template>
+
+      <div class="field">
+        <label>颜色</label>
+        <div class="color-row">
+          <input
+            type="color"
+            :value="primaryColor"
+            @input="setColor($event)"
+            @focus="emit('field-focus')"
+            @blur="emit('field-blur')"
+          />
+          <button
+            type="button"
+            class="button"
+            title="从屏幕任意位置取色（如底图）"
+            @click="pickNodeColor"
+          >
+            滴管取色
+          </button>
+        </div>
+        <p class="hint">滴管可从屏幕任意位置取色（如底图），需要 Chrome / Edge 桌面版。</p>
       </div>
 
       <div class="field">
-        <label for="node-name">备注名称 <span>可选</span></label>
-        <input
-          id="node-name"
-          :value="selectedNode.name ?? ''"
-          placeholder="例如 起点 / 港口"
-          autocomplete="off"
-          @input="updateNode('name', $event)"
-          @focus="emit('field-focus')"
-          @blur="emit('field-blur')"
-        />
+        <label>边框</label>
+        <div class="segmented" role="group" aria-label="边框显示">
+          <button
+            type="button"
+            :class="{ active: primaryShowStroke }"
+            :aria-pressed="primaryShowStroke"
+            @click="setShowStroke(true)"
+          >
+            显示
+          </button>
+          <button
+            type="button"
+            :class="{ active: !primaryShowStroke }"
+            :aria-pressed="!primaryShowStroke"
+            @click="setShowStroke(false)"
+          >
+            隐藏
+          </button>
+        </div>
+        <div v-if="primaryShowStroke" class="color-row border-color-row">
+          <input
+            type="color"
+            :value="primaryStroke"
+            @input="setStrokeColor($event)"
+            @focus="emit('field-focus')"
+            @blur="emit('field-blur')"
+          />
+          <button
+            type="button"
+            class="button"
+            title="从屏幕任意位置取色"
+            @click="pickStrokeColor"
+          >
+            滴管取色
+          </button>
+        </div>
       </div>
 
       <div class="field">
-        <label for="node-region">区域 <span>可选</span></label>
+        <label>不透明度 {{ opacityPercent }}%</label>
         <input
-          id="node-region"
-          :value="selectedNode.region ?? ''"
-          placeholder="例如 北境"
-          autocomplete="off"
-          @input="updateNode('region', $event)"
+          type="range"
+          min="0"
+          max="100"
+          step="1"
+          :value="opacityPercent"
+          @input="setOpacity($event)"
           @focus="emit('field-focus')"
           @blur="emit('field-blur')"
         />
       </div>
 
-      <dl class="meta">
+      <dl v-if="!isMulti" class="meta">
         <div>
           <dt>稳定 ID</dt>
-          <dd><code :title="selectedNode.id">{{ selectedNode.id }}</code></dd>
+          <dd><code :title="primaryNode?.id">{{ primaryNode?.id }}</code></dd>
         </div>
         <div>
           <dt>地图坐标</dt>
-          <dd>{{ coord(selectedNode.x) }}, {{ coord(selectedNode.y) }}</dd>
+          <dd>{{ coord(primaryNode?.x ?? 0) }}, {{ coord(primaryNode?.y ?? 0) }}</dd>
         </div>
       </dl>
 
       <button
         class="button danger block"
         type="button"
-        @click="emit('delete-node', selectedNode.id)"
+        @click="deleteSelected"
       >
-        删除节点<template v-if="nodeConnectionCount">
+        删除{{ isMulti ? ` ${selectedNodes.length} 个节点` : '节点' }}
+        <template v-if="!isMulti && nodeConnectionCount">
           （连同 {{ nodeConnectionCount }} 条连接）</template
         >
       </button>
@@ -216,6 +607,50 @@ function coord(value: number): string {
         <p class="hint">{{ ROUTE_HINTS[selectedEdge.route.type] }}</p>
       </div>
 
+      <div class="field">
+        <label>方向</label>
+        <div class="segmented" role="group" aria-label="连接方向">
+          <button
+            type="button"
+            :class="{ active: !selectedEdge.directed }"
+            :aria-pressed="!selectedEdge.directed"
+            @click="setEdgeDirected(false)"
+          >
+            无方向
+          </button>
+          <button
+            type="button"
+            :class="{ active: selectedEdge.directed === true }"
+            :aria-pressed="selectedEdge.directed === true"
+            @click="setEdgeDirected(true)"
+          >
+            有方向（→）
+          </button>
+        </div>
+        <p class="hint">有方向时在终点画箭头，且 A→B 与 B→A 是两条不同的线。</p>
+      </div>
+
+      <div class="field">
+        <label>颜色</label>
+        <div class="color-row">
+          <input
+            type="color"
+            :value="edgeColor"
+            @input="setEdgeColor($event)"
+            @focus="emit('field-focus')"
+            @blur="emit('field-blur')"
+          />
+          <button
+            type="button"
+            class="button"
+            title="从屏幕任意位置取色"
+            @click="pickEdgeColor"
+          >
+            滴管取色
+          </button>
+        </div>
+      </div>
+
       <button
         v-if="selectedEdge.route.type !== 'straight'"
         type="button"
@@ -242,6 +677,108 @@ function coord(value: number): string {
         @click="emit('delete-edge', selectedEdge.id)"
       >
         删除连接
+      </button>
+      <p class="hint center">删除后可用撤销恢复。</p>
+    </template>
+
+    <template v-else-if="selectedLine">
+      <header class="section-head">
+        <div>
+          <p class="eyebrow">线条</p>
+          <h2>独立线条</h2>
+        </div>
+      </header>
+
+      <div class="field">
+        <label>端点类型</label>
+        <div class="cap-grid" role="group" aria-label="线条端点类型">
+          <button
+            v-for="cap in LINE_CAPS"
+            :key="cap"
+            type="button"
+            :class="{ active: lineCap === cap }"
+            :aria-pressed="lineCap === cap"
+            @click="setLineCap(cap)"
+          >
+            {{ LINE_CAP_LABELS[cap] }}
+          </button>
+        </div>
+        <p class="hint">两端一致；画布上选中线条可拖动两端点改变长度、拖中点的紫色手柄改变粗细。</p>
+      </div>
+
+      <div class="field">
+        <label>线型</label>
+        <div class="segmented" role="group" aria-label="线条线型">
+          <button
+            type="button"
+            :class="{ active: !selectedLine.dashed }"
+            :aria-pressed="!selectedLine.dashed"
+            @click="setLineDashed(false)"
+          >
+            实线
+          </button>
+          <button
+            type="button"
+            :class="{ active: selectedLine.dashed === true }"
+            :aria-pressed="selectedLine.dashed === true"
+            @click="setLineDashed(true)"
+          >
+            虚线
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>颜色</label>
+        <div class="color-row">
+          <input
+            type="color"
+            :value="lineColor"
+            @input="setLineColor($event)"
+            @focus="emit('field-focus')"
+            @blur="emit('field-blur')"
+          />
+          <button
+            type="button"
+            class="button"
+            title="从屏幕任意位置取色"
+            @click="pickLineColor"
+          >
+            滴管取色
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>粗细（地图坐标）</label>
+        <input
+          type="number"
+          min="1"
+          step="1"
+          :value="Math.round(lineWidth)"
+          @change="setLineWidth($event)"
+          @focus="emit('field-focus')"
+          @blur="emit('field-blur')"
+        />
+      </div>
+
+      <dl class="meta">
+        <div>
+          <dt>起点</dt>
+          <dd>{{ coord(selectedLine.from.x) }}, {{ coord(selectedLine.from.y) }}</dd>
+        </div>
+        <div>
+          <dt>终点</dt>
+          <dd>{{ coord(selectedLine.to.x) }}, {{ coord(selectedLine.to.y) }}</dd>
+        </div>
+      </dl>
+
+      <button
+        class="button danger block"
+        type="button"
+        @click="emit('delete-line', selectedLine.id)"
+      >
+        删除线条
       </button>
       <p class="hint center">删除后可用撤销恢复。</p>
     </template>
@@ -377,6 +914,134 @@ function coord(value: number): string {
   color: var(--accent);
   font-weight: 650;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+}
+
+.shape-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.shape-grid button {
+  display: grid;
+  place-items: center;
+  gap: 0.2rem;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 9px;
+  padding: 0.3rem 0.1rem 0.25rem;
+  cursor: pointer;
+}
+
+.shape-grid button:hover {
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.shape-grid button.active {
+  background: #fff;
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+}
+
+.shape-icon {
+  width: 20px;
+  height: 20px;
+  fill: currentColor;
+  stroke: none;
+}
+
+.shape-grid button.active .shape-icon {
+  stroke: currentColor;
+}
+
+.size-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+}
+
+.size-item {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.size-item input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 0.5rem 0.6rem;
+  outline: none;
+}
+
+.color-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.color-row input[type='color'] {
+  width: 42px;
+  height: 32px;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.color-row .button {
+  flex: 1;
+}
+
+.cap-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 3px;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.cap-grid button {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 11px;
+  padding: 0.4rem 0.1rem;
+  cursor: pointer;
+}
+
+.cap-grid button:hover {
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.cap-grid button.active {
+  background: #fff;
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
+}
+
+.border-color-row {
+  margin-top: 0.5rem;
 }
 
 .endpoints {

@@ -2,6 +2,8 @@ import {
   SCHEMA_VERSION,
   type BoardMap,
   type MapEdge,
+  type MapLine,
+  type MapMeasurement,
   type MapNode,
 } from '../types/map'
 
@@ -10,7 +12,7 @@ export function nowIso(): string {
 }
 
 /** 生成稳定且不会与显示编号耦合的 ID。 */
-export function makeId(prefix: 'node' | 'edge'): string {
+export function makeId(prefix: 'node' | 'edge' | 'line' | 'measurement'): string {
   const uuid =
     globalThis.crypto?.randomUUID?.() ??
     `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
@@ -26,6 +28,8 @@ export function createEmptyMap(title = '未命名地图'): BoardMap {
     updatedAt: timestamp,
     nodes: [],
     edges: [],
+    lines: [],
+    measurements: [],
   }
 }
 
@@ -41,6 +45,8 @@ export function mapContentKey(map: BoardMap): string {
     title: map.title,
     nodes: map.nodes,
     edges: map.edges,
+    lines: map.lines,
+    measurements: map.measurements,
   })
 }
 
@@ -54,6 +60,19 @@ export function findEdge(map: BoardMap, id: string | null): MapEdge | undefined 
   return map.edges.find((edge) => edge.id === id)
 }
 
+export function findLine(map: BoardMap, id: string | null): MapLine | undefined {
+  if (!id) return undefined
+  return map.lines.find((line) => line.id === id)
+}
+
+export function findMeasurement(
+  map: BoardMap,
+  id: string | null,
+): MapMeasurement | undefined {
+  if (!id) return undefined
+  return map.measurements.find((measurement) => measurement.id === id)
+}
+
 export function edgeIdsForNode(map: BoardMap, nodeId: string): string[] {
   return map.edges
     .filter((edge) => edge.from === nodeId || edge.to === nodeId)
@@ -65,11 +84,34 @@ export function connectionKey(a: string, b: string): string {
   return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`
 }
 
-export function hasConnection(map: BoardMap, a: string, b: string): boolean {
-  return map.edges.some(
-    (edge) =>
-      (edge.from === a && edge.to === b) || (edge.from === b && edge.to === a),
-  )
+/**
+ * 连接的去重身份：有向边按 from→to 定向（A→B 与 B→A 不同），
+ * 无向边用无序键（双向去重）。
+ */
+export function connectionIdentity(edge: MapEdge): string {
+  if (edge.directed) return `d:${edge.from}\u0000${edge.to}`
+  return `u:${connectionKey(edge.from, edge.to)}`
+}
+
+/**
+ * 判断两个节点之间是否已有连接。
+ * directed=false（无向查询）：只要存在任意连接（有向或无向）就算有；
+ * directed=true（有向查询）：仅当存在一条 directed 且 from=a、to=b 的连接。
+ */
+export function hasConnection(
+  map: BoardMap,
+  a: string,
+  b: string,
+  directed = false,
+): boolean {
+  return map.edges.some((edge) => {
+    if (directed) {
+      return edge.directed === true && edge.from === a && edge.to === b
+    }
+    return (
+      (edge.from === a && edge.to === b) || (edge.from === b && edge.to === a)
+    )
+  })
 }
 
 /** 取最小的未占用正整数，作为新节点的默认显示编号。 */

@@ -74,6 +74,229 @@ describe('validateMap', () => {
     ).toBe(true)
   })
 
+  it('reports invalid shapes, sizes and polygon sides', () => {
+    const result = validateMap(
+      makeMap([
+        { id: 'a', label: '1', x: 0, y: 0, shape: 'hexagon' as never },
+        {
+          id: 'b',
+          label: '2',
+          x: 0,
+          y: 0,
+          width: -5,
+        },
+        {
+          id: 'c',
+          label: '3',
+          x: 0,
+          y: 0,
+          shape: 'polygon',
+          sides: 20,
+        },
+      ]),
+    )
+    expect(
+      result.errors.some((item) => item.code === 'invalid-node-shape'),
+    ).toBe(true)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-node-size'),
+    ).toBe(true)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-node-sides'),
+    ).toBe(true)
+  })
+
+  it('accepts a valid polygon node', () => {
+    const result = validateMap(
+      makeMap([
+        { id: 'a', label: '1', x: 0, y: 0, shape: 'polygon', width: 60, height: 60, sides: 6 },
+      ]),
+    )
+    expect(result.errors).toEqual([])
+  })
+
+  it('reports invalid fill color and opacity', () => {
+    const result = validateMap(
+      makeMap([
+        { id: 'a', label: '1', x: 0, y: 0, color: 'blue' },
+        { id: 'b', label: '2', x: 0, y: 0, opacity: 1.2 },
+      ]),
+    )
+    expect(
+      result.errors.some((item) => item.code === 'invalid-node-color'),
+    ).toBe(true)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-node-opacity'),
+    ).toBe(true)
+  })
+
+  it('accepts valid color and opacity', () => {
+    const result = validateMap(
+      makeMap([
+        { id: 'a', label: '1', x: 0, y: 0, color: '#ff8800', opacity: 0.35 },
+      ]),
+    )
+    expect(result.errors).toEqual([])
+  })
+
+  it('accepts valid stroke and showStroke', () => {
+    const result = validateMap(
+      makeMap([
+        { id: 'a', label: '1', x: 0, y: 0, stroke: '#0f172a', showStroke: false },
+      ]),
+    )
+    expect(result.errors).toEqual([])
+  })
+
+  it('reports an invalid node rotation', () => {
+    const result = validateMap(
+      makeMap([{ id: 'a', label: '1', x: 0, y: 0, rotation: Number.NaN }]),
+    )
+    expect(
+      result.errors.some((item) => item.code === 'invalid-node-rotation'),
+    ).toBe(true)
+  })
+
+  it('reports invalid stroke color and showStroke flag', () => {
+    const result = validateMap(
+      makeMap([
+        { id: 'a', label: '1', x: 0, y: 0, stroke: 'blue' },
+        { id: 'b', label: '2', x: 0, y: 0, showStroke: 'no' as never },
+      ]),
+    )
+    expect(
+      result.errors.some((item) => item.code === 'invalid-node-stroke'),
+    ).toBe(true)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-node-show-stroke'),
+    ).toBe(true)
+  })
+
+  it('reports an invalid edge color and direction flag', () => {
+    const badColor = validateMap(
+      makeMap(
+        [node('a', '1'), node('b', '2')],
+        [
+          { id: 'e1', from: 'a', to: 'b', route: { type: 'straight', points: [] }, color: 'red' },
+        ],
+      ),
+    )
+    expect(
+      badColor.errors.some((item) => item.code === 'invalid-edge-color'),
+    ).toBe(true)
+    const badDir = validateMap(
+      makeMap(
+        [node('a', '1'), node('b', '2')],
+        [
+          { id: 'e1', from: 'a', to: 'b', route: { type: 'straight', points: [] }, directed: 'yes' as never },
+        ],
+      ),
+    )
+    expect(
+      badDir.errors.some((item) => item.code === 'invalid-edge-directed'),
+    ).toBe(true)
+  })
+
+  it('treats directed a→b and b→a as distinct connections', () => {
+    const result = validateMap(
+      makeMap(
+        [node('a', '1'), node('b', '2')],
+        [
+          { id: 'e1', from: 'a', to: 'b', route: { type: 'straight', points: [] }, directed: true },
+          { id: 'e2', from: 'b', to: 'a', route: { type: 'straight', points: [] }, directed: true },
+        ],
+      ),
+    )
+    expect(
+      result.warnings.some((item) => item.code === 'duplicate-connection'),
+    ).toBe(false)
+  })
+
+  it('still flags duplicate undirected connections', () => {
+    const result = validateMap(
+      makeMap(
+        [node('a', '1'), node('b', '2')],
+        [edge('e1', 'a', 'b'), edge('e2', 'b', 'a')],
+      ),
+    )
+    expect(
+      result.warnings.some((item) => item.code === 'duplicate-connection'),
+    ).toBe(true)
+  })
+
+  it('validates standalone lines', () => {
+    const map = createEmptyMap('线条地图')
+    map.lines = [
+      { id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, cap: 'star' as never },
+      { id: 'l2', from: { x: 0, y: 0 }, to: { x: Number.NaN, y: 1 } },
+      { id: 'l3', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, color: 'blue', width: -1 },
+    ]
+    const result = validateMap(map)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-line-cap'),
+    ).toBe(true)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-line-point'),
+    ).toBe(true)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-line-color'),
+    ).toBe(true)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-line-width'),
+    ).toBe(true)
+  })
+
+  it('accepts valid standalone lines', () => {
+    const map = createEmptyMap('线条地图')
+    map.lines = [
+      { id: 'l1', from: { x: 0, y: 0 }, to: { x: 10, y: 10 }, cap: 'arrow', color: '#22c55e', width: 4, dashed: true },
+    ]
+    expect(validateMap(map).errors).toEqual([])
+  })
+
+  it('reports a non-boolean dashed field', () => {
+    const map = createEmptyMap('线条地图')
+    map.lines = [
+      { id: 'l1', from: { x: 0, y: 0 }, to: { x: 10, y: 10 }, dashed: 'no' as never },
+    ]
+    const result = validateMap(map)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-line-dashed'),
+    ).toBe(true)
+  })
+
+  it('validates measurements', () => {
+    const map = createEmptyMap('测量地图')
+    map.measurements = [
+      { id: 'm1', type: 'length', points: [{ x: 0, y: 0 }], labelOffset: { x: 0, y: 0 } },
+      { id: 'm2', type: 'angle', points: [{ x: 0, y: 0 }, { x: 1, y: Number.NaN }, { x: 1, y: 1 }], labelOffset: { x: 0, y: 0 } },
+      { id: 'm3', type: 'radius' as never, points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], labelOffset: { x: 0, y: 0 } },
+    ]
+    const result = validateMap(map)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-measurement-points'),
+    ).toBe(true)
+    expect(
+      result.errors.some((item) => item.code === 'invalid-measurement-type'),
+    ).toBe(true)
+  })
+
+  it('accepts valid measurements', () => {
+    const map = createEmptyMap('测量地图')
+    map.measurements = [
+      {
+        id: 'm1',
+        type: 'length',
+        points: [
+          { x: 0, y: 0 },
+          { x: 50, y: 0 },
+        ],
+        labelOffset: { x: 0, y: 0 },
+      },
+    ]
+    expect(validateMap(map).errors).toEqual([])
+  })
+
   it('reports invalid control points and wrong bezier count', () => {
     const invalidPoint = validateMap(
       makeMap(

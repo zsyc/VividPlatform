@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { isReactive, reactive } from 'vue'
 import {
   cloneMap,
+  connectionIdentity,
   connectionKey,
   createEmptyMap,
   hasConnection,
@@ -10,7 +11,7 @@ import {
   nextNodeLabel,
   roundCoord,
 } from './document'
-import type { MapNode } from '../types/map'
+import type { MapEdge, MapNode } from '../types/map'
 
 function node(id: string, label: string): MapNode {
   return { id, label, x: 0, y: 0 }
@@ -73,12 +74,61 @@ describe('connections', () => {
     expect(hasConnection(map, 'b', 'a')).toBe(true)
     expect(hasConnection(map, 'a', 'c')).toBe(false)
   })
+
+  it('treats directed connections as one-way', () => {
+    const map = createEmptyMap()
+    map.edges.push({
+      id: 'e1',
+      from: 'a',
+      to: 'b',
+      route: { type: 'straight', points: [] },
+      directed: true,
+    })
+    expect(hasConnection(map, 'a', 'b', true)).toBe(true)
+    expect(hasConnection(map, 'b', 'a', true)).toBe(false)
+    // 无向查询：只要存在任意连接都算有
+    expect(hasConnection(map, 'a', 'b')).toBe(true)
+    expect(hasConnection(map, 'b', 'a')).toBe(true)
+  })
+
+  it('keys directed edges by direction and undirected edges by pair', () => {
+    const undirectedAtoB: MapEdge = {
+      id: 'e1',
+      from: 'a',
+      to: 'b',
+      route: { type: 'straight', points: [] },
+    }
+    const undirectedBtoA: MapEdge = {
+      id: 'e2',
+      from: 'b',
+      to: 'a',
+      route: { type: 'straight', points: [] },
+    }
+    const directedAtoB: MapEdge = {
+      ...undirectedAtoB,
+      id: 'e3',
+      directed: true,
+    }
+    const directedBtoA: MapEdge = {
+      ...undirectedBtoA,
+      id: 'e4',
+      directed: true,
+    }
+    expect(connectionIdentity(undirectedAtoB)).toBe(
+      connectionIdentity(undirectedBtoA),
+    )
+    expect(connectionIdentity(directedAtoB)).not.toBe(
+      connectionIdentity(directedBtoA),
+    )
+  })
 })
 
 describe('helpers', () => {
   it('generates prefixed ids', () => {
     expect(makeId('node')).toMatch(/^node-/)
     expect(makeId('edge')).toMatch(/^edge-/)
+    expect(makeId('line')).toMatch(/^line-/)
+    expect(makeId('measurement')).toMatch(/^measurement-/)
   })
 
   it('rounds coordinates to one decimal', () => {

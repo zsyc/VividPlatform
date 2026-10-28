@@ -1,9 +1,13 @@
-import type { BoardMap, Viewport } from '../types/map'
+import type { BoardMap, NodeShape, Viewport } from '../types/map'
 import { MAX_ZOOM, MIN_ZOOM } from './geometry'
 import { parseMapJson, serializeMap } from './io'
+import { NODE_SHAPES } from '../types/map'
+import type { BackgroundImage } from '../types/ui'
 
 const MAP_KEY = 'bgme.map.v1'
 const VIEWPORT_KEY = 'bgme.viewport.v1'
+const DEFAULT_SHAPE_KEY = 'bgme.default-shape.v1'
+const BACKGROUND_KEY = 'bgme.background.v1'
 
 export interface LoadedMap {
   map: BoardMap | null
@@ -95,5 +99,87 @@ export function saveStoredViewport(viewport: Viewport): void {
     storage.setItem(VIEWPORT_KEY, JSON.stringify(viewport))
   } catch {
     // 视图保存失败不影响地图数据，静默忽略。
+  }
+}
+
+/** 新建节点的默认形状：上次使用过的形状，未记忆时为 null（用 circle）。 */
+export function loadStoredDefaultShape(): NodeShape | null {
+  const storage = getStorage()
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(DEFAULT_SHAPE_KEY)
+    if (!raw) return null
+    if (!NODE_SHAPES.includes(raw as NodeShape)) return null
+    return raw as NodeShape
+  } catch {
+    return null
+  }
+}
+
+export function saveStoredDefaultShape(shape: NodeShape): void {
+  const storage = getStorage()
+  if (!storage) return
+  try {
+    storage.setItem(DEFAULT_SHAPE_KEY, shape)
+  } catch {
+    // 记忆失败不影响编辑，静默忽略。
+  }
+}
+
+/** 底图是编辑器辅助层，单独存一个 key，避免拖垮地图自动保存（localStorage 有体积上限）。 */
+export function loadStoredBackground(): BackgroundImage | null {
+  const storage = getStorage()
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(BACKGROUND_KEY)
+    if (!raw) return null
+    const value = JSON.parse(raw) as Record<string, unknown>
+    if (
+      typeof value.dataUrl !== 'string' ||
+      !value.dataUrl.startsWith('data:image/') ||
+      typeof value.width !== 'number' ||
+      !Number.isFinite(value.width) ||
+      typeof value.height !== 'number' ||
+      !Number.isFinite(value.height)
+    ) {
+      return null
+    }
+    return {
+      dataUrl: value.dataUrl,
+      width: value.width,
+      height: value.height,
+      name: typeof value.name === 'string' ? value.name : 'background',
+      opacity:
+        typeof value.opacity === 'number' && Number.isFinite(value.opacity)
+          ? value.opacity
+          : undefined,
+      saturation:
+        typeof value.saturation === 'number' && Number.isFinite(value.saturation)
+          ? value.saturation
+          : undefined,
+      rotation:
+        typeof value.rotation === 'number' && Number.isFinite(value.rotation)
+          ? value.rotation
+          : undefined,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 保存底图；返回 null 表示成功，否则返回给用户看的错误。 */
+export function saveStoredBackground(
+  background: BackgroundImage | null,
+): string | null {
+  const storage = getStorage()
+  if (!storage) return '浏览器不允许使用本地存储，底图不会被保存。'
+  try {
+    if (background) storage.setItem(BACKGROUND_KEY, JSON.stringify(background))
+    else storage.removeItem(BACKGROUND_KEY)
+    return null
+  } catch (error) {
+    return `底图保存失败（可能超出本地存储上限）：${
+      error instanceof Error ? error.message : String(error)
+    }`
   }
 }

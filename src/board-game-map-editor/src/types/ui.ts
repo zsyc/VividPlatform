@@ -16,3 +16,17 @@ export interface DialogOptions {
   tone?: 'default' | 'danger'
   onConfirm?: () => void
 }
+
+/** 底图：编辑器辅助层，不进地图 JSON（随导出 zip 一起带走）。 */
+export interface BackgroundImage {
+  dataUrl: string
+  width: number
+  height: number
+  name: string
+  /** 不透明度 0–1，缺省 1 */
+  opacity?: number
+  /** 饱和度百分比 0–200，缺省 100 */
+  saturation?: number
+  /** 绕中心旋转角（度），缺省 0 */
+  rotation?: number
+}

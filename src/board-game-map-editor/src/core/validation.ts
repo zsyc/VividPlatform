@@ -1,5 +1,16 @@
-import { connectionKey, nodeLabel } from './document'
-import { ROUTE_TYPES, type BoardMap, type MapEdge, type MapNode } from '../types/map'
+import { connectionIdentity, nodeLabel } from './document'
+import { isValidHexColor } from './color'
+import {
+  LINE_CAPS,
+  MEASUREMENT_TYPES,
+  NODE_SHAPES,
+  ROUTE_TYPES,
+  type BoardMap,
+  type MapEdge,
+  type MapLine,
+  type MapMeasurement,
+  type MapNode,
+} from '../types/map'
 
 export type IssueSeverity = 'error' | 'warning'
 
@@ -76,6 +87,100 @@ export function validateMap(map: BoardMap): ValidationResult {
       if (group) group.push(node)
       else labelGroups.set(key, [node])
     }
+
+    if (node.shape !== undefined && !NODE_SHAPES.includes(node.shape)) {
+      add(
+        'error',
+        'invalid-node-shape',
+        `节点「${nodeLabel(node)}」的形状无效（应为 circle/rect/ellipse/triangle/polygon）。`,
+        { nodeId: node.id },
+      )
+    }
+    if (
+      node.width !== undefined &&
+      (!isFiniteNumber(node.width) || node.width <= 0)
+    ) {
+      add(
+        'error',
+        'invalid-node-size',
+        `节点「${nodeLabel(node)}」的宽度不是大于 0 的有效数值。`,
+        { nodeId: node.id },
+      )
+    }
+    if (
+      node.height !== undefined &&
+      (!isFiniteNumber(node.height) || node.height <= 0)
+    ) {
+      add(
+        'error',
+        'invalid-node-size',
+        `节点「${nodeLabel(node)}」的高度不是大于 0 的有效数值。`,
+        { nodeId: node.id },
+      )
+    }
+    if (
+      node.sides !== undefined &&
+      (!Number.isInteger(node.sides) || node.sides < 3 || node.sides > 12)
+    ) {
+      add(
+        'error',
+        'invalid-node-sides',
+        `节点「${nodeLabel(node)}」的多边形边数必须是 3–12 的整数。`,
+        { nodeId: node.id },
+      )
+    }
+    if (
+      node.color !== undefined &&
+      (typeof node.color !== 'string' || !isValidHexColor(node.color))
+    ) {
+      add(
+        'error',
+        'invalid-node-color',
+        `节点「${nodeLabel(node)}」的填充色不是 #rrggbb 形式。`,
+        { nodeId: node.id },
+      )
+    }
+    if (
+      node.opacity !== undefined &&
+      (!isFiniteNumber(node.opacity) || node.opacity < 0 || node.opacity > 1)
+    ) {
+      add(
+        'error',
+        'invalid-node-opacity',
+        `节点「${nodeLabel(node)}」的不透明度必须是 0–1 的数值。`,
+        { nodeId: node.id },
+      )
+    }
+    if (
+      node.stroke !== undefined &&
+      (typeof node.stroke !== 'string' || !isValidHexColor(node.stroke))
+    ) {
+      add(
+        'error',
+        'invalid-node-stroke',
+        `节点「${nodeLabel(node)}」的边框色不是 #rrggbb 形式。`,
+        { nodeId: node.id },
+      )
+    }
+    if (node.showStroke !== undefined && typeof node.showStroke !== 'boolean') {
+      add(
+        'error',
+        'invalid-node-show-stroke',
+        `节点「${nodeLabel(node)}」的 showStroke 必须是布尔值。`,
+        { nodeId: node.id },
+      )
+    }
+    if (
+      node.rotation !== undefined &&
+      !isFiniteNumber(node.rotation)
+    ) {
+      add(
+        'error',
+        'invalid-node-rotation',
+        `节点「${nodeLabel(node)}」的旋转角不是有效数值。`,
+        { nodeId: node.id },
+      )
+    }
   }
 
   for (const [label, nodes] of labelGroups) {
@@ -134,7 +239,7 @@ export function validateMap(map: BoardMap): ValidationResult {
       )
     }
 
-    const key = connectionKey(String(edge.from), String(edge.to))
+    const key = connectionIdentity(edge)
     const previous = connectionKeys.get(key)
     if (previous) {
       const fromName = nodeLabel(nodeById.get(edge.from))
@@ -147,6 +252,26 @@ export function validateMap(map: BoardMap): ValidationResult {
       )
     } else {
       connectionKeys.set(key, edge)
+    }
+
+    if (
+      edge.color !== undefined &&
+      (typeof edge.color !== 'string' || !isValidHexColor(edge.color))
+    ) {
+      add(
+        'error',
+        'invalid-edge-color',
+        `连接 ${edge.id} 的描边色不是 #rrggbb 形式。`,
+        { edgeId: edge.id },
+      )
+    }
+    if (edge.directed !== undefined && typeof edge.directed !== 'boolean') {
+      add(
+        'error',
+        'invalid-edge-directed',
+        `连接 ${edge.id} 的 directed 必须是布尔值。`,
+        { edgeId: edge.id },
+      )
     }
 
     const route = edge.route
@@ -197,6 +322,85 @@ export function validateMap(map: BoardMap): ValidationResult {
         `连接 ${edge.id} 的贝塞尔曲线需要 2 个控制点（当前 ${route.points.length} 个）。`,
         { edgeId: edge.id },
       )
+    }
+  }
+
+  const lineIds = new Set<string>()
+  for (const line of map.lines as MapLine[]) {
+    if (typeof line.id !== 'string' || line.id.trim() === '') {
+      add('error', 'invalid-line-id', '存在缺少稳定 ID 的线条。')
+    } else if (lineIds.has(line.id)) {
+      add('error', 'duplicate-line-id', `线条 ID「${line.id}」重复。`)
+    } else {
+      lineIds.add(line.id)
+    }
+
+    if (
+      !line.from ||
+      !isFiniteNumber(line.from.x) ||
+      !isFiniteNumber(line.from.y)
+    ) {
+      add('error', 'invalid-line-point', `线条 ${line.id} 的起点不是有效坐标。`)
+    }
+    if (!line.to || !isFiniteNumber(line.to.x) || !isFiniteNumber(line.to.y)) {
+      add('error', 'invalid-line-point', `线条 ${line.id} 的终点不是有效坐标。`)
+    }
+    if (
+      line.color !== undefined &&
+      (typeof line.color !== 'string' || !isValidHexColor(line.color))
+    ) {
+      add('error', 'invalid-line-color', `线条 ${line.id} 的颜色不是 #rrggbb 形式。`)
+    }
+    if (
+      line.width !== undefined &&
+      (!isFiniteNumber(line.width) || line.width <= 0)
+    ) {
+      add('error', 'invalid-line-width', `线条 ${line.id} 的粗细必须是大于 0 的数值。`)
+    }
+    if (line.cap !== undefined && !LINE_CAPS.includes(line.cap)) {
+      add('error', 'invalid-line-cap', `线条 ${line.id} 的端点类型无效。`)
+    }
+    if (line.dashed !== undefined && typeof line.dashed !== 'boolean') {
+      add('error', 'invalid-line-dashed', `线条 ${line.id} 的 dashed 必须是布尔值。`)
+    }
+  }
+
+  const measurementIds = new Set<string>()
+  for (const measurement of map.measurements as MapMeasurement[]) {
+    if (typeof measurement.id !== 'string' || measurement.id.trim() === '') {
+      add('error', 'invalid-measurement-id', '存在缺少稳定 ID 的测量。')
+    } else if (measurementIds.has(measurement.id)) {
+      add('error', 'duplicate-measurement-id', `测量 ID「${measurement.id}」重复。`)
+    } else {
+      measurementIds.add(measurement.id)
+    }
+
+    if (!MEASUREMENT_TYPES.includes(measurement.type)) {
+      add('error', 'invalid-measurement-type', `测量 ${measurement.id} 的类型无效。`)
+    }
+    const expected = measurement.type === 'length' ? 2 : 3
+    if (
+      !Array.isArray(measurement.points) ||
+      measurement.points.length !== expected
+    ) {
+      add(
+        'error',
+        'invalid-measurement-points',
+        `测量 ${measurement.id} 需要 ${expected} 个点。`,
+      )
+    }
+    const invalidPoint = measurement.points.some(
+      (point) => !point || !isFiniteNumber(point.x) || !isFiniteNumber(point.y),
+    )
+    if (invalidPoint) {
+      add('error', 'invalid-measurement-points', `测量 ${measurement.id} 的点包含无效坐标。`)
+    }
+    if (
+      !measurement.labelOffset ||
+      !isFiniteNumber(measurement.labelOffset.x) ||
+      !isFiniteNumber(measurement.labelOffset.y)
+    ) {
+      add('error', 'invalid-measurement-offset', `测量 ${measurement.id} 的标签偏移无效。`)
     }
   }
 

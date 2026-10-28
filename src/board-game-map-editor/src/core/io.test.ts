@@ -57,6 +57,34 @@ describe('JSON round-trip', () => {
   it('produces JSON that is parseable', () => {
     expect(() => JSON.parse(serializeMap(sampleMap()))).not.toThrow()
   })
+
+  it('round-trips node shapes, sizes, colors and polygon sides', () => {
+    const map = sampleMap()
+    map.nodes[0] = {
+      ...map.nodes[0],
+      shape: 'rect',
+      width: 80,
+      height: 40,
+      color: '#3b82f6',
+      opacity: 0.6,
+      stroke: '#0f172a',
+      showStroke: false,
+      rotation: 45,
+    }
+    map.nodes[1] = {
+      ...map.nodes[1],
+      shape: 'polygon',
+      width: 60,
+      height: 60,
+      sides: 6,
+    }
+    const result = parseMapJson(serializeMap(map))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.map.nodes).toEqual(map.nodes)
+    // 未设置 shape 的节点：序列化不写入，解析后仍是缺省
+    expect(result.map.nodes[2].shape).toBeUndefined()
+  })
 })
 
 describe('invalid imports', () => {
@@ -115,6 +143,198 @@ describe('invalid imports', () => {
     if (!result.ok) {
       expect(result.errors.join('\n')).toContain('route.points')
     }
+  })
+
+  it('rejects an unknown node shape', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.nodes[0].shape = 'hexagon'
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('shape')
+  })
+
+  it('rejects non-positive node sizes', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.nodes[0].width = 0
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('width')
+  })
+
+  it('rejects polygon sides outside 3–12', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.nodes[0].sides = 2
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('sides')
+  })
+
+  it('round-trips edge colors and direction', () => {
+    const map = sampleMap()
+    map.edges[0] = {
+      ...map.edges[0],
+      color: '#ef4444',
+      directed: true,
+    }
+    const result = parseMapJson(serializeMap(map))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.map.edges).toEqual(map.edges)
+    // 未设置 color/directed 的边：序列化不写入，解析后仍是缺省
+    expect(result.map.edges[1].color).toBeUndefined()
+    expect(result.map.edges[1].directed).toBeUndefined()
+  })
+
+  it('round-trips standalone lines with cap, color and width', () => {
+    const map = sampleMap()
+    map.lines = [
+      {
+        id: 'line-1',
+        from: { x: 10, y: 20 },
+        to: { x: 120, y: -30 },
+        cap: 'hollow-arrow',
+        color: '#22c55e',
+        width: 5,
+        dashed: true,
+      },
+    ]
+    const result = parseMapJson(serializeMap(map))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.map.lines).toEqual(map.lines)
+  })
+
+  it('rejects a non-boolean dashed field', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.lines = [{ id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, dashed: 'yes' }]
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('dashed')
+  })
+
+  it('rejects invalid line cap, color and width', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.lines = [{ id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, cap: 'star' }]
+    const badCap = parseMapJson(JSON.stringify(raw))
+    expect(badCap.ok).toBe(false)
+    if (!badCap.ok) expect(badCap.errors.join('\n')).toContain('cap')
+
+    raw.lines = [{ id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, color: 'blue' }]
+    const badColor = parseMapJson(JSON.stringify(raw))
+    expect(badColor.ok).toBe(false)
+    if (!badColor.ok) expect(badColor.errors.join('\n')).toContain('color')
+
+    raw.lines = [{ id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, width: -2 }]
+    const badWidth = parseMapJson(JSON.stringify(raw))
+    expect(badWidth.ok).toBe(false)
+    if (!badWidth.ok) expect(badWidth.errors.join('\n')).toContain('width')
+  })
+
+  it('rejects an invalid fill color', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.nodes[0].color = 'red'
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('color')
+  })
+
+  it('round-trips measurements recorded on the map', () => {
+    const map = sampleMap()
+    map.measurements = [
+      {
+        id: 'measure-1',
+        type: 'length',
+        points: [
+          { x: 0, y: 0 },
+          { x: 120, y: 40 },
+        ],
+        labelOffset: { x: 0, y: -8 },
+      },
+      {
+        id: 'measure-2',
+        type: 'angle',
+        points: [
+          { x: 0, y: 0 },
+          { x: 10, y: 0 },
+          { x: 10, y: 10 },
+        ],
+        labelOffset: { x: 0, y: 0 },
+      },
+    ]
+    const result = parseMapJson(serializeMap(map))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.map.measurements).toEqual(map.measurements)
+  })
+
+  it('rejects measurements with wrong point count, bad type or bad offset', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.measurements = [
+      { id: 'm1', type: 'length', points: [{ x: 0, y: 0 }], labelOffset: { x: 0, y: 0 } },
+    ]
+    const badCount = parseMapJson(JSON.stringify(raw))
+    expect(badCount.ok).toBe(false)
+    if (!badCount.ok) expect(badCount.errors.join('\n')).toContain('点')
+
+    raw.measurements = [
+      { id: 'm1', type: 'radius', points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], labelOffset: { x: 0, y: 0 } },
+    ]
+    const badType = parseMapJson(JSON.stringify(raw))
+    expect(badType.ok).toBe(false)
+    if (!badType.ok) expect(badType.errors.join('\n')).toContain('type')
+
+    raw.measurements = [
+      { id: 'm1', type: 'length', points: [{ x: 0, y: 0 }, { x: 1, y: 1 }], labelOffset: { x: 'a', y: 0 } },
+    ]
+    const badOffset = parseMapJson(JSON.stringify(raw))
+    expect(badOffset.ok).toBe(false)
+    if (!badOffset.ok) expect(badOffset.errors.join('\n')).toContain('labelOffset')
+  })
+
+  it('rejects an invalid edge color', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.edges[0].color = 'red'
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('color')
+  })
+
+  it('rejects a non-boolean directed field', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.edges[0].directed = 'yes'
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('directed')
+  })
+
+  it('rejects opacity outside 0–1', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.nodes[0].opacity = 1.5
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('opacity')
+  })
+
+  it('rejects an invalid node stroke color and showStroke flag', () => {
+    const badStroke = JSON.parse(serializeMap(sampleMap()))
+    badStroke.nodes[0].stroke = 'red'
+    const result1 = parseMapJson(JSON.stringify(badStroke))
+    expect(result1.ok).toBe(false)
+    if (!result1.ok) expect(result1.errors.join('\n')).toContain('stroke')
+
+    const badShow = JSON.parse(serializeMap(sampleMap()))
+    badShow.nodes[0].showStroke = 'no'
+    const result2 = parseMapJson(JSON.stringify(badShow))
+    expect(result2.ok).toBe(false)
+    if (!result2.ok) expect(result2.errors.join('\n')).toContain('showStroke')
+  })
+
+  it('rejects a non-numeric node rotation', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.nodes[0].rotation = 'spin'
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('rotation')
   })
 
   it('rejects a bezier without exactly two controls', () => {

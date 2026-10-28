@@ -3,9 +3,23 @@ import {
   bezierPoint,
   convertRoute,
   defaultRoute,
+  distanceToLine,
+  interiorAngleDeg,
+  lineAngleDeg,
+  measurementDefaultLabel,
   nodeBounds,
+  nodeHeight,
+  nodeShape,
+  nodeSides,
+  nodeWidth,
+  polygonVertices,
+  routeEndAngleDeg,
   routePathD,
   screenToWorld,
+  segmentAngleDeg,
+  shapePathD,
+  rotatePoint,
+  signedDistanceToLine,
   worldToScreen,
 } from './geometry'
 import type { Point } from '../types/map'
@@ -144,17 +158,176 @@ describe('routePathD', () => {
   })
 })
 
+describe('measurement angles', () => {
+  it('measures a segment angle relative to horizontal', () => {
+    expect(segmentAngleDeg({ x: 0, y: 0 }, { x: 10, y: 0 })).toBe(0)
+    expect(segmentAngleDeg({ x: 0, y: 0 }, { x: 0, y: 10 })).toBe(90)
+    expect(segmentAngleDeg({ x: 0, y: 0 }, { x: 10, y: -10 })).toBe(-45)
+  })
+
+  it('measures the interior angle at the middle point', () => {
+    expect(
+      interiorAngleDeg({ x: 1, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 1 }),
+    ).toBeCloseTo(90, 10)
+    expect(
+      interiorAngleDeg({ x: 1, y: 0 }, { x: 0, y: 0 }, { x: -1, y: 0 }),
+    ).toBeCloseTo(180, 10)
+    expect(
+      interiorAngleDeg({ x: 1, y: 0 }, { x: 0, y: 0 }, { x: 1, y: 0 }),
+    ).toBe(0)
+  })
+
+  it('computes the tangent angle at the route end', () => {
+    expect(routeEndAngleDeg({ x: 0, y: 0 }, [], { x: 10, y: 0 }, 'straight')).toBe(0)
+    expect(
+      routeEndAngleDeg({ x: 0, y: 0 }, [{ x: 0, y: 5 }], { x: 0, y: 10 }, 'polyline'),
+    ).toBe(90)
+    expect(
+      routeEndAngleDeg({ x: 0, y: 0 }, [{ x: 5, y: 0 }, { x: 9, y: 0 }], { x: 10, y: 0 }, 'bezier'),
+    ).toBe(0)
+  })
+
+  it('measures the distance from a point to a line', () => {
+    expect(distanceToLine({ x: 0, y: 5 }, { x: 0, y: 0 }, { x: 10, y: 0 })).toBeCloseTo(5, 10)
+    expect(distanceToLine({ x: 5, y: 0 }, { x: 0, y: 0 }, { x: 10, y: 0 })).toBeCloseTo(0, 10)
+  })
+
+  it('computes a signed distance so the two sides differ', () => {
+    const a = { x: 0, y: 0 }
+    const b = { x: 10, y: 0 }
+    const above = signedDistanceToLine({ x: 5, y: 5 }, a, b)
+    const below = signedDistanceToLine({ x: 5, y: -5 }, a, b)
+    expect(above).toBeCloseTo(5, 10)
+    expect(below).toBeCloseTo(-5, 10)
+  })
+
+  it('measures the line direction angle', () => {
+    expect(lineAngleDeg({ x: 0, y: 0 }, { x: 10, y: 0 })).toBe(0)
+    expect(lineAngleDeg({ x: 0, y: 0 }, { x: 0, y: 10 })).toBe(90)
+  })
+
+  it('places a length label at the midpoint with a perpendicular offset', () => {
+    const pos = measurementDefaultLabel('length', [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+    ])
+    expect(pos.x).toBeCloseTo(5, 10)
+    expect(pos.y).toBeCloseTo(16, 10)
+  })
+
+  it('places an angle label inside the interior along the bisector', () => {
+    const pos = measurementDefaultLabel('angle', [
+      { x: 10, y: 0 },
+      { x: 0, y: 0 },
+      { x: 0, y: 10 },
+    ])
+    const len = Math.hypot(pos.x, pos.y)
+    expect(len).toBeCloseTo(22, 10)
+    expect(pos.x).toBeCloseTo(pos.y, 6)
+  })
+})
+
+describe('rotatePoint', () => {
+  it('rotates around the center by the given degrees', () => {
+    const center = { x: 10, y: 10 }
+    const p = { x: 20, y: 10 }
+    expect(rotatePoint(p, center, 0)).toEqual({ x: 20, y: 10 })
+    const rotated = rotatePoint(p, center, 90)
+    expect(rotated.x).toBeCloseTo(10, 10)
+    expect(rotated.y).toBeCloseTo(20, 10)
+  })
+
+  it('keeps the center fixed', () => {
+    const center = { x: 5, y: 5 }
+    const rotated = rotatePoint(center, center, 37)
+    expect(rotated.x).toBeCloseTo(5, 10)
+    expect(rotated.y).toBeCloseTo(5, 10)
+  })
+})
+
 describe('nodeBounds', () => {
   it('returns null for no nodes', () => {
     expect(nodeBounds([])).toBeNull()
   })
 
-  it('covers all node positions', () => {
+  it('covers node positions plus default shape radius', () => {
     expect(
       nodeBounds([
         { id: 'a', label: '1', x: -5, y: 10 },
         { id: 'b', label: '2', x: 15, y: -20 },
       ]),
-    ).toEqual({ minX: -5, minY: -20, maxX: 15, maxY: 10 })
+    ).toEqual({ minX: -25, minY: -40, maxX: 35, maxY: 30 })
+  })
+
+  it('accounts for custom node sizes', () => {
+    expect(
+      nodeBounds([
+        { id: 'a', label: '1', x: 0, y: 0, width: 100, height: 20 },
+        { id: 'b', label: '2', x: 50, y: 0, width: 20, height: 100 },
+      ]),
+    ).toEqual({ minX: -50, minY: -50, maxX: 100, maxY: 50 })
+  })
+})
+
+describe('nodeSides', () => {
+  it('defaults to 5 and clamps to 3–12', () => {
+    expect(nodeSides({})).toBe(5)
+    expect(nodeSides({ sides: 2 })).toBe(3)
+    expect(nodeSides({ sides: 99 })).toBe(12)
+    expect(nodeSides({ sides: 2.7 })).toBe(5)
+    expect(nodeSides({ sides: 6 })).toBe(6)
+  })
+})
+
+describe('node shape size helpers', () => {
+  it('defaults to circle / 40×40', () => {
+    expect(nodeShape({})).toBe('circle')
+    expect(nodeWidth({})).toBe(40)
+    expect(nodeHeight({})).toBe(40)
+  })
+
+  it('honors explicit shape and size', () => {
+    expect(nodeShape({ shape: 'rect' })).toBe('rect')
+    expect(nodeWidth({ width: 80 })).toBe(80)
+    expect(nodeHeight({ height: 60 })).toBe(60)
+  })
+})
+
+describe('polygonVertices', () => {
+  it('builds a triangle pointing up with the first vertex on top', () => {
+    const points = polygonVertices(2, 2, 3)
+    expect(points).toHaveLength(3)
+    expect(points[0].x).toBeCloseTo(0, 10)
+    expect(points[0].y).toBeCloseTo(-1, 10)
+    expect(points[1].x).toBeCloseTo(Math.sqrt(3) / 2, 10)
+    expect(points[1].y).toBeCloseTo(0.5, 10)
+    expect(points[2].x).toBeCloseTo(-Math.sqrt(3) / 2, 10)
+    expect(points[2].y).toBeCloseTo(0.5, 10)
+  })
+
+  it('clamps side count to 3–12', () => {
+    expect(polygonVertices(10, 10, 2)).toHaveLength(3)
+    expect(polygonVertices(10, 10, 99)).toHaveLength(12)
+  })
+})
+
+describe('shapePathD', () => {
+  it('returns null for shapes rendered directly as SVG elements', () => {
+    expect(shapePathD('circle', 40, 40, 1, 5)).toBeNull()
+    expect(shapePathD('rect', 40, 40, 1, 5)).toBeNull()
+    expect(shapePathD('ellipse', 40, 40, 1, 5)).toBeNull()
+  })
+
+  it('builds a closed triangle path scaled by k', () => {
+    const d = shapePathD('triangle', 40, 40, 2, 5)
+    expect(d).toBe('M 0 -40 L 34.64 20 L -34.64 20 Z')
+  })
+
+  it('builds a closed polygon path', () => {
+    const d = shapePathD('polygon', 40, 40, 1, 5)
+    expect(d).not.toBeNull()
+    expect(d!.startsWith('M 0 -20 ')).toBe(true)
+    expect(d!.endsWith('Z')).toBe(true)
+    expect(d).toContain('L ')
   })
 })
