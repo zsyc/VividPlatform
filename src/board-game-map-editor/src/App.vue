@@ -64,6 +64,7 @@ import {
 import {
   filterSelection,
   mergeMixed,
+  restrictToKind,
   selectSingle,
   toggleNode as toggleNodeSelection,
 } from './core/selection'
@@ -114,8 +115,6 @@ const createOnEmpty = ref(true)
 const measureType = ref<MeasurementType>('length')
 /** 测量待确认点（世界坐标），攒够 2（长度）/ 3（角度）个点即记录为测量并清空。 */
 const measurePending = ref<Point[]>([])
-/** 线条绘制模式：已定的起点（世界坐标）。 */
-const lineDraftStart = ref<Point | null>(null)
 /** 底图（编辑器辅助层）。 */
 const backgroundImage = ref<BackgroundImage | null>(null)
 /** 底图是否被选中（显示缩放/旋转手柄）。 */
@@ -151,7 +150,10 @@ let dragBefore: BoardMap | null = null
 let fieldBefore: BoardMap | null = null
 let storageErrorShown = false
 let docDirty = false
-let multiDragPositions: Map<string, Point> | null = null
+let groupDragBase: {
+  nodes: Map<string, Point>
+  lines: Map<string, { from: Point; to: Point }>
+} | null = null
 
 const storedResult = loadStoredMap()
 const restoredViewport = loadStoredViewport()
@@ -181,9 +183,7 @@ const modeHint = computed(() => {
     return '测量模式：点击画布放置测量点（最多 3 个）· 两点看长度与夹角 · 三点看中间夹角'
   }
   if (mode.value === 'line') {
-    return lineDraftStart.value
-      ? '线条模式：起点已定，点击终点完成线条 · Esc 取消'
-      : '线条模式：点击第一个点作为线条起点'
+    return '线条模式：点空白新建线条 · 点既有线条/几何选中 · 再点空白取消选中'
   }
   return createOnEmpty.value
     ? '编辑模式（开）：点空白新建节点 · 点节点选中/拖动 · 右键框选 · Ctrl+点击多选'
@@ -372,7 +372,6 @@ function setMode(next: EditorMode): void {
   if (mode.value === next) return
   mode.value = next
   connectStartId.value = null
-  if (next !== 'line') lineDraftStart.value = null
   if (next !== 'measure') measurePending.value = []
   if (next !== 'select') backgroundSelected.value = false
   if (next === 'connect') selection.value = emptySelection()
@@ -534,6 +533,11 @@ function selectMixed(
   )
 }
 
+/** 混选时按类别收窄选择，便于批量编辑该类对象。 */
+function restrictSelection(kind: 'node' | 'edge' | 'line'): void {
+  selection.value = restrictToKind(selection.value, kind)
+}
+
 function selectEdge(id: string): void {
   if (!findEdge(doc.value, id)) return
   if (mode.value === 'connect') {
@@ -545,10 +549,9 @@ function selectEdge(id: string): void {
 
 function selectLine(id: string): void {
   if (!findLine(doc.value, id)) return
-  if (mode.value === 'connect' || mode.value === 'line') {
+  if (mode.value === 'connect') {
     mode.value = 'select'
     connectStartId.value = null
-    lineDraftStart.value = null
   }
   selection.value = selectSingle('line', id)
 }
@@ -569,26 +572,21 @@ function clearSelection(): void {
 
 function cancelConnect(): void {
   connectStartId.value = null
-  lineDraftStart.value = null
 }
 
-/** 线条模式：两次点击分别给出起点与终点。 */
-function onLineClickPoint(x: number, y: number): void {
-  if (!lineDraftStart.value) {
-    lineDraftStart.value = { x, y }
-    return
+/** 线条模式：点空白新建一条默认横向线条（随后可拖端点调整长度/方向）。 */
+function onAddLine(x: number, y: number): void {
+  const line: MapLine = {
+    id: makeId('line'),
+    from: { x: roundCoord(x - 40), y },
+    to: { x: roundCoord(x + 40), y },
   }
-  const from = lineDraftStart.value
-  const to = { x, y }
-  lineDraftStart.value = null
-  if (distance(from, to) < 0.5) return
-  const line: MapLine = { id: makeId('line'), from, to }
   transact(() => {
     doc.value.lines.push(line)
   })
   selection.value = selectSingle('line', line.id)
   sidebarTab.value = 'inspector'
-  addToast('已添加线条，可在右侧设置端点 / 颜色 / 粗细', 'success')
+  addToast('已添加线条，可拖端点调整长度 / 方向', 'success')
 }
 
 function addNodeAt(x: number, y: number): void {
@@ -934,31 +932,58 @@ function endFieldEdit(): void {
   commitGroup(before)
 }
 
+/** 记录当前选择里所有节点/线条的初始位置，供整体拖动按增量平移。 */
+function buildGroupDragBase(): void {
+  const nodes = new Map<string, Point>()
+  for (const id of selection.value.nodes) {
+    const node = findNode(doc.value, id)
+    if (node) nodes.set(id, { x: node.x, y: node.y })
+  }
+  const lines = new Map<string, { from: Point; to: Point }>()
+  for (const id of selection.value.lines) {
+    const line = findLine(doc.value, id)
+    if (line) lines.set(id, { from: { ...line.from }, to: { ...line.to } })
+  }
+  groupDragBase = { nodes, lines }
+}
+
+/** 把所有初始位置的节点/线条平移 (dx, dy)。 */
+function applyGroupDelta(dx: number, dy: number): void {
+  if (!groupDragBase) return
+  for (const [id, base] of groupDragBase.nodes) {
+    const node = findNode(doc.value, id)
+    if (node) {
+      node.x = roundCoord(base.x + dx)
+      node.y = roundCoord(base.y + dy)
+    }
+  }
+  for (const [id, base] of groupDragBase.lines) {
+    const line = findLine(doc.value, id)
+    if (line) {
+      line.from = {
+        x: roundCoord(base.from.x + dx),
+        y: roundCoord(base.from.y + dy),
+      }
+      line.to = {
+        x: roundCoord(base.to.x + dx),
+        y: roundCoord(base.to.y + dy),
+      }
+    }
+  }
+}
+
 function onNodeDragStart(id: string): void {
   dragBefore = cloneMap(doc.value)
-  const node = findNode(doc.value, id)
-  if (!node) return
-  let ids = [id]
-  if (selection.value.nodes.includes(id)) {
-    ids = selection.value.nodes
+  if (!findNode(doc.value, id)) return
+  if (!selection.value.nodes.includes(id)) {
+    selection.value = selectSingle('node', id)
   }
-  selection.value = {
-    nodes: ids,
-    edges: selection.value.edges,
-    lines: selection.value.lines,
-    measurements: selection.value.measurements,
-  }
-  multiDragPositions = new Map(
-    ids
-      .map((nid) => findNode(doc.value, nid))
-      .filter((n): n is MapNode => Boolean(n))
-      .map((n) => [n.id, { x: n.x, y: n.y }] as const),
-  )
+  buildGroupDragBase()
 }
 
 function moveNode(id: string, x: number, y: number): void {
-  const positions = multiDragPositions
-  if (!positions) {
+  const base = groupDragBase?.nodes.get(id)
+  if (!base) {
     const node = findNode(doc.value, id)
     if (node) {
       node.x = x
@@ -966,24 +991,23 @@ function moveNode(id: string, x: number, y: number): void {
     }
     return
   }
-  const origin = positions.get(id)
-  if (!origin) {
-    const node = findNode(doc.value, id)
-    if (node) {
-      node.x = x
-      node.y = y
-    }
-    return
+  applyGroupDelta(x - base.x, y - base.y)
+}
+
+/** 拖动线条本体：把线条加入选择后按组拖动。 */
+function onLineMoveStart(id: string): void {
+  dragBefore = cloneMap(doc.value)
+  if (!findLine(doc.value, id)) return
+  if (!selection.value.lines.includes(id)) {
+    selection.value = selectSingle('line', id)
   }
-  const dx = x - origin.x
-  const dy = y - origin.y
-  for (const [nid, start] of positions) {
-    const node = findNode(doc.value, nid)
-    if (node) {
-      node.x = roundCoord(start.x + dx)
-      node.y = roundCoord(start.y + dy)
-    }
-  }
+  buildGroupDragBase()
+}
+
+function moveLine(id: string, fromX: number, fromY: number): void {
+  const base = groupDragBase?.lines.get(id)
+  if (!base) return
+  applyGroupDelta(fromX - base.from.x, fromY - base.from.y)
 }
 
 function onResizeNodeStart(id: string): void {
@@ -1002,7 +1026,7 @@ function resizeNode(id: string, width: number, height: number): void {
 function endDrag(): void {
   const before = dragBefore
   dragBefore = null
-  multiDragPositions = null
+  groupDragBase = null
   lineRotateBase = null
   commitGroup(before)
 }
@@ -1226,7 +1250,6 @@ function applyImportedMap(text: string): void {
   mode.value = 'select'
   sidebarTab.value = 'inspector'
   measurePending.value = []
-  lineDraftStart.value = null
   backgroundSelected.value = false
   nextTick(() => canvasRef.value?.fitView())
   addToast(
@@ -1457,9 +1480,7 @@ function onKeyDown(event: KeyboardEvent): void {
   }
 
   if (event.key === 'Escape') {
-    if (lineDraftStart.value) {
-      lineDraftStart.value = null
-    } else if (connectStartId.value) {
+    if (connectStartId.value) {
       connectStartId.value = null
     } else if (backgroundSelected.value) {
       backgroundSelected.value = false
@@ -1682,7 +1703,6 @@ onBeforeUnmount(() => {
           :background="backgroundImage"
           :background-selected="backgroundSelected"
           :measure-pending="measurePending"
-          :line-draft-start="lineDraftStart"
           @update:viewport="onViewportChange"
           @select-node="selectNode"
           @toggle-node="toggleNode"
@@ -1693,6 +1713,7 @@ onBeforeUnmount(() => {
           @clear-selection="clearSelection"
           @cancel-connect="cancelConnect"
           @add-node="addNodeAt"
+          @add-line="onAddLine"
           @connect-node="connectNode"
           @measure-point="onMeasurePoint"
           @measurement-label-start="onMeasurementLabelStart"
@@ -1701,7 +1722,9 @@ onBeforeUnmount(() => {
           @measurement-point-start="onMeasurementPointStart"
           @measurement-point-move="moveMeasurementPoint"
           @measurement-point-end="endDrag"
-          @line-click-point="onLineClickPoint"
+          @line-move-start="onLineMoveStart"
+          @line-move="moveLine"
+          @line-move-end="endDrag"
           @line-drag-start="onLineDragStart"
           @line-endpoint-move="moveLineEndpoint"
           @line-width-move="moveLineWidth"
@@ -1813,6 +1836,14 @@ onBeforeUnmount(() => {
             <p class="bg-hint">
               底图在最底层；选中「编辑」后画布上可拖 8 个手柄缩放、拖角上圆形标记旋转。
             </p>
+            <button
+              type="button"
+              class="bg-delete block"
+              title="删除底图"
+              @click="clearBackground"
+            >
+              删除底图
+            </button>
           </div>
         </div>
 
@@ -1883,6 +1914,7 @@ onBeforeUnmount(() => {
             @notify="addToast"
             @delete-edge="deleteEdge"
             @select-node="selectNode"
+            @restrict-selection="restrictSelection"
             @set-route-type="setRouteType"
             @reset-route="resetRoute"
           />
@@ -2428,6 +2460,24 @@ onBeforeUnmount(() => {
   font-size: 10px;
   line-height: 1.5;
   color: var(--muted);
+}
+
+.bg-delete {
+  width: 100%;
+  border: 1px solid #fecaca;
+  background: #fff;
+  color: var(--danger);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0.45rem 0.6rem;
+  cursor: pointer;
+}
+
+.bg-delete:hover {
+  background: #fef2f2;
+  border-color: #fca5a5;
 }
 
 .schema {

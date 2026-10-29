@@ -67,6 +67,21 @@ describe('resizeNodeDims — circle (always proportional)', () => {
   })
 })
 
+describe('resizeNodeDims — Shift snaps edge drags to regular (w=h)', () => {
+  it('makes a rect square when dragging an edge with Shift', () => {
+    // rect 100x50，'e' 手柄拖到宽 120；Shift 时宽=高=120
+    const dims = resizeNodeDims(rect(), 'e', { x: 50, y: 0 }, { x: 70, y: 0 }, 100, 50, true)
+    expect(dims.width).toBeCloseTo(120, 6)
+    expect(dims.height).toBeCloseTo(120, 6)
+  })
+
+  it('does not affect circle (already uniform)', () => {
+    const dims = resizeNodeDims(circle(), 'e', { x: 50, y: 0 }, { x: 40, y: 0 }, 100, 100, true)
+    expect(dims.width).toBeCloseTo(90, 6)
+    expect(dims.height).toBeCloseTo(90, 6)
+  })
+})
+
 describe('resizeBackgroundDims', () => {
   // 200×100 的底图，box 为 x[0,200] y[0,100]，中心 (100,50)
   const center = { x: 100, y: 50 }

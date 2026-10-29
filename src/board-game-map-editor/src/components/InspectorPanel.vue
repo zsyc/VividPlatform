@@ -42,6 +42,7 @@ const emit = defineEmits<{
   'delete-nodes': [ids: string[]]
   'delete-edge': [id: string]
   'select-node': [id: string]
+  'restrict-selection': [kind: 'node' | 'edge' | 'line']
   'set-route-type': [edgeId: string, type: RouteType]
   'reset-route': [edgeId: string]
 }>()
@@ -58,6 +59,17 @@ const primaryNode = computed<MapNode | undefined>(() => selectedNodes.value[0])
 
 const hasNodes = computed(() => selectedNodes.value.length > 0)
 const isMulti = computed(() => selectedNodes.value.length > 1)
+
+const nodeCount = computed(() => selectedNodes.value.length)
+const edgeCount = computed(() => props.selection.edges.length)
+const lineCount = computed(() => props.selection.lines.length)
+/** 选中的对象不止一类（框选混合），此时先显示类别过滤器。 */
+const mixedKinds = computed(
+  () =>
+    [nodeCount.value > 0, edgeCount.value > 0, lineCount.value > 0].filter(
+      Boolean,
+    ).length > 1,
+)
 
 const selectedEdge = computed<MapEdge | undefined>(() => {
   const id = props.selection.edges[0]
@@ -328,7 +340,40 @@ function coord(value: number): string {
 
 <template>
   <div class="inspector">
-    <template v-if="hasNodes">
+    <template v-if="mixedKinds">
+      <header class="section-head">
+        <div>
+          <p class="eyebrow">多选 · 混合</p>
+          <h2>{{ nodeCount + edgeCount + lineCount }} 个对象</h2>
+        </div>
+      </header>
+      <p class="hint">选中的对象不止一类。先选择要批量编辑的类别：</p>
+      <div class="filter-grid">
+        <button
+          v-if="nodeCount"
+          type="button"
+          @click="emit('restrict-selection', 'node')"
+        >
+          几何（{{ nodeCount }}）
+        </button>
+        <button
+          v-if="lineCount"
+          type="button"
+          @click="emit('restrict-selection', 'line')"
+        >
+          线条（{{ lineCount }}）
+        </button>
+        <button
+          v-if="edgeCount"
+          type="button"
+          @click="emit('restrict-selection', 'edge')"
+        >
+          连线（{{ edgeCount }}）
+        </button>
+      </div>
+    </template>
+
+    <template v-else-if="hasNodes">
       <header class="section-head">
         <div>
           <p class="eyebrow">{{ isMulti ? '节点 · 多选' : '节点' }}</p>
@@ -1016,6 +1061,29 @@ function coord(value: number): string {
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+
+.filter-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+}
+
+.filter-grid button {
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-2);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0.55rem 0.4rem;
+  cursor: pointer;
+}
+
+.filter-grid button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .cap-grid button {

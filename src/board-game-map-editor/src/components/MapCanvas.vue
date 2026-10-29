@@ -62,8 +62,6 @@ const props = defineProps<{
   backgroundSelected: boolean
   /** 测量模式：已放置的待确认点（世界坐标），用于预览。 */
   measurePending: Point[]
-  /** 线条绘制模式：已定的起点（世界坐标），用于预览虚线。 */
-  lineDraftStart: Point | null
 }>()
 
 const emit = defineEmits<{
@@ -77,6 +75,7 @@ const emit = defineEmits<{
   'clear-selection': []
   'cancel-connect': []
   'add-node': [x: number, y: number]
+  'add-line': [x: number, y: number]
   'connect-node': [id: string]
   'measure-point': [x: number, y: number]
   'select-background': []
@@ -98,11 +97,13 @@ const emit = defineEmits<{
   'measurement-point-start': [measurementId: string]
   'measurement-point-move': [measurementId: string, index: number, mode: 'free' | 'rotate' | 'vertex', x: number, y: number]
   'measurement-point-end': []
-  'line-click-point': [x: number, y: number]
   'line-drag-start': [lineId: string]
   'line-endpoint-move': [lineId: string, end: 'from' | 'to', x: number, y: number]
   'line-width-move': [lineId: string, width: number]
   'line-drag-end': []
+  'line-move-start': [lineId: string]
+  'line-move': [lineId: string, fromX: number, fromY: number]
+  'line-move-end': []
   'node-drag-start': [id: string]
   'node-drag-move': [id: string, x: number, y: number]
   'node-drag-end': []
@@ -211,6 +212,16 @@ interface LineWidthDrag {
   started: boolean
 }
 
+/** 拖动线条本体（平移整条线 / 与选中对象一起移动）。 */
+interface LineMoveDrag {
+  kind: 'line-move'
+  pointerId: number
+  lineId: string
+  start: Point
+  offset: Point
+  started: boolean
+}
+
 /** 拖动测量标注的数值标签。 */
 interface MeasurementLabelDrag {
   kind: 'measurement-label'
@@ -274,6 +285,7 @@ type DragState =
   | MarqueeDrag
   | LineEndpointDrag
   | LineWidthDrag
+  | LineMoveDrag
   | MeasurementLabelDrag
   | MeasurementPointDrag
   | RotateDrag
@@ -361,8 +373,9 @@ const edgeViews = computed<EdgeView[]>(() => {
 })
 
 const selectedNodeIds = computed<string[]>(() => props.selection.nodes)
+const selectedEdgeIds = computed<string[]>(() => props.selection.edges)
 const selectedEdgeId = computed(() =>
-  props.selection.edges.length > 0 ? props.selection.edges[0] : null,
+  props.selection.edges.length === 1 ? props.selection.edges[0] : null,
 )
 
 const selectedEdgeView = computed(() =>
@@ -655,8 +668,9 @@ const lineViews = computed<LineView[]>(() =>
 )
 
 const selectedLineId = computed(() =>
-  props.selection.lines.length > 0 ? props.selection.lines[0] : null,
+  props.selection.lines.length === 1 ? props.selection.lines[0] : null,
 )
+const selectedLineIds = computed<string[]>(() => props.selection.lines)
 
 const selectedMeasurementId = computed(() =>
   props.selection.measurements.length > 0
@@ -692,17 +706,6 @@ const lineHandles = computed<{
     start: view.start,
     end: view.end,
     widthHandle: { x: mid.x + nx * offset, y: mid.y + ny * offset },
-  }
-})
-
-/** 线条绘制模式：起点已定时的预览虚线。 */
-const linePreview = computed(() => {
-  if (props.mode !== 'line' || !props.lineDraftStart || !hoverWorld.value) {
-    return null
-  }
-  return {
-    start: worldToScreen(props.lineDraftStart, props.viewport),
-    end: worldToScreen(hoverWorld.value, props.viewport),
   }
 })
 
@@ -879,17 +882,11 @@ function onBackgroundDown(event: PointerEvent): void {
     emit('measure-point', roundCoord(point.x), roundCoord(point.y))
     return
   }
-  if (props.mode === 'line') {
-    const point = clientToWorld(event)
-    emit('line-click-point', roundCoord(point.x), roundCoord(point.y))
-    return
-  }
   if (props.mode === 'connect') {
     emit('cancel-connect')
     return
   }
-  // 自适应默认模式：左键点空白原地松开 = 新建节点；拖动 = 平移。
-  // 编辑模式关闭（createOnEmpty=false）时左键原地松开什么都不做。
+  // 自适应（几何/线条模式一致）：左键点空白原地松开 = 新建；拖动 = 平移。
   startPan(event)
 }
 
@@ -916,7 +913,6 @@ function onNodeDown(event: PointerEvent, node: MapNode): void {
     emit('measure-point', node.x, node.y)
     return
   }
-  if (props.mode === 'line') return
   if (props.mode === 'connect') {
     emit('connect-node', node.id)
     return
@@ -928,7 +924,9 @@ function onNodeDown(event: PointerEvent, node: MapNode): void {
   if (!selectedNodeIds.value.includes(node.id)) {
     emit('select-node', node.id)
   }
-  if (props.mode === 'select') startNodeDrag(event, node)
+  if (props.mode === 'select' || props.mode === 'line') {
+    startNodeDrag(event, node)
+  }
 }
 
 function onEdgeDown(event: PointerEvent, edge: MapEdge): void {
@@ -942,8 +940,21 @@ function onLineDown(event: PointerEvent, line: MapLine): void {
   if (event.button !== 0) return
   event.stopPropagation()
   event.preventDefault()
-  if (props.mode !== 'select') return
-  emit('select-line', line.id)
+  if (props.mode !== 'select' && props.mode !== 'line') return
+  // 若线条已在选择中（多选/混选），保留选择以便整体拖动；否则单选它。
+  if (!selectedLineIds.value.includes(line.id)) {
+    emit('select-line', line.id)
+  }
+  const startWorld = clientToWorld(event)
+  drag.value = {
+    kind: 'line-move',
+    pointerId: event.pointerId,
+    lineId: line.id,
+    start: clientToScreen(event),
+    offset: { x: startWorld.x - line.from.x, y: startWorld.y - line.from.y },
+    started: false,
+  }
+  capture(event.pointerId)
 }
 
 function onLineEndpointDown(
@@ -1180,6 +1191,7 @@ function onPointerMove(event: PointerEvent): void {
       world,
       current.startWidth,
       current.startHeight,
+      event.shiftKey,
     )
     emit(
       'resize-node-move',
@@ -1218,6 +1230,22 @@ function onPointerMove(event: PointerEvent): void {
     // 只在初始那一侧计粗细；越过直线后钳到最细，绝不反向变粗。
     const magnitude = Math.max(0, signed * current.side - current.excess)
     emit('line-width-move', current.lineId, roundCoord(Math.max(1, magnitude * 2)))
+    return
+  }
+
+  if (current.kind === 'line-move') {
+    if (!current.started) {
+      if (distance(screen, current.start) <= 2) return
+      current.started = true
+      emit('line-move-start', current.lineId)
+    }
+    const world = screenToWorld(screen, props.viewport)
+    emit(
+      'line-move',
+      current.lineId,
+      roundCoord(world.x - current.offset.x),
+      roundCoord(world.y - current.offset.y),
+    )
     return
   }
 
@@ -1341,14 +1369,21 @@ function finishDrag(event: PointerEvent, cancelled: boolean): void {
 
   if (current.kind === 'pan') {
     if (!cancelled && !current.moved) {
-      if (current.button === 0 && props.mode === 'select') {
+      if (
+        current.button === 0 &&
+        (props.mode === 'select' || props.mode === 'line')
+      ) {
         const action = resolveEmptyClick(
           props.createOnEmpty,
           !isSelectionEmpty(props.selection) || props.backgroundSelected,
         )
         if (action === 'create') {
-          // 自适应：没选中任何对象且编辑模式开时，点空白新建节点。
-          emit('add-node', roundCoord(current.world.x), roundCoord(current.world.y))
+          // 自适应：没选中任何对象且编辑模式开时，点空白新建（几何→节点，线条→线条）。
+          if (props.mode === 'line') {
+            emit('add-line', roundCoord(current.world.x), roundCoord(current.world.y))
+          } else {
+            emit('add-node', roundCoord(current.world.x), roundCoord(current.world.y))
+          }
         } else if (action === 'deselect') {
           // 有选中对象时，点空白 = 取消选中。
           emit('clear-selection')
@@ -1391,6 +1426,10 @@ function finishDrag(event: PointerEvent, cancelled: boolean): void {
   }
   if (current.kind === 'line-endpoint' || current.kind === 'line-width') {
     if (current.started) emit('line-drag-end')
+    return
+  }
+  if (current.kind === 'line-move') {
+    if (current.started) emit('line-move-end')
     return
   }
   if (current.kind === 'measurement-label') {
@@ -1570,7 +1609,7 @@ defineExpose({ fitView, zoomBy })
           />
           <path
             class="edge-line"
-            :class="{ selected: view.edge.id === selectedEdgeId }"
+            :class="{ selected: selectedEdgeIds.includes(view.edge.id) }"
             :d="view.d"
             :style="view.edgeStyle"
           />
@@ -1589,7 +1628,7 @@ defineExpose({ fitView, zoomBy })
           v-for="view in lineViews"
           :key="view.line.id"
           class="line"
-          :class="{ selected: view.line.id === selectedLineId }"
+          :class="{ selected: selectedLineIds.includes(view.line.id) }"
           @pointerdown="onLineDown($event, view.line)"
         >
           <line
@@ -1955,17 +1994,6 @@ defineExpose({ fitView, zoomBy })
           :y2="connectPreview.end.y"
         />
         <circle :cx="connectPreview.end.x" :cy="connectPreview.end.y" r="4" />
-      </g>
-
-      <g v-if="linePreview" class="line-preview">
-        <circle :cx="linePreview.start.x" :cy="linePreview.start.y" r="4" />
-        <line
-          :x1="linePreview.start.x"
-          :y1="linePreview.start.y"
-          :x2="linePreview.end.x"
-          :y2="linePreview.end.y"
-        />
-        <circle :cx="linePreview.end.x" :cy="linePreview.end.y" r="4" />
       </g>
 
       <rect

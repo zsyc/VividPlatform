@@ -69,6 +69,8 @@ export interface BoxResizeInput {
   minSize?: number
   /** true 时所有手柄都强制等比（如圆形，必须保持圆）。 */
   proportionalOnAll?: boolean
+  /** 按住 Shift：边手柄先变成规则形（w=h），再按比例伸缩。 */
+  snapRegular?: boolean
 }
 
 /**
@@ -114,6 +116,20 @@ export function resizeBoxDims(input: BoxResizeInput): {
     return { width: startWidth * scale, height: startHeight * scale }
   }
 
+  // 边手柄 + Shift：先变成规则形（宽=高，即正方形/正圆/正三角形/正多边形），再等比。
+  if (input.snapRegular === true) {
+    const edgeDim =
+      dir.dx !== 0
+        ? dir.dx === 1
+          ? localWorld.x - (center.x - startWidth / 2)
+          : center.x + startWidth / 2 - localWorld.x
+        : dir.dy === 1
+          ? localWorld.y - (center.y - startHeight / 2)
+          : center.y + startHeight / 2 - localWorld.y
+    const size = Math.max(minSize, edgeDim)
+    return { width: size, height: size }
+  }
+
   // 边点：单轴自由拉伸/压扁；带符号距离保证越过对侧后钳最小值，不反向。
   const width =
     dir.dx === 0
@@ -136,7 +152,7 @@ export function resizeBoxDims(input: BoxResizeInput): {
   return { width, height }
 }
 
-/** 节点缩放：圆形强制等比，其余按经典角/边规则。 */
+/** 节点缩放：圆形强制等比，其余按经典角/边规则；Shift 时边手柄先规则化。 */
 export function resizeNodeDims(
   node: MapNode,
   handle: ResizeHandleKey,
@@ -144,6 +160,7 @@ export function resizeNodeDims(
   world: Point,
   startWidth: number,
   startHeight: number,
+  snapRegular = false,
 ): { width: number; height: number } {
   return resizeBoxDims({
     handle,
@@ -154,6 +171,7 @@ export function resizeNodeDims(
     startWidth,
     startHeight,
     proportionalOnAll: nodeShape(node) === 'circle',
+    snapRegular,
   })
 }
 

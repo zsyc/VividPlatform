@@ -3,6 +3,7 @@ import { emptySelection } from '../types/map'
 import {
   filterSelection,
   mergeMixed,
+  restrictToKind,
   selectSingle,
   toggleNode,
 } from './selection'
@@ -110,5 +111,30 @@ describe('filterSelection', () => {
       lines: ['l1'],
       measurements: [],
     })
+  })
+})
+
+describe('restrictToKind', () => {
+  const mixed: Selection = {
+    nodes: ['n1', 'n2'],
+    edges: ['e1'],
+    lines: ['l1'],
+    measurements: ['m1'],
+  }
+
+  it('keeps only nodes / edges / lines', () => {
+    expect(restrictToKind(mixed, 'node')).toEqual({
+      nodes: ['n1', 'n2'],
+      edges: [],
+      lines: [],
+      measurements: [],
+    })
+    expect(restrictToKind(mixed, 'line')).toEqual({
+      nodes: [],
+      edges: [],
+      lines: ['l1'],
+      measurements: [],
+    })
+    expect(restrictToKind(mixed, 'edge').edges).toEqual(['e1'])
   })
 })

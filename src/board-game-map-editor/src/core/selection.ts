@@ -73,3 +73,13 @@ export function filterSelection(
   }
   return isSelectionEmpty(next) ? emptySelection() : next
 }
+
+/** 只保留某一类对象的选择（用于混选时按类别批量编辑）。 */
+export function restrictToKind(current: Selection, kind: SelectKind): Selection {
+  const next = emptySelection()
+  if (kind === 'node') next.nodes = [...current.nodes]
+  else if (kind === 'edge') next.edges = [...current.edges]
+  else if (kind === 'line') next.lines = [...current.lines]
+  else next.measurements = [...current.measurements]
+  return next
+}
