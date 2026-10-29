@@ -44,13 +44,16 @@ import {
   findLine,
   findMeasurement,
   findNode,
+  findUndirectedEdge,
   hasConnection,
   makeId,
   mapContentKey,
   nextNodeLabel,
   nodeLabel,
   nowIso,
+  orientEdge,
   roundCoord,
+  withoutSelection,
 } from './core/document'
 import {
   MIN_NODE_SIZE,
@@ -61,6 +64,7 @@ import {
   interiorAngleDeg,
   rotatePoint,
 } from './core/geometry'
+import { scaleGroup } from './core/resize'
 import {
   filterSelection,
   mergeMixed,
@@ -91,6 +95,7 @@ const ROUTE_NAMES: Record<RouteType, string> = {
   straight: '直线',
   polyline: '折线',
   bezier: '贝塞尔曲线',
+  orthogonal: '正交',
 }
 
 const SHAPE_NAMES: Record<NodeShape, string> = {
@@ -105,6 +110,8 @@ const doc = ref<BoardMap>(createEmptyMap())
 const mode = ref<EditorMode>('select')
 const selection = ref<Selection>(emptySelection())
 const connectStartId = ref<string | null>(null)
+/** 连接模式的方向选择：默认无向；只在本次会话内记住。 */
+const connectDirected = ref(false)
 const viewport = ref<Viewport>({ x: 0, y: 0, k: 1 })
 const sidebarTab = ref<'inspector' | 'validation' | 'measure'>('inspector')
 /** 新建节点默认形状：记忆上一次使用过的形状。 */
@@ -115,6 +122,8 @@ const createOnEmpty = ref(true)
 const measureType = ref<MeasurementType>('length')
 /** 测量待确认点（世界坐标），攒够 2（长度）/ 3（角度）个点即记录为测量并清空。 */
 const measurePending = ref<Point[]>([])
+/** 线条模式的两点创建：第一点确认后暂存，第二次点击才真正落线。 */
+const lineDraftStart = ref<Point | null>(null)
 /** 底图（编辑器辅助层）。 */
 const backgroundImage = ref<BackgroundImage | null>(null)
 /** 底图是否被选中（显示缩放/旋转手柄）。 */
@@ -152,7 +161,7 @@ let storageErrorShown = false
 let docDirty = false
 let groupDragBase: {
   nodes: Map<string, Point>
-  lines: Map<string, { from: Point; to: Point }>
+  lines: Map<string, { from: Point; to: Point; points: Point[] }>
 } | null = null
 
 const storedResult = loadStoredMap()
@@ -175,15 +184,19 @@ const connectSourceLabel = computed(() => {
 
 const modeHint = computed(() => {
   if (mode.value === 'connect') {
+    const kind = connectDirected.value ? '有向' : '无向'
     return connectStartId.value
-      ? `连接模式：起点「${connectSourceLabel.value}」已选，点击第二个节点`
-      : '连接模式：依次点击两个节点建立无向连接 · Esc 取消'
+      ? `连接模式（${kind}）：起点「${connectSourceLabel.value}」已选，点击第二个节点`
+      : `连接模式（${kind}）：依次点击两个节点建立${kind}连接 · Esc 取消`
   }
   if (mode.value === 'measure') {
     return '测量模式：点击画布放置测量点（最多 3 个）· 两点看长度与夹角 · 三点看中间夹角'
   }
   if (mode.value === 'line') {
-    return '线条模式：点空白新建线条 · 点既有线条/几何选中 · 再点空白取消选中'
+    if (lineDraftStart.value) {
+      return '线条模式：起点已确定，再点一次确定终点 · Esc 取消'
+    }
+    return '线条模式：点空白确定起点 · 再点一次确定终点 · 点既有线条/几何选中'
   }
   return createOnEmpty.value
     ? '编辑模式（开）：点空白新建节点 · 点节点选中/拖动 · 右键框选 · Ctrl+点击多选'
@@ -368,6 +381,11 @@ watch(
   { deep: true },
 )
 
+// 离开线条模式时，未完成的起点立即作废（不写入文档、不进入撤销栈）。
+watch(mode, (next) => {
+  if (next !== 'line') lineDraftStart.value = null
+})
+
 function setMode(next: EditorMode): void {
   if (mode.value === next) return
   mode.value = next
@@ -501,6 +519,7 @@ function moveMeasurementPoint(
 
 function selectNode(id: string): void {
   if (!findNode(doc.value, id)) return
+  lineDraftStart.value = null
   if (mode.value === 'connect') {
     mode.value = 'select'
     connectStartId.value = null
@@ -549,6 +568,7 @@ function selectEdge(id: string): void {
 
 function selectLine(id: string): void {
   if (!findLine(doc.value, id)) return
+  lineDraftStart.value = null
   if (mode.value === 'connect') {
     mode.value = 'select'
     connectStartId.value = null
@@ -574,19 +594,36 @@ function cancelConnect(): void {
   connectStartId.value = null
 }
 
-/** 线条模式：点空白新建一条默认横向线条（随后可拖端点调整长度/方向）。 */
+/** 线条模式：第一次点击只确定起点，第二次点击才创建线条。 */
 function onAddLine(x: number, y: number): void {
+  if (!lineDraftStart.value) {
+    lineDraftStart.value = { x: roundCoord(x), y: roundCoord(y) }
+    // 开始画新线时结束旧选择，避免“选中态”与“画线中”混在一起。
+    selection.value = emptySelection()
+    backgroundSelected.value = false
+    addToast('已确定线条起点，再点一次确定终点（Esc 取消）', 'info')
+    return
+  }
+  const start = lineDraftStart.value
+  // 以屏幕距离判断“太近”，避免高缩放下误判为有效长度。
+  const minDistance = 4 / Math.max(viewport.value.k, 0.01)
+  if (Math.hypot(x - start.x, y - start.y) < minDistance) {
+    addToast('终点离起点太近，请点远一点', 'warning')
+    return
+  }
   const line: MapLine = {
     id: makeId('line'),
-    from: { x: roundCoord(x - 40), y },
-    to: { x: roundCoord(x + 40), y },
+    from: start,
+    to: { x: roundCoord(x), y: roundCoord(y) },
+    route: { type: 'straight', points: [] },
   }
+  lineDraftStart.value = null
   transact(() => {
     doc.value.lines.push(line)
   })
   selection.value = selectSingle('line', line.id)
   sidebarTab.value = 'inspector'
-  addToast('已添加线条，可拖端点调整长度 / 方向', 'success')
+  addToast('已添加线条，可继续拖动端点 / 路线控制点调整', 'success')
 }
 
 function addNodeAt(x: number, y: number): void {
@@ -597,6 +634,7 @@ function addNodeAt(x: number, y: number): void {
     y,
     shape: defaultShape.value,
   }
+  backgroundSelected.value = false
   transact(() => {
     doc.value.nodes.push(node)
   })
@@ -626,7 +664,38 @@ function connectNode(id: string): void {
     return
   }
 
-  if (hasConnection(doc.value, from.id, node.id)) {
+  const directed = connectDirected.value
+
+  if (directed) {
+    // 已有同向有向连接：阻止。反向有向连接允许共存。
+    if (hasConnection(doc.value, from.id, node.id, true)) {
+      connectStartId.value = null
+      addToast('这两个节点之间已经有同向连接', 'warning')
+      return
+    }
+    // 已有无向连接：原地转为有向，必要时交换端点并反转路线。
+    const undirected = findUndirectedEdge(doc.value, from.id, node.id)
+    if (undirected) {
+      transact(() => {
+        const target = findEdge(doc.value, undirected.id)
+        if (!target) return
+        const oriented = orientEdge(target, from.id, node.id)
+        target.from = oriented.from
+        target.to = oriented.to
+        target.route = oriented.route
+        target.directed = true
+        if (target.endCap === undefined) target.endCap = 'arrow'
+      })
+      connectStartId.value = null
+      selection.value = selectSingle('edge', undirected.id)
+      addToast(
+        `已把「${nodeLabel(from)}」—「${nodeLabel(node)}」的无向连接转为有向 ${nodeLabel(from)}→${nodeLabel(node)}`,
+        'success',
+      )
+      return
+    }
+  } else if (hasConnection(doc.value, from.id, node.id)) {
+    // 无向模式：任意已有连接都阻止。
     connectStartId.value = null
     addToast('这两个节点之间已经有连接', 'warning')
     return
@@ -637,6 +706,7 @@ function connectNode(id: string): void {
     from: from.id,
     to: node.id,
     route: defaultRoute('straight', from, node),
+    ...(directed ? { directed: true, endCap: 'arrow' as LineCap } : {}),
   }
   transact(() => {
     doc.value.edges.push(edge)
@@ -645,7 +715,9 @@ function connectNode(id: string): void {
   // 保持连接模式，可继续连下一对节点；起点已重置。
   selection.value = selectSingle('edge', edge.id)
   addToast(
-    `已连接「${nodeLabel(from)}」—「${nodeLabel(node)}」，可在右侧切换路线类型`,
+    directed
+      ? `已建立有向连接 ${nodeLabel(from)}→${nodeLabel(node)}，可在右侧调整样式`
+      : `已连接「${nodeLabel(from)}」—「${nodeLabel(node)}」，可在右侧切换路线类型`,
     'success',
   )
 }
@@ -714,35 +786,17 @@ function deleteLine(id: string): void {
   addToast('已删除线条', 'success')
 }
 
-function setLineCap(id: string, cap: LineCap): void {
-  const line = findLine(doc.value, id)
-  if (!line || line.cap === cap) return
-  transact(() => {
-    const target = findLine(doc.value, id)
-    if (target) target.cap = cap
-  })
+/** 连线/线条的样式补丁：连续控件用 field-focus/blur 分组，离散按钮也复用。 */
+function updateEdgeStyle(id: string, patch: Partial<MapEdge>): void {
+  const edge = findEdge(doc.value, id)
+  if (!edge) return
+  Object.assign(edge, patch)
 }
 
-function setLineColor(id: string, color: string): void {
+function updateLineStyle(id: string, patch: Partial<MapLine>): void {
   const line = findLine(doc.value, id)
   if (!line) return
-  // 与节点颜色一致：连续变更由 field-focus/field-blur 分组为一步。
-  line.color = color
-}
-
-function setLineWidth(id: string, width: number): void {
-  const line = findLine(doc.value, id)
-  if (!line) return
-  line.width = roundCoord(Math.max(1, width))
-}
-
-function setLineDashed(id: string, dashed: boolean): void {
-  const line = findLine(doc.value, id)
-  if (!line || line.dashed === dashed) return
-  transact(() => {
-    const target = findLine(doc.value, id)
-    if (target) target.dashed = dashed
-  })
+  Object.assign(line, patch)
 }
 
 function deleteNodes(ids: string[]): void {
@@ -785,21 +839,7 @@ function deleteSelection(): void {
     return
   }
   transact(() => {
-    doc.value.nodes = doc.value.nodes.filter(
-      (item) => !nodes.includes(item.id),
-    )
-    doc.value.edges = doc.value.edges.filter(
-      (edge) =>
-        !edges.includes(edge.id) &&
-        !nodes.includes(edge.from) &&
-        !nodes.includes(edge.to),
-    )
-    doc.value.lines = doc.value.lines.filter(
-      (line) => !lines.includes(line.id),
-    )
-    doc.value.measurements = doc.value.measurements.filter(
-      (measurement) => !measurements.includes(measurement.id),
-    )
+    doc.value = withoutSelection(doc.value, selection.value)
   })
   if (connectStartId.value && nodes.includes(connectStartId.value)) {
     connectStartId.value = null
@@ -880,22 +920,6 @@ function setNodeShowStroke(ids: string[], show: boolean): void {
   for (const node of targets) node.showStroke = show
 }
 
-function setEdgeColor(id: string, color: string): void {
-  const edge = findEdge(doc.value, id)
-  if (!edge) return
-  // 与节点颜色一致：连续变更由 field-focus/field-blur 分组为一步。
-  edge.color = color
-}
-
-function setEdgeDirected(id: string, directed: boolean): void {
-  const edge = findEdge(doc.value, id)
-  if (!edge || edge.directed === directed) return
-  transact(() => {
-    const target = findEdge(doc.value, id)
-    if (target) target.directed = directed
-  })
-}
-
 function setNodeSize(id: string, width: number, height: number): void {
   const node = findNode(doc.value, id)
   if (!node) return
@@ -939,10 +963,16 @@ function buildGroupDragBase(): void {
     const node = findNode(doc.value, id)
     if (node) nodes.set(id, { x: node.x, y: node.y })
   }
-  const lines = new Map<string, { from: Point; to: Point }>()
+  const lines = new Map<string, { from: Point; to: Point; points: Point[] }>()
   for (const id of selection.value.lines) {
     const line = findLine(doc.value, id)
-    if (line) lines.set(id, { from: { ...line.from }, to: { ...line.to } })
+    if (line) {
+      lines.set(id, {
+        from: { ...line.from },
+        to: { ...line.to },
+        points: line.route.points.map((point) => ({ ...point })),
+      })
+    }
   }
   groupDragBase = { nodes, lines }
 }
@@ -968,6 +998,10 @@ function applyGroupDelta(dx: number, dy: number): void {
         x: roundCoord(base.to.x + dx),
         y: roundCoord(base.to.y + dy),
       }
+      line.route.points = base.points.map((point) => ({
+        x: roundCoord(point.x + dx),
+        y: roundCoord(point.y + dy),
+      }))
     }
   }
 }
@@ -1016,17 +1050,65 @@ function onResizeNodeStart(id: string): void {
   if (node) selection.value = selectSingle('node', id)
 }
 
-function resizeNode(id: string, width: number, height: number): void {
+function resizeNode(
+  id: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): void {
   const node = findNode(doc.value, id)
   if (!node) return
+  node.x = roundCoord(x)
+  node.y = roundCoord(y)
   node.width = roundCoord(Math.max(MIN_NODE_SIZE, width))
   node.height = roundCoord(Math.max(MIN_NODE_SIZE, height))
+}
+
+/** 多节点组缩放：每次移动都从起始快照重新计算，避免误差累积。 */
+let groupResizeSource: BoardMap | null = null
+
+function onGroupResizeStart(): void {
+  dragBefore = cloneMap(doc.value)
+  groupResizeSource = cloneMap(doc.value)
+}
+
+function resizeGroup(scale: number, anchorX: number, anchorY: number): void {
+  const source = groupResizeSource
+  if (!source) return
+  const ids = new Set(selection.value.nodes)
+  const result = scaleGroup(source.nodes, source.edges, ids, {
+    x: anchorX,
+    y: anchorY,
+  }, scale)
+  for (const [id, dims] of result.nodes) {
+    const node = findNode(doc.value, id)
+    if (!node) continue
+    node.x = roundCoord(dims.x)
+    node.y = roundCoord(dims.y)
+    node.width = roundCoord(dims.width)
+    node.height = roundCoord(dims.height)
+  }
+  for (const [id, points] of result.edgePoints) {
+    const edge = findEdge(doc.value, id)
+    if (!edge) continue
+    edge.route.points = points.map((point) => ({
+      x: roundCoord(point.x),
+      y: roundCoord(point.y),
+    }))
+  }
+}
+
+function endGroupResize(): void {
+  groupResizeSource = null
+  endDrag()
 }
 
 function endDrag(): void {
   const before = dragBefore
   dragBefore = null
   groupDragBase = null
+  groupResizeSource = null
   lineRotateBase = null
   commitGroup(before)
 }
@@ -1070,30 +1152,82 @@ function moveControlPoint(edgeId: string, index: number, x: number, y: number): 
   point.y = y
 }
 
-function setRouteType(edgeId: string, type: RouteType): void {
-  const edge = findEdge(doc.value, edgeId)
-  if (!edge || edge.route.type === type) return
-  const from = findNode(doc.value, edge.from)
-  const to = findNode(doc.value, edge.to)
+/** 独立线条的控制点：与连线共用同一套拖拽事件与撤销分组。 */
+function onLineControlDragStart(
+  lineId: string,
+  _index: number,
+): void {
+  dragBefore = cloneMap(doc.value)
+  const line = findLine(doc.value, lineId)
+  if (line) selection.value = selectSingle('line', lineId)
+}
+
+function moveLineControlPoint(
+  lineId: string,
+  index: number,
+  x: number,
+  y: number,
+): void {
+  const line = findLine(doc.value, lineId)
+  if (!line) return
+  const point = line.route.points[index]
+  if (!point) return
+  point.x = x
+  point.y = y
+}
+
+function setRouteType(
+  target: 'edge' | 'line',
+  id: string,
+  type: RouteType,
+): void {
+  const source =
+    target === 'edge' ? findEdge(doc.value, id) : findLine(doc.value, id)
+  if (!source || source.route.type === type) return
+  const from =
+    target === 'edge'
+      ? findNode(doc.value, (source as MapEdge).from)
+      : (source as MapLine).from
+  const to =
+    target === 'edge'
+      ? findNode(doc.value, (source as MapEdge).to)
+      : (source as MapLine).to
   if (!from || !to) return
-  const next = convertRoute(edge.route, type, from, to)
+  const next = convertRoute(source.route, type, from, to)
   transact(() => {
-    const target = findEdge(doc.value, edgeId)
-    if (target) target.route = next
+    if (target === 'edge') {
+      const item = findEdge(doc.value, id)
+      if (item) item.route = next
+    } else {
+      const item = findLine(doc.value, id)
+      if (item) item.route = next
+    }
   })
   addToast(`路线已切换为${ROUTE_NAMES[type]}`, 'success')
 }
 
-function resetRoute(edgeId: string): void {
-  const edge = findEdge(doc.value, edgeId)
-  if (!edge) return
-  const from = findNode(doc.value, edge.from)
-  const to = findNode(doc.value, edge.to)
+function resetRoute(target: 'edge' | 'line', id: string): void {
+  const source =
+    target === 'edge' ? findEdge(doc.value, id) : findLine(doc.value, id)
+  if (!source) return
+  const from =
+    target === 'edge'
+      ? findNode(doc.value, (source as MapEdge).from)
+      : (source as MapLine).from
+  const to =
+    target === 'edge'
+      ? findNode(doc.value, (source as MapEdge).to)
+      : (source as MapLine).to
   if (!from || !to) return
-  const next = defaultRoute(edge.route.type, from, to)
+  const next = defaultRoute(source.route.type, from, to)
   transact(() => {
-    const target = findEdge(doc.value, edgeId)
-    if (target) target.route = next
+    if (target === 'edge') {
+      const item = findEdge(doc.value, id)
+      if (item) item.route = next
+    } else {
+      const item = findLine(doc.value, id)
+      if (item) item.route = next
+    }
   })
   addToast('已重置路线形状', 'success')
 }
@@ -1185,7 +1319,7 @@ async function importJsonFile(file: File): Promise<void> {
   applyImportedMap(text)
 }
 
-/** zip 里同时可能有底图：找到 map.json 导入，找到图片则恢复为底图。 */
+/** zip 里同时可能有底图：先校验 map.json，通过后再尝试恢复底图。 */
 async function importZipFile(file: File): Promise<void> {
   try {
     const zip = await JSZip.loadAsync(file)
@@ -1195,6 +1329,14 @@ async function importZipFile(file: File): Promise<void> {
       return
     }
     const text = await mapEntry.async('string')
+    // 先校验地图：地图不通过时完全不动底图。
+    const result = parseMapJson(text)
+    if (!result.ok) {
+      showImportErrors(result.errors)
+      addToast('导入失败，当前地图与底图均未改变', 'error')
+      return
+    }
+
     const imageEntry = Object.values(zip.files).find(
       (entry) =>
         entry.dir === false &&
@@ -1214,7 +1356,9 @@ async function importZipFile(file: File): Promise<void> {
                 ? 'image/svg+xml'
                 : 'image/jpeg'
       try {
-        const { width, height } = await readImageSize(`data:${mime};base64,${base64}`)
+        const { width, height } = await readImageSize(
+          `data:${mime};base64,${base64}`,
+        )
         backgroundImage.value = {
           dataUrl: `data:${mime};base64,${base64}`,
           width,
@@ -1224,10 +1368,11 @@ async function importZipFile(file: File): Promise<void> {
         const error = saveStoredBackground(backgroundImage.value)
         if (error) addToast(error, 'warning')
       } catch {
-        // 图片解析失败不影响地图导入。
+        // 图片失败不阻塞地图；保留旧底图并明确提示。
+        addToast('地图已导入，但 zip 里的底图无法读取，已保留原底图', 'warning')
       }
     }
-    applyImportedMap(text)
+    applyMapObject(result.map)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     addToast(`导入 zip 失败：${message}`, 'error')
@@ -1241,7 +1386,10 @@ function applyImportedMap(text: string): void {
     addToast('导入失败，当前地图未改变', 'error')
     return
   }
-  const imported = result.map
+  applyMapObject(result.map)
+}
+
+function applyMapObject(imported: BoardMap): void {
   transact(() => {
     doc.value = imported
   })
@@ -1361,8 +1509,15 @@ function setBackgroundSaturation(event: Event): void {
   )
 }
 
-function resizeBackground(width: number, height: number): void {
+function resizeBackground(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): void {
   if (!backgroundImage.value) return
+  backgroundImage.value.x = x
+  backgroundImage.value.y = y
   backgroundImage.value.width = Math.max(24, width)
   backgroundImage.value.height = Math.max(24, height)
 }
@@ -1374,7 +1529,7 @@ function rotateBackground(rotation: number): void {
 
 // ---- 旋转（节点 / 线条） ----
 let lineRotateBase:
-  | { id: string; from: Point; to: Point; center: Point }
+  | { id: string; from: Point; to: Point; points: Point[]; center: Point }
   | null = null
 
 function onNodeRotateStart(id: string): void {
@@ -1399,6 +1554,7 @@ function onLineRotateStart(id: string): void {
     id,
     from: { ...line.from },
     to: { ...line.to },
+    points: line.route.points.map((point) => ({ ...point })),
     center: {
       x: (line.from.x + line.to.x) / 2,
       y: (line.from.y + line.to.y) / 2,
@@ -1412,6 +1568,9 @@ function rotateLine(id: string, delta: number): void {
   if (!base || !line || base.id !== id) return
   line.from = rotatePoint(base.from, base.center, delta)
   line.to = rotatePoint(base.to, base.center, delta)
+  line.route.points = base.points.map((point) =>
+    rotatePoint(point, base.center, delta),
+  )
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -1480,7 +1639,9 @@ function onKeyDown(event: KeyboardEvent): void {
   }
 
   if (event.key === 'Escape') {
-    if (connectStartId.value) {
+    if (lineDraftStart.value) {
+      lineDraftStart.value = null
+    } else if (connectStartId.value) {
       connectStartId.value = null
     } else if (backgroundSelected.value) {
       backgroundSelected.value = false
@@ -1703,6 +1864,7 @@ onBeforeUnmount(() => {
           :background="backgroundImage"
           :background-selected="backgroundSelected"
           :measure-pending="measurePending"
+          :line-start="lineDraftStart"
           @update:viewport="onViewportChange"
           @select-node="selectNode"
           @toggle-node="toggleNode"
@@ -1745,9 +1907,15 @@ onBeforeUnmount(() => {
           @resize-node-start="onResizeNodeStart"
           @resize-node-move="resizeNode"
           @resize-node-end="endDrag"
+          @resize-group-start="onGroupResizeStart"
+          @resize-group-move="resizeGroup"
+          @resize-group-end="endGroupResize"
           @control-drag-start="onControlDragStart"
           @control-drag-move="moveControlPoint"
           @control-drag-end="endDrag"
+          @line-control-drag-start="onLineControlDragStart"
+          @line-control-drag-move="moveLineControlPoint"
+          @line-control-drag-end="endDrag"
         />
 
         <div v-if="mode === 'connect'" class="connect-banner">
@@ -1756,6 +1924,24 @@ onBeforeUnmount(() => {
             起点「{{ connectSourceLabel }}」已选，点击第二个节点
           </span>
           <span v-else>连接模式：点击第一个节点</span>
+          <div class="connect-kind" role="group" aria-label="连接方向">
+            <button
+              type="button"
+              :class="{ active: !connectDirected }"
+              :aria-pressed="!connectDirected"
+              @click="connectDirected = false"
+            >
+              无向
+            </button>
+            <button
+              type="button"
+              :class="{ active: connectDirected }"
+              :aria-pressed="connectDirected"
+              @click="connectDirected = true"
+            >
+              有向 A→B
+            </button>
+          </div>
           <button
             v-if="connectStartId"
             type="button"
@@ -1782,7 +1968,7 @@ onBeforeUnmount(() => {
           <div class="map-stats">
             <span><strong>{{ doc.nodes.length }}</strong> 节点</span>
             <span><strong>{{ doc.edges.length }}</strong> 连接</span>
-            <span class="schema">schema v1</span>
+            <span class="schema">schema v2</span>
           </div>
           <div v-if="backgroundImage" class="bg-panel">
             <div class="bg-indicator">
@@ -1902,15 +2088,12 @@ onBeforeUnmount(() => {
             @update-node-show-stroke="setNodeShowStroke"
             @update-node-size="setNodeSize"
             @update-node-sides="setNodeSides"
-            @update-edge-color="setEdgeColor"
-            @update-edge-directed="setEdgeDirected"
-            @update-line-cap="setLineCap"
-            @update-line-color="setLineColor"
-            @update-line-width="setLineWidth"
-            @update-line-dashed="setLineDashed"
+            @update-edge-style="updateEdgeStyle"
+            @update-line-style="updateLineStyle"
             @delete-line="deleteLine"
             @delete-node="deleteNode"
             @delete-nodes="deleteNodes"
+            @delete-selection="deleteSelection"
             @notify="addToast"
             @delete-edge="deleteEdge"
             @select-node="selectNode"
@@ -2309,6 +2492,31 @@ onBeforeUnmount(() => {
 
 .banner-action:hover {
   background: rgba(146, 64, 14, 0.18);
+}
+
+.connect-kind {
+  pointer-events: auto;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(146, 64, 14, 0.1);
+}
+
+.connect-kind button {
+  border: 0;
+  background: transparent;
+  color: #92400e;
+  font: inherit;
+  font-size: 10px;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.connect-kind button.active {
+  background: #f59e0b;
+  color: #fff;
 }
 
 .sidebar {

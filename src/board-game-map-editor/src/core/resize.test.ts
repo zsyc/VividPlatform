@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { resizeBackgroundDims, resizeNodeDims } from './resize'
+import {
+  resizeBackgroundDims,
+  resizeBackgroundFrame,
+  nodeResizeStart,
+  resizeNodeDims,
+  resizeNodeFrame,
+  scaleGroup,
+} from './resize'
 import { MIN_NODE_SIZE } from './geometry'
 import type { MapNode } from '../types/map'
 
@@ -107,5 +114,226 @@ describe('resizeBackgroundDims', () => {
     const dims = resizeBackgroundDims('e', { x: -500, y: 50 }, { x: 200, y: 50 }, 200, 100, center, 0)
     expect(dims.width).toBe(24)
     expect(dims.height).toBe(100)
+  })
+})
+
+describe('standard-anchor frames', () => {
+  it('keeps the opposite edge fixed when resizing a node', () => {
+    const node = rect()
+    const frame = resizeNodeFrame(
+      nodeResizeStart(node),
+      'e',
+      { x: 50, y: 0 },
+      { x: 150, y: 0 },
+      100,
+      50,
+    )
+    expect(frame.width).toBeCloseTo(200, 6)
+    expect(frame.height).toBe(50)
+    expect(frame.x).toBeCloseTo(-50, 6)
+    expect(frame.center.x).toBeCloseTo(50, 6)
+  })
+
+  it('keeps the opposite corner fixed for a background box', () => {
+    const frame = resizeBackgroundFrame(
+      'se',
+      { x: 130, y: 80 },
+      { x: 100, y: 50 },
+      100,
+      50,
+      { x: 50, y: 25 },
+      0,
+    )
+    // 角手柄等比缩放：投影比例 1.36。
+    expect(frame.width).toBeCloseTo(136, 6)
+    expect(frame.height).toBeCloseTo(68, 6)
+    expect(frame.x).toBeCloseTo(0, 6)
+    expect(frame.y).toBeCloseTo(0, 6)
+  })
+
+  it('supports a shifted background origin', () => {
+    const frame = resizeBackgroundFrame(
+      'se',
+      { x: 220, y: 130 },
+      { x: 200, y: 100 },
+      100,
+      50,
+      { x: 150, y: 75 },
+      0,
+    )
+    // 锚点 (100,50) 固定；投影比例 1.28。
+    expect(frame.width).toBeCloseTo(128, 6)
+    expect(frame.height).toBeCloseTo(64, 6)
+    expect(frame.x).toBeCloseTo(100, 6)
+    expect(frame.y).toBeCloseTo(50, 6)
+  })
+})
+
+describe('scaleGroup', () => {
+  it('scales selected nodes and only fully internal edge controls', () => {
+    const nodes: MapNode[] = [
+      { id: 'a', label: '1', x: 10, y: 10, width: 20, height: 20 },
+      { id: 'b', label: '2', x: 30, y: 10, width: 20, height: 20 },
+      { id: 'c', label: '3', x: 90, y: 10, width: 20, height: 20 },
+    ]
+    const edges = [
+      {
+        id: 'internal',
+        from: 'a',
+        to: 'b',
+        route: { type: 'polyline' as const, points: [{ x: 20, y: 0 }] },
+      },
+      {
+        id: 'external',
+        from: 'a',
+        to: 'c',
+        route: { type: 'polyline' as const, points: [{ x: 50, y: 0 }] },
+      },
+    ]
+    const result = scaleGroup(nodes, edges, new Set(['a', 'b']), { x: 0, y: 0 }, 2)
+    expect(result.nodes.get('a')).toEqual({ x: 20, y: 20, width: 40, height: 40 })
+    expect(result.nodes.get('c')).toBeUndefined()
+    expect(result.edgePoints.get('internal')).toEqual([{ x: 40, y: 0 }])
+    expect(result.edgePoints.has('external')).toBe(false)
+  })
+})
+
+describe('rotated standard-anchor frames', () => {
+  const node: MapNode = {
+    id: 'n',
+    label: '1',
+    x: 10,
+    y: 20,
+    shape: 'rect',
+    width: 100,
+    height: 50,
+    rotation: 30,
+  }
+
+  function corner(
+    center: { x: number; y: number },
+    dx: number,
+    dy: number,
+    width: number,
+    height: number,
+  ) {
+    const local = { x: (dx * width) / 2, y: (dy * height) / 2 }
+    const rad = (30 * Math.PI) / 180
+    return {
+      x: center.x + local.x * Math.cos(rad) - local.y * Math.sin(rad),
+      y: center.y + local.x * Math.sin(rad) + local.y * Math.cos(rad),
+    }
+  }
+
+  it('keeps the opposite corner fixed for a rotated node', () => {
+    const startWorld = corner({ x: node.x, y: node.y }, 1, 1, 100, 50)
+    const world = {
+      x: startWorld.x + 40 * Math.cos((30 * Math.PI) / 180),
+      y: startWorld.y + 40 * Math.sin((30 * Math.PI) / 180) + 20,
+    }
+    const frame = resizeNodeFrame(nodeResizeStart(node), 'se', startWorld, world, 100, 50)
+    const after = corner(frame.center, -1, -1, frame.width, frame.height)
+    const before = corner({ x: node.x, y: node.y }, -1, -1, 100, 50)
+    expect(after.x).toBeCloseTo(before.x, 6)
+    expect(after.y).toBeCloseTo(before.y, 6)
+  })
+
+  it('keeps the opposite edge fixed for a rotated node', () => {
+    const startWorld = corner({ x: node.x, y: node.y }, 1, 0, 100, 50)
+    const world = {
+      x: startWorld.x + 30 * Math.cos((30 * Math.PI) / 180),
+      y: startWorld.y + 30 * Math.sin((30 * Math.PI) / 180),
+    }
+    const frame = resizeNodeFrame(nodeResizeStart(node), 'e', startWorld, world, 100, 50)
+    const rad = (30 * Math.PI) / 180
+    const opposite = {
+      x: frame.center.x - frame.width / 2 * Math.cos(rad),
+      y: frame.center.y - frame.width / 2 * Math.sin(rad),
+    }
+    const before = {
+      x: node.x - 50 * Math.cos(rad),
+      y: node.y - 50 * Math.sin(rad),
+    }
+    expect(opposite.x).toBeCloseTo(before.x, 6)
+    expect(opposite.y).toBeCloseTo(before.y, 6)
+  })
+})
+
+describe('node resize drag loop (regression)', () => {
+  it('keeps the opposite corner fixed across successive frames', () => {
+    const node = rect()
+    const startWorld = { x: 50, y: 25 }
+    const start = nodeResizeStart(node)
+
+    for (let step = 1; step <= 20; step += 1) {
+      const frame = resizeNodeFrame(
+        start,
+        'se',
+        startWorld,
+        { x: 50 + step * 5, y: 25 + step * 2.5 },
+        100,
+        50,
+      )
+      // 模拟组件把 frame 写回当前节点：下一帧仍只能用起始快照。
+      node.x = frame.center.x
+      node.y = frame.center.y
+      node.width = frame.width
+      node.height = frame.height
+
+      expect(frame.center.x - frame.width / 2).toBeCloseTo(-50, 6)
+      expect(frame.center.y - frame.height / 2).toBeCloseTo(-25, 6)
+    }
+  })
+
+  it('keeps a rotated opposite corner fixed across successive frames', () => {
+    const node: MapNode = {
+      ...rect(),
+      rotation: 30,
+    }
+    const rad = (30 * Math.PI) / 180
+    const corner = (dx: number, dy: number) => ({
+      x: node.x + (dx * 100) / 2 * Math.cos(rad) - (dy * 50) / 2 * Math.sin(rad),
+      y: node.y + (dx * 100) / 2 * Math.sin(rad) + (dy * 50) / 2 * Math.cos(rad),
+    })
+    const startWorld = corner(1, 1)
+    const start = nodeResizeStart(node)
+    const before = corner(-1, -1)
+
+    for (let step = 1; step <= 20; step += 1) {
+      const frame = resizeNodeFrame(
+        start,
+        'se',
+        startWorld,
+        { x: startWorld.x + step * 3, y: startWorld.y + step * 2 },
+        100,
+        50,
+      )
+      node.x = frame.center.x
+      node.y = frame.center.y
+      node.width = frame.width
+      node.height = frame.height
+
+      const after = {
+        x: frame.center.x - (frame.width / 2) * Math.cos(rad) + (frame.height / 2) * Math.sin(rad),
+        y: frame.center.y - (frame.width / 2) * Math.sin(rad) - (frame.height / 2) * Math.cos(rad),
+      }
+      expect(after.x).toBeCloseTo(before.x, 6)
+      expect(after.y).toBeCloseTo(before.y, 6)
+    }
+  })
+
+  it('does not read the live node after the snapshot was taken', () => {
+    const node = rect()
+    const start = nodeResizeStart(node)
+    node.x = 400
+    node.y = -300
+    node.width = 999
+    node.height = 111
+
+    const frame = resizeNodeFrame(start, 'e', { x: 50, y: 0 }, { x: 150, y: 0 }, 100, 50)
+    expect(frame.width).toBeCloseTo(200, 6)
+    expect(frame.height).toBeCloseTo(50, 6)
+    expect(frame.center.x).toBeCloseTo(50, 6)
+    expect(frame.center.y).toBeCloseTo(0, 6)
   })
 })

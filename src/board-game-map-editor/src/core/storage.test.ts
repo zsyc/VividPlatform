@@ -8,7 +8,7 @@ import {
 import type { BackgroundImage } from '../types/ui'
 
 const SHAPE_KEY = 'bgme.default-shape.v1'
-const BACKGROUND_KEY = 'bgme.background.v1'
+const BACKGROUND_KEY = 'bgme.background.v2'
 
 function createLocalStorageMock(): Storage {
   const store = new Map<string, string>()
@@ -77,12 +77,16 @@ describe('background storage', () => {
   it('round-trips background opacity, saturation and rotation', () => {
     const withProps: BackgroundImage = {
       ...background,
+      x: 12,
+      y: -8,
       opacity: 0.4,
       saturation: 160,
       rotation: 30,
     }
     saveStoredBackground(withProps)
     const loaded = loadStoredBackground()
+    expect(loaded?.x).toBe(12)
+    expect(loaded?.y).toBe(-8)
     expect(loaded?.opacity).toBe(0.4)
     expect(loaded?.saturation).toBe(160)
     expect(loaded?.rotation).toBe(30)

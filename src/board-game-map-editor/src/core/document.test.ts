@@ -5,11 +5,15 @@ import {
   connectionIdentity,
   connectionKey,
   createEmptyMap,
+  findUndirectedEdge,
   hasConnection,
   makeId,
   mapContentKey,
   nextNodeLabel,
+  orientEdge,
+  reverseRouteShape,
   roundCoord,
+  withoutSelection,
 } from './document'
 import type { MapEdge, MapNode } from '../types/map'
 
@@ -20,7 +24,7 @@ function node(id: string, label: string): MapNode {
 describe('createEmptyMap', () => {
   it('creates a versioned empty document', () => {
     const map = createEmptyMap()
-    expect(map.schemaVersion).toBe(1)
+    expect(map.schemaVersion).toBe(2)
     expect(map.title).toBe('未命名地图')
     expect(map.nodes).toEqual([])
     expect(map.edges).toEqual([])
@@ -141,5 +145,140 @@ describe('helpers', () => {
     const b = structuredClone(a)
     b.updatedAt = '2030-01-01T00:00:00.000Z'
     expect(mapContentKey(a)).toBe(mapContentKey(b))
+  })
+})
+
+describe('directed connection helpers', () => {
+  const base = (): MapEdge => ({
+    id: 'e1',
+    from: 'a',
+    to: 'b',
+    route: {
+      type: 'polyline',
+      points: [
+        { x: 10, y: 0 },
+        { x: 20, y: 0 },
+      ],
+      cornerRadius: 6,
+    },
+  })
+
+  it('finds an existing undirected edge regardless of direction', () => {
+    const map = createEmptyMap()
+    const edge = base()
+    map.edges = [edge]
+    expect(findUndirectedEdge(map, 'b', 'a')?.id).toBe('e1')
+    edge.directed = true
+    expect(findUndirectedEdge(map, 'a', 'b')).toBeUndefined()
+  })
+
+  it('ignores undirected edges in directed hasConnection lookups', () => {
+    const map = createEmptyMap()
+    map.edges = [base()]
+    expect(hasConnection(map, 'a', 'b')).toBe(true)
+    expect(hasConnection(map, 'a', 'b', true)).toBe(false)
+    map.edges[0].directed = true
+    expect(hasConnection(map, 'a', 'b', true)).toBe(true)
+    expect(hasConnection(map, 'b', 'a', true)).toBe(false)
+  })
+
+  it('reverses route points and keeps the corner radius', () => {
+    expect(reverseRouteShape(base().route)).toEqual({
+      type: 'polyline',
+      points: [
+        { x: 20, y: 0 },
+        { x: 10, y: 0 },
+      ],
+      cornerRadius: 6,
+    })
+  })
+
+  it('orients an edge when converting an undirected link', () => {
+    const edge = base()
+    const oriented = orientEdge(edge, 'b', 'a')
+    expect(oriented.from).toBe('b')
+    expect(oriented.to).toBe('a')
+    expect(oriented.route.points[0]).toEqual({ x: 20, y: 0 })
+    expect(orientEdge(edge, 'a', 'b')).toBe(edge)
+  })
+})
+
+
+describe('withoutSelection', () => {
+  function sample() {
+    const map = createEmptyMap()
+    map.nodes = [node('a', '1'), node('b', '2'), node('c', '3')]
+    map.edges = [
+      { id: 'e1', from: 'a', to: 'b', route: { type: 'straight', points: [] } },
+      { id: 'e2', from: 'b', to: 'c', route: { type: 'straight', points: [] } },
+    ]
+    map.lines = [
+      {
+        id: 'l1',
+        from: { x: 0, y: 0 },
+        to: { x: 10, y: 0 },
+        route: { type: 'straight', points: [] },
+      },
+      {
+        id: 'l2',
+        from: { x: 0, y: 20 },
+        to: { x: 10, y: 20 },
+        route: { type: 'straight', points: [] },
+      },
+      {
+        id: 'l3',
+        from: { x: 0, y: 40 },
+        to: { x: 10, y: 40 },
+        route: { type: 'straight', points: [] },
+      },
+    ]
+    map.measurements = [
+      {
+        id: 'm1',
+        type: 'length',
+        points: [
+          { x: 0, y: 0 },
+          { x: 10, y: 0 },
+        ],
+        labelOffset: { x: 0, y: 0 },
+      },
+    ]
+    return map
+  }
+
+  it('deletes every selected line when only lines are selected', () => {
+    const next = withoutSelection(sample(), {
+      nodes: [],
+      edges: [],
+      lines: ['l1', 'l2'],
+      measurements: [],
+    })
+    expect(next.lines.map((line) => line.id)).toEqual(['l3'])
+    expect(next.nodes).toHaveLength(3)
+    expect(next.edges).toHaveLength(2)
+  })
+
+  it('deletes selected nodes together with their attached edges', () => {
+    const next = withoutSelection(sample(), {
+      nodes: ['a'],
+      edges: [],
+      lines: [],
+      measurements: [],
+    })
+    expect(next.nodes.map((item) => item.id)).toEqual(['b', 'c'])
+    expect(next.edges.map((edge) => edge.id)).toEqual(['e2'])
+  })
+
+  it('can delete a mixed selection in one pass without touching unrelated objects', () => {
+    const next = withoutSelection(sample(), {
+      nodes: ['c'],
+      edges: ['e1'],
+      lines: ['l2'],
+      measurements: ['m1'],
+    })
+    expect(next.nodes.map((item) => item.id)).toEqual(['a', 'b'])
+    expect(next.edges).toEqual([])
+    expect(next.lines.map((line) => line.id)).toEqual(['l1', 'l3'])
+    expect(next.measurements).toEqual([])
   })
 })

@@ -7,14 +7,19 @@ import {
   interiorAngleDeg,
   lineAngleDeg,
   measurementDefaultLabel,
+  nodeBoundaryPoint,
   nodeBounds,
   nodeHeight,
   nodeShape,
   nodeSides,
   nodeWidth,
+  orthogonalPath,
   polygonVertices,
+  roundedPathD,
+  routeEndDirection,
   routeEndAngleDeg,
   routePathD,
+  routeStartDirection,
   screenToWorld,
   segmentAngleDeg,
   shapePathD,
@@ -265,7 +270,7 @@ describe('nodeBounds', () => {
         { id: 'a', label: '1', x: 0, y: 0, width: 100, height: 20 },
         { id: 'b', label: '2', x: 50, y: 0, width: 20, height: 100 },
       ]),
-    ).toEqual({ minX: -50, minY: -50, maxX: 100, maxY: 50 })
+    ).toEqual({ minX: -50, minY: -50, maxX: 60, maxY: 50 })
   })
 })
 
@@ -329,5 +334,114 @@ describe('shapePathD', () => {
     expect(d!.startsWith('M 0 -20 ')).toBe(true)
     expect(d!.endsWith('Z')).toBe(true)
     expect(d).toContain('L ')
+  })
+})
+
+describe('node boundary and orthogonal routes', () => {
+  it('finds the boundary of a circle along a direction', () => {
+    const node = { id: 'n', label: '1', x: 10, y: 20, width: 40, height: 40 }
+    expect(nodeBoundaryPoint(node, { x: 1, y: 0 })).toEqual({ x: 30, y: 20 })
+    const up = nodeBoundaryPoint(node, { x: 0, y: -2 })
+    expect(up.x).toBeCloseTo(10, 6)
+    expect(up.y).toBeCloseTo(0, 6)
+  })
+
+  it('accounts for rotation when finding the boundary', () => {
+    const node = {
+      id: 'n',
+      label: '1',
+      x: 0,
+      y: 0,
+      shape: 'rect' as const,
+      width: 100,
+      height: 50,
+      rotation: 90,
+    }
+    // 旋转 90° 后，水平方向的边界由半高 25 决定。
+    expect(nodeBoundaryPoint(node, { x: 1, y: 0 }).x).toBeCloseTo(25, 6)
+  })
+
+  it('builds an automatic elbow for orthogonal routes', () => {
+    expect(orthogonalPath({ x: 0, y: 0 }, [], { x: 100, y: 50 })).toEqual([
+      { x: 0, y: 0 },
+      { x: 50, y: 0 },
+      { x: 50, y: 50 },
+      { x: 100, y: 50 },
+    ])
+  })
+
+  it('inserts elbows before and after waypoints', () => {
+    expect(
+      orthogonalPath({ x: 0, y: 0 }, [{ x: 40, y: 30 }], { x: 100, y: 50 }),
+    ).toEqual([
+      { x: 0, y: 0 },
+      { x: 40, y: 0 },
+      { x: 40, y: 30 },
+      { x: 100, y: 30 },
+      { x: 100, y: 50 },
+    ])
+  })
+
+  it('rounds corners without changing the endpoints', () => {
+    const points = [
+      { x: 0, y: 0 },
+      { x: 50, y: 0 },
+      { x: 50, y: 50 },
+    ]
+    const sharp = roundedPathD(points, 0)
+    expect(sharp).toContain('M 0 0')
+    expect(sharp).toContain('L 50 50')
+    const round = roundedPathD(points, 10)
+    expect(round).toContain('Q')
+    expect(round.startsWith('M 0 0')).toBe(true)
+    expect(round.endsWith('L 50 50')).toBe(true)
+  })
+
+  it('reports orthogonal start and end directions', () => {
+    const start = routeStartDirection(
+      { x: 0, y: 0 },
+      [],
+      { x: 100, y: 50 },
+      'orthogonal',
+    )
+    expect(start.x).toBeCloseTo(1, 6)
+    expect(start.y).toBeCloseTo(0, 6)
+    const end = routeEndDirection(
+      { x: 0, y: 0 },
+      [],
+      { x: 100, y: 50 },
+      'orthogonal',
+    )
+    expect(end.x).toBeCloseTo(1, 6)
+    expect(end.y).toBeCloseTo(0, 6)
+  })
+})
+
+describe('editable orthogonal routes', () => {
+  it('seeds a draggable elbow when creating an orthogonal route', () => {
+    const route = defaultRoute('orthogonal', { x: 0, y: 0 }, { x: 100, y: 50 })
+    expect(route).toEqual({
+      type: 'orthogonal',
+      points: [{ x: 50, y: 50 }],
+    })
+    expect(orthogonalPath({ x: 0, y: 0 }, route.points, { x: 100, y: 50 })).toEqual([
+      { x: 0, y: 0 },
+      { x: 50, y: 0 },
+      { x: 50, y: 50 },
+      { x: 100, y: 50 },
+    ])
+  })
+
+  it('keeps an elbow when converting a straight route to orthogonal', () => {
+    const route = convertRoute(
+      { type: 'straight', points: [] },
+      'orthogonal',
+      { x: 0, y: 0 },
+      { x: 40, y: 100 },
+    )
+    expect(route).toEqual({
+      type: 'orthogonal',
+      points: [{ x: 0, y: 50 }],
+    })
   })
 })

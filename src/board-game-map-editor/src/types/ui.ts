@@ -20,6 +20,10 @@ export interface DialogOptions {
 /** 底图：编辑器辅助层，不进地图 JSON（随导出 zip 一起带走）。 */
 export interface BackgroundImage {
   dataUrl: string
+  /** 左上角 x（地图坐标），缺省 0 */
+  x?: number
+  /** 左上角 y（地图坐标），缺省 0 */
+  y?: number
   width: number
   height: number
   name: string

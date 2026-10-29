@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type {
+  ArrowStyle,
   BoardMap,
+  DashStyle,
   LineCap,
   MapEdge,
   MapLine,
@@ -10,9 +12,21 @@ import type {
   RouteType,
   Selection,
 } from '../types/map'
-import { LINE_CAPS, NODE_SHAPES, ROUTE_TYPES } from '../types/map'
+import {
+  ARROW_STYLES,
+  DASH_STYLES,
+  LINE_CAPS,
+  NODE_SHAPES,
+  ROUTE_TYPES,
+} from '../types/map'
 import { nodeLabel } from '../core/document'
-import { nodeHeight, nodeShape, nodeSides, nodeWidth } from '../core/geometry'
+import {
+  MAX_CORNER_RADIUS,
+  nodeHeight,
+  nodeShape,
+  nodeSides,
+  nodeWidth,
+} from '../core/geometry'
 
 const props = defineProps<{
   doc: BoardMap
@@ -31,20 +45,17 @@ const emit = defineEmits<{
   'update-node-show-stroke': [ids: string[], show: boolean]
   'update-node-size': [id: string, width: number, height: number]
   'update-node-sides': [id: string, sides: number]
-  'update-edge-color': [id: string, color: string]
-  'update-edge-directed': [id: string, directed: boolean]
-  'update-line-cap': [id: string, cap: LineCap]
-  'update-line-color': [id: string, color: string]
-  'update-line-width': [id: string, width: number]
-  'update-line-dashed': [id: string, dashed: boolean]
+  'update-edge-style': [id: string, patch: Partial<MapEdge>]
+  'update-line-style': [id: string, patch: Partial<MapLine>]
   'delete-line': [id: string]
   'delete-node': [id: string]
   'delete-nodes': [ids: string[]]
   'delete-edge': [id: string]
+  'delete-selection': []
   'select-node': [id: string]
   'restrict-selection': [kind: 'node' | 'edge' | 'line']
-  'set-route-type': [edgeId: string, type: RouteType]
-  'reset-route': [edgeId: string]
+  'set-route-type': [target: 'edge' | 'line', id: string, type: RouteType]
+  'reset-route': [target: 'edge' | 'line', id: string]
 }>()
 
 const selectedIds = computed<string[]>(() => props.selection.nodes)
@@ -63,6 +74,10 @@ const isMulti = computed(() => selectedNodes.value.length > 1)
 const nodeCount = computed(() => selectedNodes.value.length)
 const edgeCount = computed(() => props.selection.edges.length)
 const lineCount = computed(() => props.selection.lines.length)
+/** 当前选择里的可批量操作对象总数（混合选择也算）。 */
+const totalCount = computed(
+  () => nodeCount.value + edgeCount.value + lineCount.value,
+)
 /** 选中的对象不止一类（框选混合），此时先显示类别过滤器。 */
 const mixedKinds = computed(
   () =>
@@ -109,12 +124,14 @@ const ROUTE_LABELS: Record<RouteType, string> = {
   straight: '直线',
   polyline: '折线',
   bezier: '贝塞尔曲线',
+  orthogonal: '正交',
 }
 
 const ROUTE_HINTS: Record<RouteType, string> = {
   straight: '端点直接相连，不保存控制点。',
-  polyline: '拖动橙色方形控制点，路线按顺序折向它们。',
+  polyline: '拖动橙色方形控制点，路线按顺序折向它们；可加圆角。',
   bezier: '拖动两个橙色圆形控制点调整曲率，虚线是控制臂。',
+  orthogonal: '自动走横平竖直的肘形；拖动控制点可改转折位置，可加圆角。',
 }
 
 const SHAPE_LABELS: Record<NodeShape, string> = {
@@ -161,10 +178,10 @@ function updateNode(
   emit('update-node-field', primaryNode.value.id, field, inputValue(event))
 }
 
-function setRoute(type: RouteType): void {
-  if (!selectedEdge.value) return
-  if (selectedEdge.value.route.type === type) return
-  emit('set-route-type', selectedEdge.value.id, type)
+function setRoute(target: 'edge' | 'line', type: RouteType): void {
+  const source = target === 'edge' ? selectedEdge.value : selectedLine.value
+  if (!source || source.route.type === type) return
+  emit('set-route-type', target, source.id, type)
 }
 
 function setShape(shape: NodeShape): void {
@@ -256,72 +273,205 @@ function pickNodeColor(): void {
   })
 }
 
-function pickEdgeColor(): void {
-  if (!selectedEdge.value) return
-  void pickScreenColor((hex) => {
-    emit('field-focus')
-    emit('update-edge-color', selectedEdge.value?.id ?? '', hex)
-    emit('field-blur')
-  })
+// ---- 连线 / 线条共享的线路字段 ----
+
+const LINE_CAP_LABELS: Record<LineCap, string> = {
+  none: '无',
+  arrow: '实心箭头',
+  dot: '实心圆点',
+  'hollow-dot': '空心圆点',
+  'hollow-arrow': '空心箭头',
+  bar: '竖线',
+  'hollow-bar': '空心竖框',
 }
+
+const DASH_LABELS: Record<DashStyle, string> = {
+  solid: '实线',
+  dashed: '虚线',
+  dotted: '点线',
+}
+
+const ARROW_LABELS: Record<ArrowStyle, string> = {
+  triangle: '实心三角',
+  open: '开口箭头',
+  bar: '竖线',
+}
+
+function commitEdgeStyle(patch: Partial<MapEdge>): void {
+  if (!selectedEdge.value) return
+  emit('field-focus')
+  emit('update-edge-style', selectedEdge.value.id, patch)
+  emit('field-blur')
+}
+
+function commitLineStyle(patch: Partial<MapLine>): void {
+  if (!selectedLine.value) return
+  emit('field-focus')
+  emit('update-line-style', selectedLine.value.id, patch)
+  emit('field-blur')
+}
+
+const edgeDash = computed<DashStyle>(() => selectedEdge.value?.dash ?? 'solid')
+const edgeStartCap = computed<LineCap>(
+  () => selectedEdge.value?.startCap ?? 'none',
+)
+const edgeEndCap = computed<LineCap>(() => {
+  if (!selectedEdge.value) return 'none'
+  return selectedEdge.value.endCap ?? (selectedEdge.value.directed ? 'arrow' : 'none')
+})
+const edgeArrowStyle = computed<ArrowStyle>(
+  () => selectedEdge.value?.arrowStyle ?? 'triangle',
+)
+const edgeArrowSize = computed(() => selectedEdge.value?.arrowSize ?? 14)
+const edgeWidth = computed(() => selectedEdge.value?.width ?? 3)
+const edgeOpacity = computed(() => selectedEdge.value?.opacity ?? 1)
+const edgeCornerRadius = computed(
+  () => selectedEdge.value?.route.cornerRadius ?? 0,
+)
 
 function setEdgeColor(event: Event): void {
   if (!selectedEdge.value) return
-  emit(
-    'update-edge-color',
-    selectedEdge.value.id,
-    (event.target as HTMLInputElement).value,
-  )
+  emit('update-edge-style', selectedEdge.value.id, {
+    color: (event.target as HTMLInputElement).value,
+  })
+}
+
+function pickEdgeColor(): void {
+  if (!selectedEdge.value) return
+  void pickScreenColor((hex) => {
+    commitEdgeStyle({ color: hex })
+  })
 }
 
 function setEdgeDirected(directed: boolean): void {
   if (!selectedEdge.value || selectedEdge.value.directed === directed) return
-  emit('update-edge-directed', selectedEdge.value.id, directed)
+  commitEdgeStyle(
+    directed
+      ? { directed: true, endCap: 'arrow' }
+      : { directed: undefined },
+  )
+}
+
+function setEdgeCap(end: 'start' | 'end', event: Event): void {
+  const cap = (event.target as HTMLSelectElement).value as LineCap
+  const value = cap === 'none' ? undefined : cap
+  commitEdgeStyle(end === 'start' ? { startCap: value } : { endCap: value })
+}
+
+function setEdgeDash(dash: DashStyle): void {
+  if (edgeDash.value === dash) return
+  commitEdgeStyle({ dash })
+}
+
+function setEdgeArrowStyle(event: Event): void {
+  const value = (event.target as HTMLSelectElement).value as ArrowStyle
+  commitEdgeStyle({ arrowStyle: value === 'triangle' ? undefined : value })
+}
+
+function setEdgeArrowSize(event: Event): void {
+  const value = numberValue(event)
+  commitEdgeStyle({ arrowSize: value === 14 ? undefined : value })
+}
+
+function setEdgeWidth(event: Event): void {
+  if (!selectedEdge.value) return
+  emit('update-edge-style', selectedEdge.value.id, {
+    width: Math.min(24, Math.max(1, numberValue(event))),
+  })
+}
+
+function setEdgeOpacity(event: Event): void {
+  if (!selectedEdge.value) return
+  emit('update-edge-style', selectedEdge.value.id, {
+    opacity: Number((event.target as HTMLInputElement).value) / 100,
+  })
+}
+
+function setEdgeCornerRadius(event: Event): void {
+  if (!selectedEdge.value) return
+  const radius = clampRadius(numberValue(event))
+  emit('update-edge-style', selectedEdge.value.id, {
+    route: { ...selectedEdge.value.route, cornerRadius: radius || undefined },
+  })
+}
+
+function clampRadius(value: number): number {
+  return Math.min(MAX_CORNER_RADIUS, Math.max(0, value))
 }
 
 const lineColor = computed(() => selectedLine.value?.color ?? '#475569')
 const lineWidth = computed(() => selectedLine.value?.width ?? 3)
-const lineCap = computed(() => selectedLine.value?.cap ?? 'none')
-
-const LINE_CAP_LABELS: Record<LineCap, string> = {
-  none: '无',
-  arrow: '箭头',
-  dot: '圆点',
-  'hollow-dot': '空心圆点',
-  'hollow-arrow': '空心箭头',
-}
-
-function setLineCap(cap: LineCap): void {
-  if (!selectedLine.value || selectedLine.value.cap === cap) return
-  emit('update-line-cap', selectedLine.value.id, cap)
-}
+const lineDash = computed<DashStyle>(() => selectedLine.value?.dash ?? 'solid')
+const lineStartCap = computed<LineCap>(
+  () => selectedLine.value?.startCap ?? 'none',
+)
+const lineEndCap = computed<LineCap>(
+  () => selectedLine.value?.endCap ?? 'none',
+)
+const lineArrowStyle = computed<ArrowStyle>(
+  () => selectedLine.value?.arrowStyle ?? 'triangle',
+)
+const lineArrowSize = computed(() => selectedLine.value?.arrowSize ?? 14)
+const lineOpacity = computed(() => selectedLine.value?.opacity ?? 1)
+const lineCornerRadius = computed(
+  () => selectedLine.value?.route.cornerRadius ?? 0,
+)
 
 function setLineColor(event: Event): void {
   if (!selectedLine.value) return
-  emit(
-    'update-line-color',
-    selectedLine.value.id,
-    (event.target as HTMLInputElement).value,
-  )
+  emit('update-line-style', selectedLine.value.id, {
+    color: (event.target as HTMLInputElement).value,
+  })
 }
 
 function pickLineColor(): void {
   if (!selectedLine.value) return
   void pickScreenColor((hex) => {
-    emit('field-focus')
-    emit('update-line-color', selectedLine.value?.id ?? '', hex)
-    emit('field-blur')
+    commitLineStyle({ color: hex })
   })
+}
+
+function setLineCap(end: 'start' | 'end', event: Event): void {
+  const cap = (event.target as HTMLSelectElement).value as LineCap
+  const value = cap === 'none' ? undefined : cap
+  commitLineStyle(end === 'start' ? { startCap: value } : { endCap: value })
+}
+
+function setLineDash(dash: DashStyle): void {
+  if (lineDash.value === dash) return
+  commitLineStyle({ dash })
+}
+
+function setLineArrowStyle(event: Event): void {
+  const value = (event.target as HTMLSelectElement).value as ArrowStyle
+  commitLineStyle({ arrowStyle: value === 'triangle' ? undefined : value })
+}
+
+function setLineArrowSize(event: Event): void {
+  const value = numberValue(event)
+  commitLineStyle({ arrowSize: value === 14 ? undefined : value })
 }
 
 function setLineWidth(event: Event): void {
   if (!selectedLine.value) return
-  emit('update-line-width', selectedLine.value.id, numberValue(event))
+  emit('update-line-style', selectedLine.value.id, {
+    width: Math.min(24, Math.max(1, numberValue(event))),
+  })
 }
 
-function setLineDashed(dashed: boolean): void {
-  if (!selectedLine.value || selectedLine.value.dashed === dashed) return
-  emit('update-line-dashed', selectedLine.value.id, dashed)
+function setLineOpacity(event: Event): void {
+  if (!selectedLine.value) return
+  emit('update-line-style', selectedLine.value.id, {
+    opacity: Number((event.target as HTMLInputElement).value) / 100,
+  })
+}
+
+function setLineCornerRadius(event: Event): void {
+  if (!selectedLine.value) return
+  const radius = clampRadius(numberValue(event))
+  emit('update-line-style', selectedLine.value.id, {
+    route: { ...selectedLine.value.route, cornerRadius: radius || undefined },
+  })
 }
 
 function deleteSelected(): void {
@@ -340,6 +490,17 @@ function coord(value: number): string {
 
 <template>
   <div class="inspector">
+    <div v-if="totalCount > 1" class="batch-bar">
+      <span>已选 {{ totalCount }} 个对象</span>
+      <button
+        type="button"
+        class="button danger"
+        @click="emit('delete-selection')"
+      >
+        全部删除
+      </button>
+    </div>
+
     <template v-if="mixedKinds">
       <header class="section-head">
         <div>
@@ -606,8 +767,12 @@ function coord(value: number): string {
     <template v-else-if="selectedEdge">
       <header class="section-head">
         <div>
-          <p class="eyebrow">连接 · 无向</p>
-          <h2>{{ nodeLabel(edgeFrom) }} — {{ nodeLabel(edgeTo) }}</h2>
+          <p class="eyebrow">
+            连接 · {{ selectedEdge.directed ? '有向' : '无向' }}
+            <template v-if="edgeCount > 1"> · 多选</template>
+          </p>
+          <h2 v-if="edgeCount > 1">{{ edgeCount }} 条连接</h2>
+          <h2 v-else>{{ nodeLabel(edgeFrom) }} — {{ nodeLabel(edgeTo) }}</h2>
         </div>
       </header>
 
@@ -622,7 +787,7 @@ function coord(value: number): string {
           <span>{{ nodeLabel(edgeFrom) }}</span>
           <code>{{ edgeFrom.id }}</code>
         </button>
-        <span class="endpoint-arrow">↔</span>
+        <span class="endpoint-arrow">{{ selectedEdge.directed ? '→' : '↔' }}</span>
         <button
           v-if="edgeTo"
           type="button"
@@ -644,12 +809,32 @@ function coord(value: number): string {
             type="button"
             :class="{ active: selectedEdge.route.type === type }"
             :aria-pressed="selectedEdge.route.type === type"
-            @click="setRoute(type)"
+            @click="setRoute('edge', type)"
           >
             {{ ROUTE_LABELS[type] }}
           </button>
         </div>
         <p class="hint">{{ ROUTE_HINTS[selectedEdge.route.type] }}</p>
+      </div>
+
+      <div
+        v-if="
+          selectedEdge.route.type === 'polyline' ||
+          selectedEdge.route.type === 'orthogonal'
+        "
+        class="field"
+      >
+        <label>圆角半径 {{ Math.round(edgeCornerRadius) }}</label>
+        <input
+          type="range"
+          min="0"
+          :max="MAX_CORNER_RADIUS"
+          step="1"
+          :value="edgeCornerRadius"
+          @input="setEdgeCornerRadius"
+          @focus="emit('field-focus')"
+          @blur="emit('field-blur')"
+        />
       </div>
 
       <div class="field">
@@ -661,7 +846,7 @@ function coord(value: number): string {
             :aria-pressed="!selectedEdge.directed"
             @click="setEdgeDirected(false)"
           >
-            无方向
+            无向
           </button>
           <button
             type="button"
@@ -669,10 +854,65 @@ function coord(value: number): string {
             :aria-pressed="selectedEdge.directed === true"
             @click="setEdgeDirected(true)"
           >
-            有方向（→）
+            有向 A→B
           </button>
         </div>
-        <p class="hint">有方向时在终点画箭头，且 A→B 与 B→A 是两条不同的线。</p>
+        <p class="hint">有向时在终点画箭头，且 A→B 与 B→A 是两条不同的线。</p>
+      </div>
+
+      <div class="field">
+        <label>端点装饰</label>
+        <div class="size-row">
+          <label class="size-item">
+            <span>起点</span>
+            <select
+              :value="edgeStartCap"
+              @change="setEdgeCap('start', $event)"
+            >
+              <option v-for="cap in LINE_CAPS" :key="cap" :value="cap">
+                {{ LINE_CAP_LABELS[cap] }}
+              </option>
+            </select>
+          </label>
+          <label class="size-item">
+            <span>终点</span>
+            <select
+              :value="edgeEndCap"
+              :disabled="selectedEdge.directed === true"
+              @change="setEdgeCap('end', $event)"
+            >
+              <option v-for="cap in LINE_CAPS" :key="cap" :value="cap">
+                {{ LINE_CAP_LABELS[cap] }}
+              </option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">箭头画在节点外侧；有向连接的终点固定为箭头。</p>
+      </div>
+
+      <div class="field">
+        <label>箭头样式</label>
+        <div class="size-row">
+          <label class="size-item">
+            <span>外观</span>
+            <select :value="edgeArrowStyle" @change="setEdgeArrowStyle">
+              <option v-for="style in ARROW_STYLES" :key="style" :value="style">
+                {{ ARROW_LABELS[style] }}
+              </option>
+            </select>
+          </label>
+          <label class="size-item">
+            <span>大小</span>
+            <input
+              type="number"
+              min="4"
+              max="64"
+              step="1"
+              :value="Math.round(edgeArrowSize)"
+              @change="setEdgeArrowSize"
+            />
+          </label>
+        </div>
       </div>
 
       <div class="field">
@@ -696,11 +936,55 @@ function coord(value: number): string {
         </div>
       </div>
 
+      <div class="field">
+        <label>线型</label>
+        <div class="segmented" role="group" aria-label="连线线型">
+          <button
+            v-for="dash in DASH_STYLES"
+            :key="dash"
+            type="button"
+            :class="{ active: edgeDash === dash }"
+            :aria-pressed="edgeDash === dash"
+            @click="setEdgeDash(dash)"
+          >
+            {{ DASH_LABELS[dash] }}
+          </button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label>粗细（地图坐标）</label>
+        <input
+          type="number"
+          min="1"
+          max="24"
+          step="1"
+          :value="Math.round(edgeWidth)"
+          @change="setEdgeWidth"
+          @focus="emit('field-focus')"
+          @blur="emit('field-blur')"
+        />
+      </div>
+
+      <div class="field">
+        <label>不透明度 {{ Math.round(edgeOpacity * 100) }}%</label>
+        <input
+          type="range"
+          min="0"
+          max="100"
+          step="1"
+          :value="Math.round(edgeOpacity * 100)"
+          @input="setEdgeOpacity"
+          @focus="emit('field-focus')"
+          @blur="emit('field-blur')"
+        />
+      </div>
+
       <button
         v-if="selectedEdge.route.type !== 'straight'"
         type="button"
         class="button subtle block"
-        @click="emit('reset-route', selectedEdge.id)"
+        @click="emit('reset-route', 'edge', selectedEdge.id)"
       >
         重置路线形状（{{ selectedEdge.route.points.length }} 个控制点）
       </button>
@@ -719,9 +1003,13 @@ function coord(value: number): string {
       <button
         class="button danger block"
         type="button"
-        @click="emit('delete-edge', selectedEdge.id)"
+        @click="
+          edgeCount > 1
+            ? emit('delete-selection')
+            : emit('delete-edge', selectedEdge.id)
+        "
       >
-        删除连接
+        {{ edgeCount > 1 ? `删除全部 ${edgeCount} 条连接` : '删除连接' }}
       </button>
       <p class="hint center">删除后可用撤销恢复。</p>
     </template>
@@ -729,46 +1017,111 @@ function coord(value: number): string {
     <template v-else-if="selectedLine">
       <header class="section-head">
         <div>
-          <p class="eyebrow">线条</p>
-          <h2>独立线条</h2>
+          <p class="eyebrow">
+            线条<template v-if="lineCount > 1"> · 多选</template>
+          </p>
+          <h2 v-if="lineCount > 1">{{ lineCount }} 条线条</h2>
+          <h2 v-else>独立线条</h2>
         </div>
       </header>
 
       <div class="field">
-        <label>端点类型</label>
-        <div class="cap-grid" role="group" aria-label="线条端点类型">
+        <label>路线类型</label>
+        <div class="segmented" role="group" aria-label="线条路线类型">
           <button
-            v-for="cap in LINE_CAPS"
-            :key="cap"
+            v-for="type in ROUTE_TYPES"
+            :key="type"
             type="button"
-            :class="{ active: lineCap === cap }"
-            :aria-pressed="lineCap === cap"
-            @click="setLineCap(cap)"
+            :class="{ active: selectedLine.route.type === type }"
+            :aria-pressed="selectedLine.route.type === type"
+            @click="setRoute('line', type)"
           >
-            {{ LINE_CAP_LABELS[cap] }}
+            {{ ROUTE_LABELS[type] }}
           </button>
         </div>
-        <p class="hint">两端一致；画布上选中线条可拖动两端点改变长度、拖中点的紫色手柄改变粗细。</p>
+        <p class="hint">{{ ROUTE_HINTS[selectedLine.route.type] }}</p>
+      </div>
+
+      <div
+        v-if="
+          selectedLine.route.type === 'polyline' ||
+          selectedLine.route.type === 'orthogonal'
+        "
+        class="field"
+      >
+        <label>圆角半径 {{ Math.round(lineCornerRadius) }}</label>
+        <input
+          type="range"
+          min="0"
+          :max="MAX_CORNER_RADIUS"
+          step="1"
+          :value="lineCornerRadius"
+          @input="setLineCornerRadius"
+          @focus="emit('field-focus')"
+          @blur="emit('field-blur')"
+        />
+      </div>
+
+      <div class="field">
+        <label>端点装饰</label>
+        <div class="size-row">
+          <label class="size-item">
+            <span>起点</span>
+            <select :value="lineStartCap" @change="setLineCap('start', $event)">
+              <option v-for="cap in LINE_CAPS" :key="cap" :value="cap">
+                {{ LINE_CAP_LABELS[cap] }}
+              </option>
+            </select>
+          </label>
+          <label class="size-item">
+            <span>终点</span>
+            <select :value="lineEndCap" @change="setLineCap('end', $event)">
+              <option v-for="cap in LINE_CAPS" :key="cap" :value="cap">
+                {{ LINE_CAP_LABELS[cap] }}
+              </option>
+            </select>
+          </label>
+        </div>
+        <p class="hint">两端可独立设置；箭头方向沿线路切线向外。</p>
+      </div>
+
+      <div class="field">
+        <label>箭头样式</label>
+        <div class="size-row">
+          <label class="size-item">
+            <span>外观</span>
+            <select :value="lineArrowStyle" @change="setLineArrowStyle">
+              <option v-for="style in ARROW_STYLES" :key="style" :value="style">
+                {{ ARROW_LABELS[style] }}
+              </option>
+            </select>
+          </label>
+          <label class="size-item">
+            <span>大小</span>
+            <input
+              type="number"
+              min="4"
+              max="64"
+              step="1"
+              :value="Math.round(lineArrowSize)"
+              @change="setLineArrowSize"
+            />
+          </label>
+        </div>
       </div>
 
       <div class="field">
         <label>线型</label>
         <div class="segmented" role="group" aria-label="线条线型">
           <button
+            v-for="dash in DASH_STYLES"
+            :key="dash"
             type="button"
-            :class="{ active: !selectedLine.dashed }"
-            :aria-pressed="!selectedLine.dashed"
-            @click="setLineDashed(false)"
+            :class="{ active: lineDash === dash }"
+            :aria-pressed="lineDash === dash"
+            @click="setLineDash(dash)"
           >
-            实线
-          </button>
-          <button
-            type="button"
-            :class="{ active: selectedLine.dashed === true }"
-            :aria-pressed="selectedLine.dashed === true"
-            @click="setLineDashed(true)"
-          >
-            虚线
+            {{ DASH_LABELS[dash] }}
           </button>
         </div>
       </div>
@@ -799,13 +1152,37 @@ function coord(value: number): string {
         <input
           type="number"
           min="1"
+          max="24"
           step="1"
           :value="Math.round(lineWidth)"
-          @change="setLineWidth($event)"
+          @change="setLineWidth"
           @focus="emit('field-focus')"
           @blur="emit('field-blur')"
         />
       </div>
+
+      <div class="field">
+        <label>不透明度 {{ Math.round(lineOpacity * 100) }}%</label>
+        <input
+          type="range"
+          min="0"
+          max="100"
+          step="1"
+          :value="Math.round(lineOpacity * 100)"
+          @input="setLineOpacity"
+          @focus="emit('field-focus')"
+          @blur="emit('field-blur')"
+        />
+      </div>
+
+      <button
+        v-if="selectedLine.route.type !== 'straight'"
+        type="button"
+        class="button subtle block"
+        @click="emit('reset-route', 'line', selectedLine.id)"
+      >
+        重置路线形状（{{ selectedLine.route.points.length }} 个控制点）
+      </button>
 
       <dl class="meta">
         <div>
@@ -821,9 +1198,13 @@ function coord(value: number): string {
       <button
         class="button danger block"
         type="button"
-        @click="emit('delete-line', selectedLine.id)"
+        @click="
+          lineCount > 1
+            ? emit('delete-selection')
+            : emit('delete-line', selectedLine.id)
+        "
       >
-        删除线条
+        {{ lineCount > 1 ? `删除全部 ${lineCount} 条线条` : '删除线条' }}
       </button>
       <p class="hint center">删除后可用撤销恢复。</p>
     </template>
@@ -833,7 +1214,7 @@ function coord(value: number): string {
       <h2>未选择对象</h2>
       <p>在画布上单击节点或连接，即可在这里编辑属性。</p>
       <ul class="tips">
-        <li><kbd>N</kbd> 新建节点，再单击画布放置</li>
+        <li>在画布空白处单击：新建节点（编辑模式开）</li>
         <li><kbd>C</kbd> 进入连接模式，依次点两个节点</li>
         <li><kbd>V</kbd> 返回选择模式</li>
         <li><kbd>Delete</kbd> 删除选中对象</li>
@@ -845,6 +1226,23 @@ function coord(value: number): string {
 <style scoped>
 .inspector {
   padding: 1rem 1rem 1.5rem;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.batch-bar span {
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .section-head {
@@ -1020,7 +1418,8 @@ function coord(value: number): string {
   color: var(--muted);
 }
 
-.size-item input {
+.size-item input,
+.size-item select {
   width: 100%;
   border: 1px solid var(--line);
   border-radius: 7px;

@@ -226,10 +226,11 @@ describe('validateMap', () => {
 
   it('validates standalone lines', () => {
     const map = createEmptyMap('线条地图')
+    const route = { type: 'straight' as const, points: [] }
     map.lines = [
-      { id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, cap: 'star' as never },
-      { id: 'l2', from: { x: 0, y: 0 }, to: { x: Number.NaN, y: 1 } },
-      { id: 'l3', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, color: 'blue', width: -1 },
+      { id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, route, startCap: 'star' as never },
+      { id: 'l2', from: { x: 0, y: 0 }, to: { x: Number.NaN, y: 1 }, route },
+      { id: 'l3', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, route, color: 'blue', width: -1 },
     ]
     const result = validateMap(map)
     expect(
@@ -249,19 +250,63 @@ describe('validateMap', () => {
   it('accepts valid standalone lines', () => {
     const map = createEmptyMap('线条地图')
     map.lines = [
-      { id: 'l1', from: { x: 0, y: 0 }, to: { x: 10, y: 10 }, cap: 'arrow', color: '#22c55e', width: 4, dashed: true },
+      {
+        id: 'l1',
+        from: { x: 0, y: 0 },
+        to: { x: 10, y: 10 },
+        route: { type: 'polyline', points: [{ x: 5, y: 0 }], cornerRadius: 4 },
+        startCap: 'dot',
+        endCap: 'arrow',
+        arrowStyle: 'open',
+        arrowSize: 16,
+        color: '#22c55e',
+        width: 4,
+        dash: 'dotted',
+        opacity: 0.5,
+      },
     ]
     expect(validateMap(map).errors).toEqual([])
   })
 
-  it('reports a non-boolean dashed field', () => {
+  it('reports an invalid dash field', () => {
     const map = createEmptyMap('线条地图')
     map.lines = [
-      { id: 'l1', from: { x: 0, y: 0 }, to: { x: 10, y: 10 }, dashed: 'no' as never },
+      {
+        id: 'l1',
+        from: { x: 0, y: 0 },
+        to: { x: 10, y: 10 },
+        route: { type: 'straight', points: [] },
+        dash: 'wavy' as never,
+      },
     ]
     const result = validateMap(map)
     expect(
-      result.errors.some((item) => item.code === 'invalid-line-dashed'),
+      result.errors.some((item) => item.code === 'invalid-line-dash'),
+    ).toBe(true)
+  })
+
+  it('validates route shape rules shared by edges and lines', () => {
+    const map = createEmptyMap('路线地图')
+    map.lines = [
+      {
+        id: 'l1',
+        from: { x: 0, y: 0 },
+        to: { x: 10, y: 10 },
+        route: { type: 'bezier', points: [{ x: 5, y: 5 }] },
+      },
+      {
+        id: 'l2',
+        from: { x: 0, y: 0 },
+        to: { x: 10, y: 10 },
+        route: { type: 'polyline', points: [] },
+      },
+    ]
+    const result = validateMap(map)
+    expect(
+      result.errors.some((item) => item.code === 'bezier-point-count'),
+    ).toBe(true)
+    expect(
+      result.errors.some((item) => item.code === 'polyline-without-points'),
     ).toBe(true)
   })
 
@@ -342,9 +387,8 @@ describe('validateMap', () => {
       ),
     )
     expect(
-      result.warnings.some((item) => item.code === 'unused-route-points'),
+      result.errors.some((item) => item.code === 'unused-route-points'),
     ).toBe(true)
-    expect(result.errors).toEqual([])
   })
 
   it('reports duplicate node and edge ids as errors', () => {

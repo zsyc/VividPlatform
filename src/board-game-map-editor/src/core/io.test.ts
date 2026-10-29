@@ -185,17 +185,22 @@ describe('invalid imports', () => {
     expect(result.map.edges[1].directed).toBeUndefined()
   })
 
-  it('round-trips standalone lines with cap, color and width', () => {
+  it('round-trips standalone lines with route, dash, caps and arrow', () => {
     const map = sampleMap()
     map.lines = [
       {
         id: 'line-1',
         from: { x: 10, y: 20 },
         to: { x: 120, y: -30 },
-        cap: 'hollow-arrow',
+        route: { type: 'polyline', points: [{ x: 60, y: -10 }], cornerRadius: 8 },
+        startCap: 'dot',
+        endCap: 'hollow-arrow',
+        arrowStyle: 'open',
+        arrowSize: 18,
         color: '#22c55e',
         width: 5,
-        dashed: true,
+        dash: 'dashed',
+        opacity: 0.6,
       },
     ]
     const result = parseMapJson(serializeMap(map))
@@ -204,30 +209,57 @@ describe('invalid imports', () => {
     expect(result.map.lines).toEqual(map.lines)
   })
 
-  it('rejects a non-boolean dashed field', () => {
+  it('rejects an invalid dash field', () => {
     const raw = JSON.parse(serializeMap(sampleMap()))
-    raw.lines = [{ id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, dashed: 'yes' }]
+    raw.lines = [
+      {
+        id: 'l1',
+        from: { x: 0, y: 0 },
+        to: { x: 1, y: 1 },
+        route: { type: 'straight', points: [] },
+        dash: 'wavy',
+      },
+    ]
     const result = parseMapJson(JSON.stringify(raw))
     expect(result.ok).toBe(false)
-    if (!result.ok) expect(result.errors.join('\n')).toContain('dashed')
+    if (!result.ok) expect(result.errors.join('\n')).toContain('dash')
   })
 
-  it('rejects invalid line cap, color and width', () => {
+  it('rejects invalid line caps, arrow, color and width', () => {
     const raw = JSON.parse(serializeMap(sampleMap()))
-    raw.lines = [{ id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, cap: 'star' }]
+    const base = {
+      id: 'l1',
+      from: { x: 0, y: 0 },
+      to: { x: 1, y: 1 },
+      route: { type: 'straight', points: [] },
+    }
+    raw.lines = [{ ...base, startCap: 'star' }]
     const badCap = parseMapJson(JSON.stringify(raw))
     expect(badCap.ok).toBe(false)
-    if (!badCap.ok) expect(badCap.errors.join('\n')).toContain('cap')
+    if (!badCap.ok) expect(badCap.errors.join('\n')).toContain('startCap')
 
-    raw.lines = [{ id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, color: 'blue' }]
+    raw.lines = [{ ...base, arrowStyle: 'triangle-ish' }]
+    const badArrow = parseMapJson(JSON.stringify(raw))
+    expect(badArrow.ok).toBe(false)
+    if (!badArrow.ok) expect(badArrow.errors.join('\n')).toContain('arrowStyle')
+
+    raw.lines = [{ ...base, color: 'blue' }]
     const badColor = parseMapJson(JSON.stringify(raw))
     expect(badColor.ok).toBe(false)
     if (!badColor.ok) expect(badColor.errors.join('\n')).toContain('color')
 
-    raw.lines = [{ id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, width: -2 }]
+    raw.lines = [{ ...base, width: -2 }]
     const badWidth = parseMapJson(JSON.stringify(raw))
     expect(badWidth.ok).toBe(false)
     if (!badWidth.ok) expect(badWidth.errors.join('\n')).toContain('width')
+  })
+
+  it('rejects v1 schema maps', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.schemaVersion = 1
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.errors.join('\n')).toContain('schemaVersion')
   })
 
   it('rejects an invalid fill color', () => {

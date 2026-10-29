@@ -1,6 +1,8 @@
 import { connectionIdentity, nodeLabel } from './document'
 import { isValidHexColor } from './color'
 import {
+  ARROW_STYLES,
+  DASH_STYLES,
   LINE_CAPS,
   MEASUREMENT_TYPES,
   NODE_SHAPES,
@@ -10,7 +12,9 @@ import {
   type MapLine,
   type MapMeasurement,
   type MapNode,
+  type RouteShape,
 } from '../types/map'
+import { MAX_CORNER_RADIUS } from './geometry'
 
 export type IssueSeverity = 'error' | 'warning'
 
@@ -31,6 +35,87 @@ export interface ValidationResult {
 
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
+
+type AddIssue = (
+  severity: IssueSeverity,
+  code: string,
+  message: string,
+  target?: { nodeId?: string; edgeId?: string },
+) => void
+
+/** 连线和独立线条共用的路线校验。 */
+function validateRouteShape(
+  route: RouteShape | undefined,
+  subject: string,
+  target: { edgeId?: string },
+  add: AddIssue,
+): boolean {
+  if (!route || !ROUTE_TYPES.includes(route.type)) {
+    add('error', 'invalid-route-type', `${subject}的路线类型无效。`, target)
+    return false
+  }
+  if (!Array.isArray(route.points)) {
+    add('error', 'invalid-route-points', `${subject}的控制点不是数组。`, target)
+    return false
+  }
+  const invalidPoint = route.points.some(
+    (point) => !point || !isFiniteNumber(point.x) || !isFiniteNumber(point.y),
+  )
+  if (invalidPoint) {
+    add('error', 'invalid-route-point', `${subject}的控制点包含无效数值。`, target)
+    return false
+  }
+
+  if (route.type === 'straight' && route.points.length > 0) {
+    add(
+      'error',
+      'unused-route-points',
+      `${subject}是直线，但带有 ${route.points.length} 个不会显示的控制点。`,
+      target,
+    )
+  }
+  if (route.type === 'polyline' && route.points.length === 0) {
+    add(
+      'error',
+      'polyline-without-points',
+      `${subject}是折线，但没有控制点；请改用直线或至少添加 1 个控制点。`,
+      target,
+    )
+  }
+  if (route.type === 'bezier' && route.points.length !== 2) {
+    add(
+      'error',
+      'bezier-point-count',
+      `${subject}的贝塞尔曲线需要 2 个控制点（当前 ${route.points.length} 个）。`,
+      target,
+    )
+  }
+  if (route.cornerRadius !== undefined) {
+    if (
+      route.type !== 'polyline' &&
+      route.type !== 'orthogonal'
+    ) {
+      add(
+        'error',
+        'invalid-corner-radius',
+        `${subject}的圆角只支持折线和正交路线。`,
+        target,
+      )
+    } else if (
+      !isFiniteNumber(route.cornerRadius) ||
+      route.cornerRadius < 0 ||
+      route.cornerRadius > MAX_CORNER_RADIUS
+    ) {
+      add(
+        'error',
+        'invalid-corner-radius',
+        `${subject}的圆角半径必须是 0–${MAX_CORNER_RADIUS} 的数值。`,
+        target,
+      )
+    }
+  }
+  return true
+}
 
 export function validateMap(map: BoardMap): ValidationResult {
   const errors: ValidationIssue[] = []
@@ -273,56 +358,91 @@ export function validateMap(map: BoardMap): ValidationResult {
         { edgeId: edge.id },
       )
     }
-
-    const route = edge.route
-    if (!route || !ROUTE_TYPES.includes(route.type)) {
-      add('error', 'invalid-route-type', `连接 ${edge.id} 的路线类型无效。`, {
-        edgeId: edge.id,
-      })
-      continue
-    }
-    if (!Array.isArray(route.points)) {
-      add('error', 'invalid-route-points', `连接 ${edge.id} 的控制点不是数组。`, {
-        edgeId: edge.id,
-      })
-      continue
-    }
-    const invalidPoint = route.points.some(
-      (point) => !point || !isFiniteNumber(point.x) || !isFiniteNumber(point.y),
-    )
-    if (invalidPoint) {
+    if (
+      edge.width !== undefined &&
+      (!isFiniteNumber(edge.width) || edge.width < 1 || edge.width > 24)
+    ) {
       add(
         'error',
-        'invalid-route-point',
-        `连接 ${edge.id} 的控制点包含无效数值。`,
+        'invalid-edge-width',
+        `连接 ${edge.id} 的粗细必须是 1–24 的数值。`,
+        { edgeId: edge.id },
+      )
+    }
+    if (
+      edge.dash !== undefined &&
+      !DASH_STYLES.includes(edge.dash)
+    ) {
+      add(
+        'error',
+        'invalid-edge-dash',
+        `连接 ${edge.id} 的线型必须是 solid / dashed / dotted。`,
+        { edgeId: edge.id },
+      )
+    }
+    if (
+      edge.opacity !== undefined &&
+      (!isFiniteNumber(edge.opacity) || edge.opacity < 0 || edge.opacity > 1)
+    ) {
+      add(
+        'error',
+        'invalid-edge-opacity',
+        `连接 ${edge.id} 的不透明度必须是 0–1。`,
+        { edgeId: edge.id },
+      )
+    }
+    if (edge.startCap !== undefined && !LINE_CAPS.includes(edge.startCap)) {
+      add(
+        'error',
+        'invalid-edge-cap',
+        `连接 ${edge.id} 的起点装饰无效。`,
+        { edgeId: edge.id },
+      )
+    }
+    if (edge.endCap !== undefined && !LINE_CAPS.includes(edge.endCap)) {
+      add(
+        'error',
+        'invalid-edge-cap',
+        `连接 ${edge.id} 的终点装饰无效。`,
+        { edgeId: edge.id },
+      )
+    }
+    if (edge.arrowStyle !== undefined && !ARROW_STYLES.includes(edge.arrowStyle)) {
+      add(
+        'error',
+        'invalid-edge-arrow-style',
+        `连接 ${edge.id} 的箭头样式无效。`,
+        { edgeId: edge.id },
+      )
+    }
+    if (
+      edge.arrowSize !== undefined &&
+      (!isFiniteNumber(edge.arrowSize) ||
+        edge.arrowSize < 4 ||
+        edge.arrowSize > 64)
+    ) {
+      add(
+        'error',
+        'invalid-edge-arrow-size',
+        `连接 ${edge.id} 的箭头大小必须是 4–64。`,
+        { edgeId: edge.id },
+      )
+    }
+    if (
+      edge.directed === true &&
+      edge.endCap !== undefined &&
+      edge.endCap !== 'arrow' &&
+      edge.endCap !== 'hollow-arrow'
+    ) {
+      add(
+        'warning',
+        'directed-without-arrow',
+        `连接 ${edge.id} 是有向的，但终点不是箭头。`,
         { edgeId: edge.id },
       )
     }
 
-    if (route.type === 'straight' && route.points.length > 0) {
-      add(
-        'warning',
-        'unused-route-points',
-        `连接 ${edge.id} 是直线，但带有 ${route.points.length} 个不会显示的控制点。`,
-        { edgeId: edge.id },
-      )
-    }
-    if (route.type === 'polyline' && route.points.length === 0) {
-      add(
-        'warning',
-        'polyline-without-points',
-        `连接 ${edge.id} 是折线，但没有控制点，将按直线显示。`,
-        { edgeId: edge.id },
-      )
-    }
-    if (route.type === 'bezier' && route.points.length !== 2) {
-      add(
-        'error',
-        'bezier-point-count',
-        `连接 ${edge.id} 的贝塞尔曲线需要 2 个控制点（当前 ${route.points.length} 个）。`,
-        { edgeId: edge.id },
-      )
-    }
+    validateRouteShape(edge.route, `连接 ${edge.id} `, { edgeId: edge.id }, add)
   }
 
   const lineIds = new Set<string>()
@@ -346,6 +466,18 @@ export function validateMap(map: BoardMap): ValidationResult {
       add('error', 'invalid-line-point', `线条 ${line.id} 的终点不是有效坐标。`)
     }
     if (
+      line.from &&
+      line.to &&
+      isFiniteNumber(line.from.x) &&
+      isFiniteNumber(line.from.y) &&
+      isFiniteNumber(line.to.x) &&
+      isFiniteNumber(line.to.y) &&
+      line.from.x === line.to.x &&
+      line.from.y === line.to.y
+    ) {
+      add('warning', 'zero-length-line', `线条 ${line.id} 的两个端点重合。`)
+    }
+    if (
       line.color !== undefined &&
       (typeof line.color !== 'string' || !isValidHexColor(line.color))
     ) {
@@ -353,16 +485,42 @@ export function validateMap(map: BoardMap): ValidationResult {
     }
     if (
       line.width !== undefined &&
-      (!isFiniteNumber(line.width) || line.width <= 0)
+      (!isFiniteNumber(line.width) || line.width < 1 || line.width > 24)
     ) {
-      add('error', 'invalid-line-width', `线条 ${line.id} 的粗细必须是大于 0 的数值。`)
+      add('error', 'invalid-line-width', `线条 ${line.id} 的粗细必须是 1–24 的数值。`)
     }
-    if (line.cap !== undefined && !LINE_CAPS.includes(line.cap)) {
-      add('error', 'invalid-line-cap', `线条 ${line.id} 的端点类型无效。`)
+    if (line.dash !== undefined && !DASH_STYLES.includes(line.dash)) {
+      add(
+        'error',
+        'invalid-line-dash',
+        `线条 ${line.id} 的线型必须是 solid / dashed / dotted。`,
+      )
     }
-    if (line.dashed !== undefined && typeof line.dashed !== 'boolean') {
-      add('error', 'invalid-line-dashed', `线条 ${line.id} 的 dashed 必须是布尔值。`)
+    if (
+      line.opacity !== undefined &&
+      (!isFiniteNumber(line.opacity) || line.opacity < 0 || line.opacity > 1)
+    ) {
+      add('error', 'invalid-line-opacity', `线条 ${line.id} 的不透明度必须是 0–1。`)
     }
+    if (line.startCap !== undefined && !LINE_CAPS.includes(line.startCap)) {
+      add('error', 'invalid-line-cap', `线条 ${line.id} 的起点装饰无效。`)
+    }
+    if (line.endCap !== undefined && !LINE_CAPS.includes(line.endCap)) {
+      add('error', 'invalid-line-cap', `线条 ${line.id} 的终点装饰无效。`)
+    }
+    if (line.arrowStyle !== undefined && !ARROW_STYLES.includes(line.arrowStyle)) {
+      add('error', 'invalid-line-arrow-style', `线条 ${line.id} 的箭头样式无效。`)
+    }
+    if (
+      line.arrowSize !== undefined &&
+      (!isFiniteNumber(line.arrowSize) ||
+        line.arrowSize < 4 ||
+        line.arrowSize > 64)
+    ) {
+      add('error', 'invalid-line-arrow-size', `线条 ${line.id} 的箭头大小必须是 4–64。`)
+    }
+
+    validateRouteShape(line.route, `线条 ${line.id} `, {}, add)
   }
 
   const measurementIds = new Set<string>()

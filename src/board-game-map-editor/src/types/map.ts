@@ -1,12 +1,32 @@
 /** 地图文件版本。结构变化时递增，并在导入时明确拒绝未知版本。 */
-export const SCHEMA_VERSION = 1 as const
+export const SCHEMA_VERSION = 2 as const
 
-export const ROUTE_TYPES = ['straight', 'polyline', 'bezier'] as const
+export const ROUTE_TYPES = ['straight', 'polyline', 'bezier', 'orthogonal'] as const
 export type RouteType = (typeof ROUTE_TYPES)[number]
 
-/** 节点形状。缺省为 circle（兼容旧存档）。 */
+/** 节点形状。缺省为 circle。 */
 export const NODE_SHAPES = ['circle', 'rect', 'ellipse', 'triangle', 'polygon'] as const
 export type NodeShape = (typeof NODE_SHAPES)[number]
+
+/** 线型：实线 / 虚线 / 点线。 */
+export const DASH_STYLES = ['solid', 'dashed', 'dotted'] as const
+export type DashStyle = (typeof DASH_STYLES)[number]
+
+/** 线条端点装饰。 */
+export const LINE_CAPS = [
+  'none',
+  'arrow',
+  'dot',
+  'hollow-dot',
+  'hollow-arrow',
+  'bar',
+  'hollow-bar',
+] as const
+export type LineCap = (typeof LINE_CAPS)[number]
+
+/** 箭头外观。 */
+export const ARROW_STYLES = ['triangle', 'open', 'bar'] as const
+export type ArrowStyle = (typeof ARROW_STYLES)[number]
 
 export interface Point {
   x: number
@@ -16,8 +36,7 @@ export interface Point {
 /**
  * 地图节点。
  * id 只用于程序引用，永不随显示编号变化；label 才是棋盘上的编号/名称。
- * shape/width/height/sides 都是可选字段，缺省分别按 circle / 40×40 / 5 处理，
- * 因此旧版本导出的地图（没有这些字段）仍能原样导入。
+ * shape/width/height/sides 都是可选字段，缺省分别按 circle / 40×40 / 5 处理。
  */
 export interface MapNode extends Point {
   id: string
@@ -45,15 +64,17 @@ export interface MapNode extends Point {
 }
 
 /**
- * 路线的视觉形状。points 只保存控制点，且始终是地图坐标。
- * 端点不存进 points —— 它们永远是 from/to 节点本身。
+ * 路线的视觉形状。points 只保存中间控制点 / waypoint，且始终是地图坐标。
+ * 端点不存进 points —— 连线由 from/to 节点决定，独立线条由 from/to 坐标决定。
  */
 export interface RouteShape {
   type: RouteType
   points: Point[]
+  /** 仅 polyline / orthogonal：拐角圆角半径（地图坐标），缺省 0 = 尖角。 */
+  cornerRadius?: number
 }
 
-/** 无向连接：from/to 的书写顺序不代表方向；directed=true 时 from→to 画箭头。 */
+/** 连线视觉与语义。 */
 export interface MapEdge {
   id: string
   from: string
@@ -61,30 +82,49 @@ export interface MapEdge {
   route: RouteShape
   /** 描边颜色（#rrggbb），缺省用默认灰色 */
   color?: string
-  /** 有向：true 时 from→to 画箭头，且与反向连接视为不同连接；缺省 false = 无向 */
+  /** 描边粗细（地图坐标），缺省 3 */
+  width?: number
+  /** 线型，缺省 solid */
+  dash?: DashStyle
+  /** 不透明度（0–1），缺省 1 */
+  opacity?: number
+  /** 有向：true 时 from→to，且与反向连接视为不同连接；缺省 false = 无向 */
   directed?: boolean
+  /** 起点装饰；缺省 none */
+  startCap?: LineCap
+  /** 终点装饰；有向边缺省 arrow */
+  endCap?: LineCap
+  /** 箭头外观，缺省 triangle */
+  arrowStyle?: ArrowStyle
+  /** 箭头大小（地图坐标），缺省 14 */
+  arrowSize?: number
 }
 
-/** 裸线条的端点装饰类型。 */
-export const LINE_CAPS = ['none', 'arrow', 'dot', 'hollow-dot', 'hollow-arrow'] as const
-export type LineCap = (typeof LINE_CAPS)[number]
-
 /**
- * 独立线条（不是节点之间的连接）：
- * 两个世界坐标端点 + 颜色 + 粗细 + 端点类型（两端一致）。
+ * 独立线条（不关联节点）：
+ * 两个世界坐标端点 + 路线形状 + 线型 + 两端装饰。
  */
 export interface MapLine {
   id: string
   from: Point
   to: Point
+  route: RouteShape
   /** 线条颜色（#rrggbb），缺省深灰 */
   color?: string
   /** 粗细（地图坐标），渲染时随缩放放大；缺省 3 */
   width?: number
-  /** 端点类型（箭头 / 圆点 / 空心圆点 / 空心箭头），两端一致；缺省 none */
-  cap?: LineCap
-  /** 线型：true = 虚线，缺省 false = 实线 */
-  dashed?: boolean
+  /** 线型，缺省 solid */
+  dash?: DashStyle
+  /** 不透明度（0–1），缺省 1 */
+  opacity?: number
+  /** 起点装饰，缺省 none */
+  startCap?: LineCap
+  /** 终点装饰，缺省 none */
+  endCap?: LineCap
+  /** 箭头外观，缺省 triangle */
+  arrowStyle?: ArrowStyle
+  /** 箭头大小（地图坐标），缺省 14 */
+  arrowSize?: number
 }
 
 /** 测量标注类型。 */

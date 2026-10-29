@@ -4,10 +4,10 @@ import { parseMapJson, serializeMap } from './io'
 import { NODE_SHAPES } from '../types/map'
 import type { BackgroundImage } from '../types/ui'
 
-const MAP_KEY = 'bgme.map.v1'
+const MAP_KEY = 'bgme.map.v2'
 const VIEWPORT_KEY = 'bgme.viewport.v1'
 const DEFAULT_SHAPE_KEY = 'bgme.default-shape.v1'
-const BACKGROUND_KEY = 'bgme.background.v1'
+const BACKGROUND_KEY = 'bgme.background.v2'
 
 export interface LoadedMap {
   map: BoardMap | null
@@ -146,6 +146,14 @@ export function loadStoredBackground(): BackgroundImage | null {
     }
     return {
       dataUrl: value.dataUrl,
+      x:
+        typeof value.x === 'number' && Number.isFinite(value.x)
+          ? value.x
+          : undefined,
+      y:
+        typeof value.y === 'number' && Number.isFinite(value.y)
+          ? value.y
+          : undefined,
       width: value.width,
       height: value.height,
       name: typeof value.name === 'string' ? value.name : 'background',

@@ -1,10 +1,14 @@
 import {
+  ARROW_STYLES,
+  DASH_STYLES,
   LINE_CAPS,
   MEASUREMENT_TYPES,
   NODE_SHAPES,
   ROUTE_TYPES,
   SCHEMA_VERSION,
+  type ArrowStyle,
   type BoardMap,
+  type DashStyle,
   type LineCap,
   type MapEdge,
   type MapLine,
@@ -18,6 +22,7 @@ import {
 } from '../types/map'
 import { nowIso } from './document'
 import { isValidHexColor } from './color'
+import { MAX_CORNER_RADIUS } from './geometry'
 
 export type ParseMapResult =
   | { ok: true; map: BoardMap }
@@ -50,7 +55,7 @@ function parseRoute(value: unknown, where: string, errors: string[]): RouteShape
     typeof value.type !== 'string' ||
     !ROUTE_TYPES.includes(value.type as RouteType)
   ) {
-    errors.push(`${where}.type 必须是 straight、polyline 或 bezier。`)
+    errors.push(`${where}.type 必须是 straight、polyline、bezier 或 orthogonal。`)
     return null
   }
   if (!Array.isArray(value.points)) {
@@ -63,10 +68,30 @@ function parseRoute(value: unknown, where: string, errors: string[]): RouteShape
     if (point) points.push(point)
   })
   const type = value.type as RouteType
+  if (type === 'straight' && points.length > 0) {
+    errors.push(`${where} 是直线，不能带控制点。`)
+  }
+  if (type === 'polyline' && points.length === 0) {
+    errors.push(`${where} 是折线，至少需要 1 个控制点。`)
+  }
   if (type === 'bezier' && points.length !== 2) {
     errors.push(`${where} 是贝塞尔曲线，必须正好有 2 个控制点。`)
   }
-  return { type, points }
+  const route: RouteShape = { type, points }
+  if (value.cornerRadius !== undefined) {
+    if (type !== 'polyline' && type !== 'orthogonal') {
+      errors.push(`${where}.cornerRadius 只支持折线和正交路线。`)
+    } else if (
+      !isFiniteNumber(value.cornerRadius) ||
+      value.cornerRadius < 0 ||
+      value.cornerRadius > MAX_CORNER_RADIUS
+    ) {
+      errors.push(`${where}.cornerRadius 必须是 0–${MAX_CORNER_RADIUS} 的数值。`)
+    } else {
+      route.cornerRadius = value.cornerRadius
+    }
+  }
+  return route
 }
 
 function parseNode(
@@ -257,6 +282,75 @@ function parseEdge(
     }
     edge.directed = value.directed
   }
+  if (value.width !== undefined) {
+    if (!isFiniteNumber(value.width) || value.width < 1 || value.width > 24) {
+      errors.push(`${where}.width 必须是 1–24 的数值。`)
+      return null
+    }
+    edge.width = value.width
+  }
+  if (value.dash !== undefined) {
+    if (
+      typeof value.dash !== 'string' ||
+      !DASH_STYLES.includes(value.dash as DashStyle)
+    ) {
+      errors.push(`${where}.dash 必须是 solid、dashed 或 dotted。`)
+      return null
+    }
+    edge.dash = value.dash as DashStyle
+  }
+  if (value.opacity !== undefined) {
+    if (
+      !isFiniteNumber(value.opacity) ||
+      value.opacity < 0 ||
+      value.opacity > 1
+    ) {
+      errors.push(`${where}.opacity 必须是 0–1 的数值。`)
+      return null
+    }
+    edge.opacity = value.opacity
+  }
+  if (value.startCap !== undefined) {
+    if (
+      typeof value.startCap !== 'string' ||
+      !LINE_CAPS.includes(value.startCap as LineCap)
+    ) {
+      errors.push(`${where}.startCap 不是有效的端点装饰。`)
+      return null
+    }
+    edge.startCap = value.startCap as LineCap
+  }
+  if (value.endCap !== undefined) {
+    if (
+      typeof value.endCap !== 'string' ||
+      !LINE_CAPS.includes(value.endCap as LineCap)
+    ) {
+      errors.push(`${where}.endCap 不是有效的端点装饰。`)
+      return null
+    }
+    edge.endCap = value.endCap as LineCap
+  }
+  if (value.arrowStyle !== undefined) {
+    if (
+      typeof value.arrowStyle !== 'string' ||
+      !ARROW_STYLES.includes(value.arrowStyle as ArrowStyle)
+    ) {
+      errors.push(`${where}.arrowStyle 必须是 triangle、open 或 bar。`)
+      return null
+    }
+    edge.arrowStyle = value.arrowStyle as ArrowStyle
+  }
+  if (value.arrowSize !== undefined) {
+    if (
+      !isFiniteNumber(value.arrowSize) ||
+      value.arrowSize < 4 ||
+      value.arrowSize > 64
+    ) {
+      errors.push(`${where}.arrowSize 必须是 4–64 的数值。`)
+      return null
+    }
+    edge.arrowSize = value.arrowSize
+  }
   return edge
 }
 
@@ -285,7 +379,10 @@ function parseLine(
   const to = parsePoint(value.to, `${where}.to`, errors)
   if (!from || !to) return null
 
-  const line: MapLine = { id: value.id, from, to }
+  const route = parseRoute(value.route, `${where}.route`, errors)
+  if (!route) return null
+
+  const line: MapLine = { id: value.id, from, to, route }
 
   if (value.color !== undefined) {
     if (typeof value.color !== 'string' || !isValidHexColor(value.color)) {
@@ -295,28 +392,73 @@ function parseLine(
     line.color = value.color
   }
   if (value.width !== undefined) {
-    if (!isFiniteNumber(value.width) || value.width <= 0) {
-      errors.push(`${where}.width 必须是大于 0 的数值。`)
+    if (!isFiniteNumber(value.width) || value.width < 1 || value.width > 24) {
+      errors.push(`${where}.width 必须是 1–24 的数值。`)
       return null
     }
     line.width = value.width
   }
-  if (value.cap !== undefined) {
+  if (value.dash !== undefined) {
     if (
-      typeof value.cap !== 'string' ||
-      !LINE_CAPS.includes(value.cap as LineCap)
+      typeof value.dash !== 'string' ||
+      !DASH_STYLES.includes(value.dash as DashStyle)
     ) {
-      errors.push(`${where}.cap 必须是 none、arrow、dot、hollow-dot 或 hollow-arrow。`)
+      errors.push(`${where}.dash 必须是 solid、dashed 或 dotted。`)
       return null
     }
-    line.cap = value.cap as LineCap
+    line.dash = value.dash as DashStyle
   }
-  if (value.dashed !== undefined) {
-    if (typeof value.dashed !== 'boolean') {
-      errors.push(`${where}.dashed 必须是布尔值。`)
+  if (value.opacity !== undefined) {
+    if (
+      !isFiniteNumber(value.opacity) ||
+      value.opacity < 0 ||
+      value.opacity > 1
+    ) {
+      errors.push(`${where}.opacity 必须是 0–1 的数值。`)
       return null
     }
-    line.dashed = value.dashed
+    line.opacity = value.opacity
+  }
+  if (value.startCap !== undefined) {
+    if (
+      typeof value.startCap !== 'string' ||
+      !LINE_CAPS.includes(value.startCap as LineCap)
+    ) {
+      errors.push(`${where}.startCap 不是有效的端点装饰。`)
+      return null
+    }
+    line.startCap = value.startCap as LineCap
+  }
+  if (value.endCap !== undefined) {
+    if (
+      typeof value.endCap !== 'string' ||
+      !LINE_CAPS.includes(value.endCap as LineCap)
+    ) {
+      errors.push(`${where}.endCap 不是有效的端点装饰。`)
+      return null
+    }
+    line.endCap = value.endCap as LineCap
+  }
+  if (value.arrowStyle !== undefined) {
+    if (
+      typeof value.arrowStyle !== 'string' ||
+      !ARROW_STYLES.includes(value.arrowStyle as ArrowStyle)
+    ) {
+      errors.push(`${where}.arrowStyle 必须是 triangle、open 或 bar。`)
+      return null
+    }
+    line.arrowStyle = value.arrowStyle as ArrowStyle
+  }
+  if (value.arrowSize !== undefined) {
+    if (
+      !isFiniteNumber(value.arrowSize) ||
+      value.arrowSize < 4 ||
+      value.arrowSize > 64
+    ) {
+      errors.push(`${where}.arrowSize 必须是 4–64 的数值。`)
+      return null
+    }
+    line.arrowSize = value.arrowSize
   }
   return line
 }
@@ -457,6 +599,15 @@ export function parseMapJson(text: string): ParseMapResult {
 }
 
 /** 导出的字段顺序固定，方便 diff；结果可以再次导入。 */
+function serializeRoute(route: RouteShape): Record<string, unknown> {
+  const item: Record<string, unknown> = {
+    type: route.type,
+    points: route.points.map((point) => ({ x: point.x, y: point.y })),
+  }
+  if (route.cornerRadius !== undefined) item.cornerRadius = route.cornerRadius
+  return item
+}
+
 export function serializeMap(map: BoardMap): string {
   const output = {
     schemaVersion: map.schemaVersion,
@@ -488,13 +639,17 @@ export function serializeMap(map: BoardMap): string {
         id: edge.id,
         from: edge.from,
         to: edge.to,
-        route: {
-          type: edge.route.type,
-          points: edge.route.points.map((point) => ({ x: point.x, y: point.y })),
-        },
+        route: serializeRoute(edge.route),
       }
       if (edge.color !== undefined) item.color = edge.color
+      if (edge.width !== undefined) item.width = edge.width
+      if (edge.dash !== undefined) item.dash = edge.dash
+      if (edge.opacity !== undefined) item.opacity = edge.opacity
       if (edge.directed !== undefined) item.directed = edge.directed
+      if (edge.startCap !== undefined) item.startCap = edge.startCap
+      if (edge.endCap !== undefined) item.endCap = edge.endCap
+      if (edge.arrowStyle !== undefined) item.arrowStyle = edge.arrowStyle
+      if (edge.arrowSize !== undefined) item.arrowSize = edge.arrowSize
       return item
     }),
     lines: map.lines.map((line) => {
@@ -502,11 +657,16 @@ export function serializeMap(map: BoardMap): string {
         id: line.id,
         from: { x: line.from.x, y: line.from.y },
         to: { x: line.to.x, y: line.to.y },
+        route: serializeRoute(line.route),
       }
       if (line.color !== undefined) item.color = line.color
       if (line.width !== undefined) item.width = line.width
-      if (line.cap !== undefined) item.cap = line.cap
-      if (line.dashed !== undefined) item.dashed = line.dashed
+      if (line.dash !== undefined) item.dash = line.dash
+      if (line.opacity !== undefined) item.opacity = line.opacity
+      if (line.startCap !== undefined) item.startCap = line.startCap
+      if (line.endCap !== undefined) item.endCap = line.endCap
+      if (line.arrowStyle !== undefined) item.arrowStyle = line.arrowStyle
+      if (line.arrowSize !== undefined) item.arrowSize = line.arrowSize
       return item
     }),
     measurements: map.measurements.map((measurement) => ({

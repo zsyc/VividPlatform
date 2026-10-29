@@ -23,6 +23,7 @@ function sampleDoc(): BoardMap {
       id: 'l1',
       from: { x: 15, y: 5 },
       to: { x: 25, y: 15 },
+      route: { type: 'straight', points: [] },
     },
   ]
   map.measurements = [
@@ -60,6 +61,7 @@ describe('boxSelect', () => {
         id: 'l-outer',
         from: { x: 10, y: 10 },
         to: { x: 500, y: 500 },
+        route: { type: 'straight', points: [] },
       },
     ]
     const result = boxSelect(map, { minX: 0, minY: 0, maxX: 40, maxY: 40 })
@@ -73,6 +75,7 @@ describe('boxSelect', () => {
         id: 'l-cross',
         from: { x: -100, y: 20 },
         to: { x: 200, y: 20 },
+        route: { type: 'straight', points: [] },
       },
     ]
     const result = boxSelect(map, { minX: 0, minY: 0, maxX: 40, maxY: 40 })

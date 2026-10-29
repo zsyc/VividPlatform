@@ -1,5 +1,12 @@
-import type { MapNode, Point } from '../types/map'
-import { MIN_NODE_SIZE, nodeShape, rotatePoint } from './geometry'
+import type { MapEdge, MapNode, NodeShape, Point } from '../types/map'
+import {
+  MIN_NODE_SIZE,
+  nodeHeight,
+  nodeShape,
+  nodeWidth,
+  rotatePoint,
+  rotateVector,
+} from './geometry'
 
 /** 8 个拉伸手柄：四角 + 四边中点。 */
 export type ResizeHandleKey = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
@@ -195,4 +202,202 @@ export function resizeBackgroundDims(
     startHeight,
     minSize: 24,
   })
+}
+
+export interface BoxFrame {
+  /** 左上角（仅底图等轴对齐框使用）。 */
+  x: number
+  y: number
+  width: number
+  height: number
+  /** 缩放后的中心（节点直接使用）。 */
+  center: Point
+}
+
+/**
+ * 标准锚点缩放：拖哪个手柄，就固定对侧边 / 角。
+ * 在 resizeBoxDims 算出新宽高后，沿旋转后的局部轴移动中心。
+ */
+export function resizeBoxFrame(input: BoxResizeInput): BoxFrame {
+  const { width, height } = resizeBoxDims(input)
+  const dir = HANDLE_DIR[input.handle]
+  const shift = rotateVector(
+    {
+      x: (dir.dx * (width - input.startWidth)) / 2,
+      y: (dir.dy * (height - input.startHeight)) / 2,
+    },
+    input.rotation,
+  )
+  const center = {
+    x: input.center.x + shift.x,
+    y: input.center.y + shift.y,
+  }
+  return {
+    x: center.x - width / 2,
+    y: center.y - height / 2,
+    width,
+    height,
+    center,
+  }
+}
+
+/**
+ * 节点缩放的起始快照。
+ * 只能是拖拽开始时拍下的值：拖拽过程中节点本身会被更新，
+ * 若从最新节点取中心，锚点会随每一帧漂移（整块几何被拉飞）。
+ */
+export interface NodeResizeStart {
+  center: Point
+  rotation: number
+  shape: NodeShape
+}
+
+/** 在 pointerdown 时调用，拍下本次缩放的固定几何基准。 */
+export function nodeResizeStart(node: MapNode): NodeResizeStart {
+  return {
+    center: { x: node.x, y: node.y },
+    rotation: node.rotation ?? 0,
+    shape: nodeShape(node),
+  }
+}
+
+/** 节点标准锚点缩放：基准只来自起始快照，返回值不依赖节点当前状态。 */
+export function resizeNodeFrame(
+  start: NodeResizeStart,
+  handle: ResizeHandleKey,
+  startWorld: Point,
+  world: Point,
+  startWidth: number,
+  startHeight: number,
+  snapRegular = false,
+): BoxFrame {
+  return resizeBoxFrame({
+    handle,
+    world,
+    startWorld,
+    center: start.center,
+    rotation: start.rotation,
+    startWidth,
+    startHeight,
+    proportionalOnAll: start.shape === 'circle',
+    snapRegular,
+  })
+}
+
+/** 底图标准锚点缩放：返回左上角、宽高与新中心。 */
+export function resizeBackgroundFrame(
+  handle: ResizeHandleKey,
+  world: Point,
+  startWorld: Point,
+  startWidth: number,
+  startHeight: number,
+  center: Point,
+  rotation: number,
+): BoxFrame {
+  return resizeBoxFrame({
+    handle,
+    world,
+    startWorld,
+    center,
+    rotation,
+    startWidth,
+    startHeight,
+    minSize: 24,
+  })
+}
+
+export interface GroupBounds {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+}
+
+/**
+ * 多节点组缩放：所有手柄都强制等比。
+ * 对侧边 / 角作为锚点，指针位置投影到「锚点 → 起始手柄」方向得到比例。
+ */
+export function groupResizeTransform(
+  handle: ResizeHandleKey,
+  world: Point,
+  startWorld: Point,
+  bounds: GroupBounds,
+  minScale = 0.05,
+): { scale: number; anchor: Point } {
+  const dir = HANDLE_DIR[handle]
+  const anchor = {
+    x:
+      dir.dx === 1
+        ? bounds.minX
+        : dir.dx === -1
+          ? bounds.maxX
+          : (bounds.minX + bounds.maxX) / 2,
+    y:
+      dir.dy === 1
+        ? bounds.minY
+        : dir.dy === -1
+          ? bounds.maxY
+          : (bounds.minY + bounds.maxY) / 2,
+  }
+  const startVector = {
+    x: startWorld.x - anchor.x,
+    y: startWorld.y - anchor.y,
+  }
+  const startDistance = Math.hypot(startVector.x, startVector.y)
+  if (startDistance < 0.001) return { scale: 1, anchor }
+  const ux = startVector.x / startDistance
+  const uy = startVector.y / startDistance
+  const projection =
+    (world.x - anchor.x) * ux + (world.y - anchor.y) * uy
+  const scale = Math.max(minScale, projection / startDistance)
+  return { scale, anchor }
+}
+
+export interface GroupScaleResult {
+  nodes: Map<string, { x: number; y: number; width: number; height: number }>
+  /** 只有两端都在组内的连线才会出现在这里。 */
+  edgePoints: Map<string, Point[]>
+}
+
+/**
+ * 以 anchor 为中心等比缩放一组节点。
+ * 节点位置、宽高按同一比例变化，旋转角不变；
+ * 只有两端都在组内的连线控制点一起缩放。
+ */
+export function scaleGroup(
+  nodes: MapNode[],
+  edges: MapEdge[],
+  ids: ReadonlySet<string>,
+  anchor: Point,
+  scale: number,
+): GroupScaleResult {
+  const result: GroupScaleResult = {
+    nodes: new Map(),
+    edgePoints: new Map(),
+  }
+  const transform = (point: Point): Point => ({
+    x: anchor.x + (point.x - anchor.x) * scale,
+    y: anchor.y + (point.y - anchor.y) * scale,
+  })
+
+  for (const node of nodes) {
+    if (!ids.has(node.id)) continue
+    const position = transform(node)
+    result.nodes.set(node.id, {
+      x: position.x,
+      y: position.y,
+      width: nodeWidth(node) * scale,
+      height: nodeHeight(node) * scale,
+    })
+  }
+
+  for (const edge of edges) {
+    if (!ids.has(edge.from) || !ids.has(edge.to)) continue
+    result.edgePoints.set(
+      edge.id,
+      edge.route.points.map((point) => transform(point)),
+    )
+  }
+
+  return result
 }
