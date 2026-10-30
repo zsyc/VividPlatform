@@ -105,16 +105,16 @@ describe('boxSelect', () => {
 })
 
 describe('resolveEmptyClick', () => {
-  it('creates when nothing selected and edit mode on', () => {
+  it('creates whenever edit mode is on, even with a selection', () => {
     expect(resolveEmptyClick(true, false)).toBe('create')
+    expect(resolveEmptyClick(true, true)).toBe('create')
   })
 
-  it('deselects when something is selected', () => {
-    expect(resolveEmptyClick(true, true)).toBe('deselect')
+  it('deselects when edit mode is off and something is selected', () => {
     expect(resolveEmptyClick(false, true)).toBe('deselect')
   })
 
-  it('does nothing when edit mode off and nothing selected', () => {
+  it('does nothing when edit mode is off and nothing is selected', () => {
     expect(resolveEmptyClick(false, false)).toBe('none')
   })
 })

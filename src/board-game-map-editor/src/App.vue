@@ -5,9 +5,9 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowRef,
   watch,
 } from 'vue'
-import JSZip from 'jszip'
 import MapCanvas from './components/MapCanvas.vue'
 import InspectorPanel from './components/InspectorPanel.vue'
 import ValidationPanel from './components/ValidationPanel.vue'
@@ -74,9 +74,14 @@ import {
   selectSingle,
   toggleNode as toggleNodeSelection,
 } from './core/selection'
-import { validateMap } from './core/validation'
+import { validateMap, type ValidationResult } from './core/validation'
 import { parseMapJson, safeFilename, serializeMap } from './core/io'
-import { exportZip } from './core/archive'
+import {
+  exportZip,
+  readArchive,
+  type ArchiveBackgroundEntry,
+} from './core/archive'
+import { resolveImageType } from './core/image'
 import {
   loadStoredBackground,
   loadStoredDefaultNodeSize,
@@ -133,12 +138,19 @@ const createOnEmpty = ref(true)
 const measureType = ref<MeasurementType>('length')
 /** 测量待确认点（世界坐标），攒够 2（长度）/ 3（角度）个点即记录为测量并清空。 */
 const measurePending = ref<Point[]>([])
-/** 线条模式的两点创建：第一点确认后暂存，第二次点击才真正落线。 */
-const lineDraftStart = ref<Point | null>(null)
+/** 线条模式的多段绘制：每次点击追加一个点，双击结束。 */
+const lineDraftPoints = ref<Point[]>([])
+/** 吸附总开关（顶栏按钮）；按住 Ctrl/Cmd 时临时关闭。 */
+const snapEnabled = ref(true)
+/** 是否正按住 Ctrl/Cmd（只用来临时抑制吸附，不影响多选）。 */
+const ctrlHeld = ref(false)
+/** 实际生效的吸附状态：按钮开着且没按修饰键。 */
+const snapOn = computed(() => snapEnabled.value && !ctrlHeld.value)
 /** 底图（编辑器辅助层）。 */
 const backgroundImage = ref<BackgroundImage | null>(null)
 /** 底图是否被选中（显示缩放/旋转手柄）。 */
-const backgroundSelected = ref(false)
+/** 底图是否进入「可移动 / 可缩放」编辑态（独立开关，与选择无关）。 */
+const backgroundEditable = ref(false)
 /** 导入下拉菜单开合。 */
 const importMenuOpen = ref(false)
 
@@ -151,9 +163,27 @@ const canvasRef = ref<CanvasExpose | null>(null)
 const mapFileInputRef = ref<HTMLInputElement | null>(null)
 const backgroundFileInputRef = ref<HTMLInputElement | null>(null)
 
-const validation = computed(() => validateMap(doc.value))
+/** 校验是 O(文档大小) 的，拖动时不能每帧跑：合并到改动停下后再算。 */
+const validation = shallowRef<ValidationResult>(validateMap(doc.value))
 const errorCount = computed(() => validation.value.errors.length)
 const warningCount = computed(() => validation.value.warnings.length)
+let validationTimer: number | undefined
+
+function refreshValidation(): void {
+  if (validationTimer !== undefined) {
+    window.clearTimeout(validationTimer)
+    validationTimer = undefined
+  }
+  validation.value = validateMap(doc.value)
+}
+
+function scheduleValidation(): void {
+  if (validationTimer !== undefined) window.clearTimeout(validationTimer)
+  validationTimer = window.setTimeout(() => {
+    validationTimer = undefined
+    validation.value = validateMap(doc.value)
+  }, 200)
+}
 
 const saveState = ref<'saved' | 'saving' | 'error'>('saved')
 const lastSavedAt = ref<Date | null>(null)
@@ -167,12 +197,14 @@ const toastTimers = new Map<number, number>()
 let mapSaveTimer: number | undefined
 let viewportSaveTimer: number | undefined
 let dragBefore: BoardMap | null = null
-let fieldBefore: BoardMap | null = null
 let storageErrorShown = false
 let docDirty = false
 let groupDragBase: {
-  nodes: Map<string, Point>
-  lines: Map<string, { from: Point; to: Point; points: Point[] }>
+  nodes: Map<string, { node: MapNode; x: number; y: number }>
+  lines: Map<
+    string,
+    { line: MapLine; from: Point; to: Point; points: Point[] }
+  >
 } | null = null
 /** 本次缩放结束时要记住的新节点尺寸（避免 pointermove 每帧写 localStorage）。 */
 let pendingNodeSize: { width: number; height: number } | null = null
@@ -204,13 +236,14 @@ const modeHint = computed(() => {
       : `连接模式（${kind}）：依次点击两个节点建立${kind}连接 · Esc 取消`
   }
   if (mode.value === 'measure') {
-    return '测量模式：点击画布放置测量点（最多 3 个）· 两点看长度与夹角 · 三点看中间夹角'
+    return `测量模式：点击画布放置测量点 · 吸附会自动贴合顶点/中心/端点/轮廓/连线 · 按住 Ctrl 自由取点`
   }
   if (mode.value === 'line') {
-    if (lineDraftStart.value) {
-      return '线条模式：起点已确定，再点一次确定终点 · Esc 取消'
+    const count = lineDraftPoints.value.length
+    if (count > 0) {
+      return `线条模式：已放 ${count} 个点 · 继续点击添加 · 双击结束 · Esc 放弃最后一点并固定 · 按住 Ctrl 关吸附`
     }
-    return '线条模式：点空白确定起点 · 再点一次确定终点 · 点既有线条/几何选中'
+    return '线条模式：依次点击放点（可点在几何上，自动吸附）· 双击结束 · Esc 取消'
   }
   return createOnEmpty.value
     ? '编辑模式（开）：点空白新建节点 · 点节点选中/拖动 · 右键框选 · Ctrl+点击多选'
@@ -253,6 +286,7 @@ function dismissToast(id: number): void {
 }
 
 function openDialog(options: DialogOptions): void {
+  commitPendingFieldEdit()
   dialog.value = options
 }
 
@@ -288,8 +322,12 @@ function normalizeSelection(): void {
   }
 }
 
+/**
+ * 历史记录只在这里去重并对齐时间戳。
+ * 注意：不要在 record() 里再比较一次——调用方已经确认过内容变化，
+ * 重复比较会让一次提交对整张地图做 4 次 JSON 序列化。
+ */
 function record(before: BoardMap): void {
-  if (mapContentKey(before) === mapContentKey(doc.value)) return
   undoStack.value.push(before)
   if (undoStack.value.length > 100) undoStack.value.shift()
   redoStack.value = []
@@ -300,17 +338,49 @@ function commitGroup(before: BoardMap | null): void {
   if (mapContentKey(before) === mapContentKey(doc.value)) return
   touch()
   record(before)
+  normalizeSelection()
 }
 
+/** 所有会改动文档的命令的唯一入口：先收尾未提交的字段编辑，再算一次差异。 */
 function transact(mutator: () => void): void {
+  commitPendingFieldEdit()
   const before = cloneMap(doc.value)
   mutator()
-  touch()
-  record(before)
+  commitGroup(before)
+}
+
+/** 字段编辑（输入框 / 滑块 / 取色）的进行中事务。 */
+let fieldBefore: BoardMap | null = null
+
+function beginFieldEdit(): void {
+  // 上一个字段若因为失焦丢事件没有结束，必须先收尾，否则会把两次编辑并成一步。
+  commitPendingFieldEdit()
+  fieldBefore = cloneMap(doc.value)
+}
+
+function endFieldEdit(): void {
+  commitPendingFieldEdit()
+}
+
+/** 收尾进行中的字段编辑；在选择/模式/导入/新建等改变上下文前必须调用。 */
+function commitPendingFieldEdit(): void {
+  const before = fieldBefore
+  fieldBefore = null
+  commitGroup(before)
+}
+
+/**
+ * 开始一次拖拽事务：先结束未提交的字段编辑，再快照当前文档。
+ * 必须在确认目标对象存在之后调用，避免留下不会被消费的过期快照。
+ */
+function beginDrag(): void {
+  commitPendingFieldEdit()
+  dragBefore = cloneMap(doc.value)
 }
 
 function undo(): void {
   if (dragBefore) return
+  commitPendingFieldEdit()
   const previous = undoStack.value.pop()
   if (!previous) {
     addToast('没有可撤销的操作', 'info')
@@ -323,6 +393,7 @@ function undo(): void {
 
 function redo(): void {
   if (dragBefore) return
+  commitPendingFieldEdit()
   const next = redoStack.value.pop()
   if (!next) {
     addToast('没有可重做的操作', 'info')
@@ -349,6 +420,7 @@ function scheduleSave(): void {
       lastSaveError.value = error
       return
     }
+    docDirty = false
     saveState.value = 'saved'
     lastSavedAt.value = new Date()
     lastSaveError.value = null
@@ -364,7 +436,8 @@ function scheduleViewportSave(): void {
   }, 350)
 }
 
-function flushSave(): void {
+/** 离开页面前落盘；失败时不能假装已保存。 */
+function flushSave(event?: BeforeUnloadEvent): void {
   if (mapSaveTimer !== undefined) {
     window.clearTimeout(mapSaveTimer)
     mapSaveTimer = undefined
@@ -373,7 +446,19 @@ function flushSave(): void {
     window.clearTimeout(viewportSaveTimer)
     viewportSaveTimer = undefined
   }
-  if (docDirty) saveStoredMap(doc.value)
+  if (docDirty) {
+    const error = saveStoredMap(doc.value)
+    if (error) {
+      lastSaveError.value = error
+      saveState.value = 'error'
+      if (event) {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+    } else {
+      docDirty = false
+    }
+  }
   saveStoredViewport(viewport.value)
 }
 
@@ -381,8 +466,8 @@ watch(
   doc,
   () => {
     docDirty = true
-    normalizeSelection()
     scheduleSave()
+    scheduleValidation()
   },
   { deep: true },
 )
@@ -395,17 +480,18 @@ watch(
   { deep: true },
 )
 
-// 离开线条模式时，未完成的起点立即作废（不写入文档、不进入撤销栈）。
+// 离开线条模式时，未完成的草稿立即作废（不写入文档、不进入撤销栈）。
 watch(mode, (next) => {
-  if (next !== 'line') lineDraftStart.value = null
+  if (next !== 'line') lineDraftPoints.value = []
 })
 
 function setMode(next: EditorMode): void {
   if (mode.value === next) return
+  commitPendingFieldEdit()
   mode.value = next
   connectStartId.value = null
   if (next !== 'measure') measurePending.value = []
-  if (next !== 'select') backgroundSelected.value = false
+  if (next !== 'select') backgroundEditable.value = false
   if (next === 'connect' || next === 'measure') {
     selection.value = emptySelection()
   }
@@ -421,11 +507,13 @@ function toggleCreateMode(): void {
 }
 
 function openInspectorTab(): void {
+  commitPendingFieldEdit()
   sidebarTab.value = 'inspector'
   if (mode.value === 'measure') setMode('select')
 }
 
 function openMeasureTab(): void {
+  commitPendingFieldEdit()
   sidebarTab.value = 'measure'
   setMode('measure')
 }
@@ -486,9 +574,9 @@ function deleteSelectedMeasurement(): void {
 }
 
 function onMeasurementLabelStart(id: string): void {
-  dragBefore = cloneMap(doc.value)
   const measurement = findMeasurement(doc.value, id)
   if (!measurement) return
+  beginDrag()
   selection.value = emptySelection()
 }
 
@@ -504,9 +592,9 @@ function moveMeasurementLabel(
 }
 
 function onMeasurementPointStart(id: string): void {
-  dragBefore = cloneMap(doc.value)
   const measurement = findMeasurement(doc.value, id)
   if (!measurement) return
+  beginDrag()
   selection.value = selectSingle('measurement', id)
 }
 
@@ -534,9 +622,9 @@ function moveMeasurementPoint(
 }
 
 function onMeasurementRotateStart(id: string): void {
-  dragBefore = cloneMap(doc.value)
   const measurement = findMeasurement(doc.value, id)
   if (!measurement || measurement.type !== 'angle') return
+  beginDrag()
   selection.value = selectSingle('measurement', id)
   measurementRotateBase = {
     id,
@@ -556,7 +644,8 @@ function rotateMeasurement(id: string, delta: number): void {
 
 function selectNode(id: string): void {
   if (!findNode(doc.value, id)) return
-  lineDraftStart.value = null
+  commitPendingFieldEdit()
+  lineDraftPoints.value = []
   if (mode.value === 'connect') {
     mode.value = 'select'
     connectStartId.value = null
@@ -566,6 +655,7 @@ function selectNode(id: string): void {
 
 function toggleNode(id: string): void {
   if (!findNode(doc.value, id) || mode.value === 'connect') return
+  commitPendingFieldEdit()
   selection.value = toggleNodeSelection(selection.value, id)
 }
 
@@ -583,6 +673,7 @@ function selectMixed(
   const validMeasurements = measurements.filter((id) =>
     findMeasurement(doc.value, id),
   )
+  commitPendingFieldEdit()
   selection.value = mergeMixed(
     selection.value,
     validNodes,
@@ -594,12 +685,14 @@ function selectMixed(
 }
 
 /** 混选时按类别收窄选择，便于批量编辑该类对象。 */
-function restrictSelection(kind: 'node' | 'edge' | 'line'): void {
+function restrictSelection(kind: 'node' | 'edge' | 'line' | 'measurement'): void {
+  commitPendingFieldEdit()
   selection.value = restrictToKind(selection.value, kind)
 }
 
 function selectEdge(id: string): void {
   if (!findEdge(doc.value, id)) return
+  commitPendingFieldEdit()
   if (mode.value === 'connect') {
     mode.value = 'select'
     connectStartId.value = null
@@ -609,7 +702,8 @@ function selectEdge(id: string): void {
 
 function selectLine(id: string): void {
   if (!findLine(doc.value, id)) return
-  lineDraftStart.value = null
+  commitPendingFieldEdit()
+  lineDraftPoints.value = []
   if (mode.value === 'connect') {
     mode.value = 'select'
     connectStartId.value = null
@@ -619,6 +713,7 @@ function selectLine(id: string): void {
 
 function selectMeasurement(id: string): void {
   if (!findMeasurement(doc.value, id)) return
+  commitPendingFieldEdit()
   if (mode.value === 'connect') {
     mode.value = 'select'
     connectStartId.value = null
@@ -627,44 +722,104 @@ function selectMeasurement(id: string): void {
 }
 
 function clearSelection(): void {
+  commitPendingFieldEdit()
   selection.value = emptySelection()
-  backgroundSelected.value = false
 }
 
 function cancelConnect(): void {
   connectStartId.value = null
 }
 
-/** 线条模式：第一次点击只确定起点，第二次点击才创建线条。 */
+/** 线条模式：每次点击追加一个点；双击结束成线，Esc 撤回上一个点。 */
 function onAddLine(x: number, y: number): void {
-  if (!lineDraftStart.value) {
-    lineDraftStart.value = { x: roundCoord(x), y: roundCoord(y) }
+  const point = { x: roundCoord(x), y: roundCoord(y) }
+  const points = lineDraftPoints.value
+  const last = points[points.length - 1]
+  if (last) {
+    // 以屏幕距离判断「太近」：双击的第二次点击会被这里吞掉，不会产生重复点。
+    const minDistance = 4 / Math.max(viewport.value.k, 0.01)
+    if (distance(last, point) < minDistance) return
+  }
+  if (points.length === 0) {
     // 开始画新线时结束旧选择，避免“选中态”与“画线中”混在一起。
     selection.value = emptySelection()
-    backgroundSelected.value = false
-    addToast('已确定线条起点，再点一次确定终点（Esc 取消）', 'info')
+  }
+  lineDraftPoints.value = [...points, point]
+}
+
+/** 双击结束：2 个点 = 直线，3 个及以上 = 多段线（中间点作为控制点）。 */
+function finishLine(): void {
+  const points = [...lineDraftPoints.value]
+  lineDraftPoints.value = []
+  if (points.length < 2) {
+    if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
     return
   }
-  const start = lineDraftStart.value
-  // 以屏幕距离判断“太近”，避免高缩放下误判为有效长度。
+  const line = createLine(trimLineTail(points))
+  addToast(
+    line.route.type === 'polyline'
+      ? `已添加 ${line.route.points.length + 2} 点折线线条，可继续拖控制点调整`
+      : '已添加线条，可继续拖动端点 / 路线控制点调整',
+    'success',
+  )
+}
+
+/**
+ * Esc：放弃最后一个点，并把已经成形的部分固定成线条。
+ * 只剩一个点（或本来不足两点）时无法成线，直接取消草稿。
+ */
+function settleLine(): void {
+  const points = [...lineDraftPoints.value]
+  if (points.length === 0) return
+  lineDraftPoints.value = []
+  const kept = points.slice(0, -1)
+  if (kept.length < 2) {
+    addToast('已放弃最后一个点，剩余点数不足，画线取消', 'info')
+    return
+  }
+  const cleaned = trimLineTail(kept)
+  const line = createLine(cleaned)
+  addToast(
+    line.route.type === 'polyline'
+      ? `已放弃最后一个点，固定为 ${line.route.points.length + 2} 点线条`
+      : '已放弃最后一个点，固定为直线',
+    'success',
+  )
+}
+
+/** 双击时第二下可能略微漂移：按「太近」阈值收敛尾部重复点。 */
+function trimLineTail(points: Point[]): Point[] {
   const minDistance = 4 / Math.max(viewport.value.k, 0.01)
-  if (Math.hypot(x - start.x, y - start.y) < minDistance) {
-    addToast('终点离起点太近，请点远一点', 'warning')
-    return
+  const result = [...points]
+  while (
+    result.length > 2 &&
+    distance(result[result.length - 2], result[result.length - 1]) <
+      minDistance
+  ) {
+    result.pop()
   }
+  return result
+}
+
+function createLine(points: Point[]): MapLine {
+  const from = points[0]
+  const to = points[points.length - 1]
+  const middle = points.slice(1, -1)
   const line: MapLine = {
     id: makeId('line'),
-    from: start,
-    to: { x: roundCoord(x), y: roundCoord(y) },
-    route: { type: 'straight', points: [] },
+    from,
+    to,
+    route:
+      middle.length > 0
+        ? { type: 'polyline', points: middle }
+        : { type: 'straight', points: [] },
   }
-  lineDraftStart.value = null
   transact(() => {
     doc.value.lines.push(line)
   })
   selection.value = selectSingle('line', line.id)
   sidebarTab.value = 'inspector'
-  addToast('已添加线条，可继续拖动端点 / 路线控制点调整', 'success')
+  return line
 }
 
 function addNodeAt(x: number, y: number): void {
@@ -677,7 +832,6 @@ function addNodeAt(x: number, y: number): void {
     width: roundCoord(defaultNodeSize.value.width),
     height: roundCoord(defaultNodeSize.value.height),
   }
-  backgroundSelected.value = false
   transact(() => {
     doc.value.nodes.push(node)
   })
@@ -1000,28 +1154,25 @@ function updateTitle(event: Event): void {
   doc.value.title = (event.target as HTMLInputElement).value
 }
 
-function beginFieldEdit(): void {
-  if (!fieldBefore) fieldBefore = cloneMap(doc.value)
-}
-
-function endFieldEdit(): void {
-  const before = fieldBefore
-  fieldBefore = null
-  commitGroup(before)
-}
-
-/** 记录当前选择里所有节点/线条的初始位置，供整体拖动按增量平移。 */
+/**
+ * 记录当前选择里所有节点/线条的初始位置，供整体拖动按增量平移。
+ * 直接持有对象引用：拖拽每帧都要用，走 findNode() 会退化成 O(选择数 × 文档大小)。
+ */
 function buildGroupDragBase(): void {
-  const nodes = new Map<string, Point>()
+  const nodes = new Map<string, { node: MapNode; x: number; y: number }>()
   for (const id of selection.value.nodes) {
     const node = findNode(doc.value, id)
-    if (node) nodes.set(id, { x: node.x, y: node.y })
+    if (node) nodes.set(id, { node, x: node.x, y: node.y })
   }
-  const lines = new Map<string, { from: Point; to: Point; points: Point[] }>()
+  const lines = new Map<
+    string,
+    { line: MapLine; from: Point; to: Point; points: Point[] }
+  >()
   for (const id of selection.value.lines) {
     const line = findLine(doc.value, id)
     if (line) {
       lines.set(id, {
+        line,
         from: { ...line.from },
         to: { ...line.to },
         points: line.route.points.map((point) => ({ ...point })),
@@ -1034,38 +1185,32 @@ function buildGroupDragBase(): void {
 /** 把所有初始位置的节点/线条平移 (dx, dy)。 */
 function applyGroupDelta(dx: number, dy: number): void {
   if (!groupDragBase) return
-  for (const [id, base] of groupDragBase.nodes) {
-    const node = findNode(doc.value, id)
-    if (node) {
-      node.x = roundCoord(base.x + dx)
-      node.y = roundCoord(base.y + dy)
-    }
+  for (const base of groupDragBase.nodes.values()) {
+    base.node.x = roundCoord(base.x + dx)
+    base.node.y = roundCoord(base.y + dy)
   }
-  for (const [id, base] of groupDragBase.lines) {
-    const line = findLine(doc.value, id)
-    if (line) {
-      line.from = {
-        x: roundCoord(base.from.x + dx),
-        y: roundCoord(base.from.y + dy),
-      }
-      line.to = {
-        x: roundCoord(base.to.x + dx),
-        y: roundCoord(base.to.y + dy),
-      }
-      line.route.points = base.points.map((point) => ({
-        x: roundCoord(point.x + dx),
-        y: roundCoord(point.y + dy),
-      }))
+  for (const base of groupDragBase.lines.values()) {
+    base.line.from = {
+      x: roundCoord(base.from.x + dx),
+      y: roundCoord(base.from.y + dy),
     }
+    base.line.to = {
+      x: roundCoord(base.to.x + dx),
+      y: roundCoord(base.to.y + dy),
+    }
+    base.line.route.points = base.points.map((point) => ({
+      x: roundCoord(point.x + dx),
+      y: roundCoord(point.y + dy),
+    }))
   }
 }
 
 function onNodeDragStart(id: string): void {
-  dragBefore = cloneMap(doc.value)
   if (!findNode(doc.value, id)) return
   if (!selection.value.nodes.includes(id)) {
     selection.value = selectSingle('node', id)
   }
+  beginDrag()
   buildGroupDragBase()
 }
 
@@ -1084,11 +1229,11 @@ function moveNode(id: string, x: number, y: number): void {
 
 /** 拖动线条本体：把线条加入选择后按组拖动。 */
 function onLineMoveStart(id: string): void {
-  dragBefore = cloneMap(doc.value)
   if (!findLine(doc.value, id)) return
   if (!selection.value.lines.includes(id)) {
     selection.value = selectSingle('line', id)
   }
+  beginDrag()
   buildGroupDragBase()
 }
 
@@ -1099,9 +1244,10 @@ function moveLine(id: string, fromX: number, fromY: number): void {
 }
 
 function onResizeNodeStart(id: string): void {
-  dragBefore = cloneMap(doc.value)
   const node = findNode(doc.value, id)
-  if (node) selection.value = selectSingle('node', id)
+  if (!node) return
+  selection.value = selectSingle('node', id)
+  beginDrag()
 }
 
 function resizeNode(
@@ -1122,7 +1268,7 @@ function resizeNode(
 
 /** 多节点组缩放：每次移动都从起始快照重新计算，避免误差累积。 */
 function onGroupResizeStart(): void {
-  dragBefore = cloneMap(doc.value)
+  beginDrag()
   groupResizeSource = cloneMap(doc.value)
 }
 
@@ -1134,8 +1280,11 @@ function resizeGroup(scale: number, anchorX: number, anchorY: number): void {
     x: anchorX,
     y: anchorY,
   }, scale)
+  // 每帧建一次索引，避免「每个选中对象再扫一遍整张地图」。
+  const nodeById = new Map(doc.value.nodes.map((node) => [node.id, node]))
+  const edgeById = new Map(doc.value.edges.map((edge) => [edge.id, edge]))
   for (const [id, dims] of result.nodes) {
-    const node = findNode(doc.value, id)
+    const node = nodeById.get(id)
     if (!node) continue
     node.x = roundCoord(dims.x)
     node.y = roundCoord(dims.y)
@@ -1143,7 +1292,7 @@ function resizeGroup(scale: number, anchorX: number, anchorY: number): void {
     node.height = roundCoord(dims.height)
   }
   for (const [id, points] of result.edgePoints) {
-    const edge = findEdge(doc.value, id)
+    const edge = edgeById.get(id)
     if (!edge) continue
     edge.route.points = points.map((point) => ({
       x: roundCoord(point.x),
@@ -1173,15 +1322,15 @@ function endDrag(): void {
 }
 
 function onControlDragStart(edgeId: string): void {
-  dragBefore = cloneMap(doc.value)
-  const edge = findEdge(doc.value, edgeId)
-  if (edge) selection.value = selectSingle('edge', edgeId)
+  if (!findEdge(doc.value, edgeId)) return
+  selection.value = selectSingle('edge', edgeId)
+  beginDrag()
 }
 
 function onLineDragStart(lineId: string): void {
-  dragBefore = cloneMap(doc.value)
-  const line = findLine(doc.value, lineId)
-  if (line) selection.value = selectSingle('line', lineId)
+  if (!findLine(doc.value, lineId)) return
+  selection.value = selectSingle('line', lineId)
+  beginDrag()
 }
 
 function moveLineEndpoint(
@@ -1216,9 +1365,9 @@ function onLineControlDragStart(
   lineId: string,
   _index: number,
 ): void {
-  dragBefore = cloneMap(doc.value)
-  const line = findLine(doc.value, lineId)
-  if (line) selection.value = selectSingle('line', lineId)
+  if (!findLine(doc.value, lineId)) return
+  selection.value = selectSingle('line', lineId)
+  beginDrag()
 }
 
 function moveLineControlPoint(
@@ -1235,59 +1384,57 @@ function moveLineControlPoint(
   point.y = y
 }
 
+/** 批量切换路线类型：每条对象各自做一次形状转换，全部记为一步。 */
 function setRouteType(
   target: 'edge' | 'line',
-  id: string,
+  ids: string[],
   type: RouteType,
 ): void {
-  const source =
-    target === 'edge' ? findEdge(doc.value, id) : findLine(doc.value, id)
-  if (!source || source.route.type === type) return
-  const from =
-    target === 'edge'
-      ? findNode(doc.value, (source as MapEdge).from)
-      : (source as MapLine).from
-  const to =
-    target === 'edge'
-      ? findNode(doc.value, (source as MapEdge).to)
-      : (source as MapLine).to
-  if (!from || !to) return
-  const next = convertRoute(source.route, type, from, to)
+  let changed = 0
   transact(() => {
-    if (target === 'edge') {
-      const item = findEdge(doc.value, id)
-      if (item) item.route = next
-    } else {
-      const item = findLine(doc.value, id)
-      if (item) item.route = next
+    for (const id of ids) {
+      const item =
+        target === 'edge' ? findEdge(doc.value, id) : findLine(doc.value, id)
+      if (!item || item.route.type === type) continue
+      const from =
+        target === 'edge'
+          ? findNode(doc.value, (item as MapEdge).from)
+          : (item as MapLine).from
+      const to =
+        target === 'edge'
+          ? findNode(doc.value, (item as MapEdge).to)
+          : (item as MapLine).to
+      if (!from || !to) continue
+      item.route = convertRoute(item.route, type, from, to)
+      changed += 1
     }
   })
+  if (changed === 0) return
   addToast(`路线已切换为${ROUTE_NAMES[type]}`, 'success')
 }
 
-function resetRoute(target: 'edge' | 'line', id: string): void {
-  const source =
-    target === 'edge' ? findEdge(doc.value, id) : findLine(doc.value, id)
-  if (!source) return
-  const from =
-    target === 'edge'
-      ? findNode(doc.value, (source as MapEdge).from)
-      : (source as MapLine).from
-  const to =
-    target === 'edge'
-      ? findNode(doc.value, (source as MapEdge).to)
-      : (source as MapLine).to
-  if (!from || !to) return
-  const next = defaultRoute(source.route.type, from, to)
+/** 批量重置路线形状。 */
+function resetRoute(target: 'edge' | 'line', ids: string[]): void {
+  let changed = 0
   transact(() => {
-    if (target === 'edge') {
-      const item = findEdge(doc.value, id)
-      if (item) item.route = next
-    } else {
-      const item = findLine(doc.value, id)
-      if (item) item.route = next
+    for (const id of ids) {
+      const item =
+        target === 'edge' ? findEdge(doc.value, id) : findLine(doc.value, id)
+      if (!item) continue
+      const from =
+        target === 'edge'
+          ? findNode(doc.value, (item as MapEdge).from)
+          : (item as MapLine).from
+      const to =
+        target === 'edge'
+          ? findNode(doc.value, (item as MapEdge).to)
+          : (item as MapLine).to
+      if (!from || !to) continue
+      item.route = defaultRoute(item.route.type, from, to)
+      changed += 1
     }
   })
+  if (changed === 0) return
   addToast('已重置路线形状', 'success')
 }
 
@@ -1310,12 +1457,14 @@ function createNewMap(): void {
   connectStartId.value = null
   mode.value = 'select'
   sidebarTab.value = 'inspector'
-  backgroundSelected.value = false
+  backgroundEditable.value = false
   nextTick(() => canvasRef.value?.fitView())
   addToast('已新建空白地图', 'success')
 }
 
 function openValidation(): void {
+  commitPendingFieldEdit()
+  refreshValidation()
   sidebarTab.value = 'validation'
   if (mode.value === 'measure') setMode('select')
   if (errorCount.value === 0 && warningCount.value === 0) {
@@ -1378,63 +1527,67 @@ async function importJsonFile(file: File): Promise<void> {
   applyImportedMap(text)
 }
 
-/** zip 里同时可能有底图：先校验 map.json，通过后再尝试恢复底图。 */
+/**
+ * zip 导入 = 「完整项目」：地图 + 底图 + 底图元数据全部先在内存里解析好，
+ * 任何一步失败都不动当前文档，成功后一次性应用。
+ */
 async function importZipFile(file: File): Promise<void> {
+  let contents: Awaited<ReturnType<typeof readArchive>>
   try {
-    const zip = await JSZip.loadAsync(file)
-    const mapEntry = zip.file('map.json')
-    if (!mapEntry) {
-      addToast('zip 里没有 map.json', 'error')
-      return
-    }
-    const text = await mapEntry.async('string')
-    // 先校验地图：地图不通过时完全不动底图。
-    const result = parseMapJson(text)
-    if (!result.ok) {
-      showImportErrors(result.errors)
-      addToast('导入失败，当前地图与底图均未改变', 'error')
-      return
-    }
-
-    const imageEntry = Object.values(zip.files).find(
-      (entry) =>
-        entry.dir === false &&
-        entry.name !== 'map.json' &&
-        /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(entry.name),
-    )
-    if (imageEntry) {
-      const base64 = await imageEntry.async('base64')
-      const mime =
-        imageEntry.name.toLowerCase().endsWith('.png')
-          ? 'image/png'
-          : imageEntry.name.toLowerCase().endsWith('.webp')
-            ? 'image/webp'
-            : imageEntry.name.toLowerCase().endsWith('.gif')
-              ? 'image/gif'
-              : imageEntry.name.toLowerCase().endsWith('.svg')
-                ? 'image/svg+xml'
-                : 'image/jpeg'
-      try {
-        const { width, height } = await readImageSize(
-          `data:${mime};base64,${base64}`,
-        )
-        backgroundImage.value = {
-          dataUrl: `data:${mime};base64,${base64}`,
-          width,
-          height,
-          name: imageEntry.name,
-        }
-        const error = saveStoredBackground(backgroundImage.value)
-        if (error) addToast(error, 'warning')
-      } catch {
-        // 图片失败不阻塞地图；保留旧底图并明确提示。
-        addToast('地图已导入，但 zip 里的底图无法读取，已保留原底图', 'warning')
-      }
-    }
-    applyMapObject(result.map)
+    contents = await readArchive(file)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     addToast(`导入 zip 失败：${message}`, 'error')
+    return
+  }
+
+  const result = parseMapJson(contents.mapText)
+  if (!result.ok) {
+    showImportErrors(result.errors)
+    addToast('导入失败，当前地图与底图均未改变', 'error')
+    return
+  }
+
+  // zip 就是完整项目：没有图片 = 这个项目没有底图，所以一并清空。
+  let background: BackgroundImage | null = null
+  if (contents.background) {
+    try {
+      background = await toBackgroundImage(contents.background)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      addToast(`导入失败：zip 里的底图无法读取（${message}），当前地图未改变`, 'error')
+      return
+    }
+  }
+
+  applyProject(result.map, { background, warnings: contents.warnings })
+}
+
+/** 把 zip 里的底图条目还原成编辑器状态（缺元数据时退回自然尺寸、0,0）。 */
+async function toBackgroundImage(
+  entry: ArchiveBackgroundEntry,
+): Promise<BackgroundImage> {
+  const natural = await readImageSize(entry.dataUrl)
+  const meta = entry.meta
+  if (!meta) {
+    return {
+      dataUrl: entry.dataUrl,
+      width: natural.width,
+      height: natural.height,
+      name: entry.fileName,
+    }
+  }
+  return {
+    dataUrl: entry.dataUrl,
+    x: meta.x,
+    y: meta.y,
+    width: meta.width,
+    height: meta.height,
+    name: meta.name || entry.fileName,
+    opacity: meta.opacity,
+    saturation: meta.saturation,
+    rotation: meta.rotation,
+    ...(meta.pixelated ? { pixelated: true } : {}),
   }
 }
 
@@ -1445,24 +1598,45 @@ function applyImportedMap(text: string): void {
     addToast('导入失败，当前地图未改变', 'error')
     return
   }
-  applyMapObject(result.map)
+  // 纯 JSON 只替换地图，不动底图。
+  applyProject(result.map, {})
 }
 
-function applyMapObject(imported: BoardMap): void {
+function applyProject(
+  imported: BoardMap,
+  options: { background?: BackgroundImage | null; warnings?: string[] },
+): void {
+  const clearsBackground =
+    options.background === null && backgroundImage.value !== null
   transact(() => {
     doc.value = imported
   })
+  if (options.background !== undefined) {
+    backgroundImage.value = options.background
+    backgroundEditable.value = false
+    reportBackgroundSave(saveStoredBackground(options.background))
+  }
   selection.value = emptySelection()
   connectStartId.value = null
   mode.value = 'select'
   sidebarTab.value = 'inspector'
   measurePending.value = []
-  backgroundSelected.value = false
+  backgroundEditable.value = false
   nextTick(() => canvasRef.value?.fitView())
+
+  const backgroundState =
+    options.background === undefined
+      ? ''
+      : options.background
+        ? '，已恢复底图'
+        : clearsBackground
+          ? '，已清除原底图'
+          : ''
   addToast(
-    `导入成功：${imported.nodes.length} 个节点、${imported.edges.length} 条连接`,
+    `导入成功：${imported.nodes.length} 个节点、${imported.edges.length} 条连接${backgroundState}`,
     'success',
   )
+  for (const warning of options.warnings ?? []) addToast(warning, 'warning')
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -1477,6 +1651,7 @@ function downloadBlob(blob: Blob, filename: string): void {
 }
 
 async function exportMap(): Promise<void> {
+  refreshValidation()
   const map = cloneMap(doc.value)
   map.updatedAt = nowIso()
   doc.value.updatedAt = map.updatedAt
@@ -1517,13 +1692,20 @@ async function onBackgroundFileChange(event: Event): Promise<void> {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  if (!resolveImageType(file.name, file.type)) {
+    addToast(
+      `不支持的图片格式：${file.name}（请用 PNG / JPEG / WebP / GIF / BMP / SVG）`,
+      'error',
+    )
+    return
+  }
   try {
     const dataUrl = await readFileAsDataUrl(file)
     const { width, height } = await readImageSize(dataUrl)
     backgroundImage.value = { dataUrl, width, height, name: file.name }
     const error = saveStoredBackground(backgroundImage.value)
-    if (error) addToast(error, 'warning')
-    else addToast(`已导入底图：${file.name}`, 'success')
+    reportBackgroundSave(error)
+    if (!error) addToast(`已导入底图：${file.name}`, 'success')
   } catch (error) {
     addToast(
       `导入底图失败：${error instanceof Error ? error.message : String(error)}`,
@@ -1534,20 +1716,74 @@ async function onBackgroundFileChange(event: Event): Promise<void> {
 
 function clearBackground(): void {
   backgroundImage.value = null
-  backgroundSelected.value = false
+  backgroundEditable.value = false
   saveStoredBackground(null)
   addToast('已移除底图', 'info')
 }
 
-function toggleBackgroundSelection(): void {
-  backgroundSelected.value = !backgroundSelected.value
-  if (backgroundSelected.value) selection.value = emptySelection()
+function toggleBackgroundEditable(): void {
+  if (!backgroundImage.value) return
+  backgroundEditable.value = !backgroundEditable.value
+  if (backgroundEditable.value) selection.value = emptySelection()
+}
+
+/** 拖动底图本体：只改左上角，尺寸与旋转保持不变。 */
+function moveBackground(x: number, y: number): void {
+  if (!backgroundImage.value) return
+  backgroundImage.value.x = x
+  backgroundImage.value.y = y
+}
+
+/** 像素风开关：放大/拉伸时保持硬边（适合低分辨率像素棋盘）。 */
+function toggleBackgroundPixelated(): void {
+  const background = backgroundImage.value
+  if (!background) return
+  background.pixelated = !background.pixelated
+  saveBackgroundNow()
+}
+
+/**
+ * 恢复原比例：宽度不变，高度按原图宽高比重算，中心保持不动。
+ * 需要真实的图片像素尺寸，所以现解码一次（点击频率极低，不做缓存）。
+ */
+async function restoreBackgroundAspect(): Promise<void> {
+  const background = backgroundImage.value
+  if (!background) return
+  let natural: { width: number; height: number }
+  try {
+    natural = await readImageSize(background.dataUrl)
+  } catch {
+    addToast('无法读取底图尺寸，恢复原比例失败', 'error')
+    return
+  }
+  if (natural.width <= 0 || natural.height <= 0) return
+  const centerY = (background.y ?? 0) + background.height / 2
+  const height = Math.max(24, background.width / (natural.width / natural.height))
+  background.height = roundCoord(height)
+  background.y = roundCoord(centerY - height / 2)
+  saveBackgroundNow()
+  addToast('已恢复原图宽高比', 'success')
 }
 
 function saveBackgroundNow(): void {
   if (!backgroundImage.value) return
-  const error = saveStoredBackground(backgroundImage.value)
-  if (error) addToast(error, 'warning')
+  reportBackgroundSave(saveStoredBackground(backgroundImage.value))
+}
+
+/**
+ * 底图保存失败只提示一次：图片超出配额时，每次拖动都会失败，
+ * 逐次弹窗会盖住画布。成功后自动复位，下一次真出问题还能再提醒。
+ */
+let lastBackgroundSaveError: string | null = null
+
+function reportBackgroundSave(error: string | null): void {
+  if (!error) {
+    lastBackgroundSaveError = null
+    return
+  }
+  if (lastBackgroundSaveError === error) return
+  lastBackgroundSaveError = error
+  addToast(error, 'warning')
 }
 
 function setBackgroundOpacity(event: Event): void {
@@ -1598,10 +1834,9 @@ let measurementRotateBase:
   | null = null
 
 function onNodeRotateStart(id: string): void {
-  dragBefore = cloneMap(doc.value)
-  const node = findNode(doc.value, id)
-  if (!node) return
+  if (!findNode(doc.value, id)) return
   selection.value = selectSingle('node', id)
+  beginDrag()
 }
 
 function rotateNode(id: string, rotation: number): void {
@@ -1613,8 +1848,8 @@ function rotateNode(id: string, rotation: number): void {
 function onLineRotateStart(id: string): void {
   const line = findLine(doc.value, id)
   if (!line) return
-  dragBefore = cloneMap(doc.value)
   selection.value = selectSingle('line', id)
+  beginDrag()
   lineRotateBase = {
     id,
     from: { ...line.from },
@@ -1641,8 +1876,8 @@ function rotateLine(id: string, delta: number): void {
 function onEdgeRotateStart(id: string): void {
   const edge = findEdge(doc.value, id)
   if (!edge || edge.route.points.length === 0) return
-  dragBefore = cloneMap(doc.value)
   selection.value = selectSingle('edge', id)
+  beginDrag()
   const from = findNode(doc.value, edge.from)
   const to = findNode(doc.value, edge.to)
   const points = edge.route.points.map((point) => ({ ...point }))
@@ -1729,7 +1964,23 @@ function isTypingTarget(target: EventTarget | null): boolean {
   )
 }
 
+/** Ctrl / Cmd 按下即临时关闭吸附；松开恢复。 */
+function trackModifier(event: KeyboardEvent, down: boolean): void {
+  if (event.key !== 'Control' && event.key !== 'Meta') return
+  ctrlHeld.value = down
+}
+
+function onKeyUp(event: KeyboardEvent): void {
+  trackModifier(event, false)
+}
+
+/** 窗口失焦时按键状态不可靠，直接复位，避免吸附被永久关掉。 */
+function resetModifiers(): void {
+  ctrlHeld.value = false
+}
+
 function onKeyDown(event: KeyboardEvent): void {
+  trackModifier(event, true)
   if (dialog.value) return
 
   if (isTypingTarget(event.target)) {
@@ -1738,15 +1989,22 @@ function onKeyDown(event: KeyboardEvent): void {
   }
 
   if (event.key === 'Escape') {
-    if (lineDraftStart.value) {
-      lineDraftStart.value = null
+    if (lineDraftPoints.value.length > 0) {
+      // 多段绘制：放弃最后一个点，并固定已经成形的线条。
+      settleLine()
     } else if (connectStartId.value) {
       connectStartId.value = null
-    } else if (backgroundSelected.value) {
-      backgroundSelected.value = false
+    } else if (backgroundEditable.value) {
+      backgroundEditable.value = false
     } else if (!isSelectionEmpty(selection.value)) {
       selection.value = emptySelection()
     }
+    return
+  }
+
+  if (event.key === 'Enter' && lineDraftPoints.value.length > 0) {
+    event.preventDefault()
+    finishLine()
     return
   }
 
@@ -1780,6 +2038,8 @@ function onKeyDown(event: KeyboardEvent): void {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('keyup', onKeyUp)
+  window.addEventListener('blur', resetModifiers)
   window.addEventListener('beforeunload', flushSave)
   window.addEventListener('click', closeImportMenu)
   if (storedResult.error) addToast(storedResult.error, 'warning')
@@ -1796,6 +2056,8 @@ function closeImportMenu(): void {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('keyup', onKeyUp)
+  window.removeEventListener('blur', resetModifiers)
   window.removeEventListener('beforeunload', flushSave)
   window.removeEventListener('click', closeImportMenu)
   for (const timer of toastTimers.values()) window.clearTimeout(timer)
@@ -1887,6 +2149,23 @@ onBeforeUnmount(() => {
         </button>
       </nav>
 
+      <button
+        type="button"
+        class="snap-toggle"
+        :class="{ active: snapOn, suppressed: snapEnabled && !snapOn }"
+        :aria-pressed="snapEnabled"
+        :title="
+          snapEnabled
+            ? '吸附已开：测量取点/画线会自动贴合顶点、中心、端点、轮廓与路径（按住 Ctrl 临时关闭）'
+            : '吸附已关：取点完全自由（点一下重新开启）'
+        "
+        @click="snapEnabled = !snapEnabled"
+      >
+        <span class="snap-text">吸附</span>
+        <span class="snap-switch" aria-hidden="true"><i></i></span>
+        <span v-if="snapEnabled && !snapOn" class="snap-note">Ctrl</span>
+      </button>
+
       <div class="toolbar-actions">
         <button
           type="button"
@@ -1972,9 +2251,11 @@ onBeforeUnmount(() => {
           :connect-start-id="connectStartId"
           :create-on-empty="createOnEmpty"
           :background="backgroundImage"
-          :background-selected="backgroundSelected"
+          :background-editable="backgroundEditable"
           :measure-pending="measurePending"
-          :line-start="lineDraftStart"
+          :measure-type="measureType"
+          :line-draft="lineDraftPoints"
+          :snap-on="snapOn"
           @update:viewport="onViewportChange"
           @select-node="selectNode"
           @toggle-node="toggleNode"
@@ -1986,6 +2267,7 @@ onBeforeUnmount(() => {
           @cancel-connect="cancelConnect"
           @add-node="addNodeAt"
           @add-line="onAddLine"
+          @finish-line="finishLine"
           @connect-node="connectNode"
           @measure-point="onMeasurePoint"
           @measurement-label-start="onMeasurementLabelStart"
@@ -2006,6 +2288,8 @@ onBeforeUnmount(() => {
           @line-drag-end="endDrag"
           @background-resize-move="resizeBackground"
           @background-resize-end="saveBackgroundNow"
+          @background-move="moveBackground"
+          @background-move-end="saveBackgroundNow"
           @background-rotate-move="rotateBackground"
           @background-rotate-end="saveBackgroundNow"
           @node-rotate-start="onNodeRotateStart"
@@ -2094,13 +2378,18 @@ onBeforeUnmount(() => {
               </span>
               <button
                 type="button"
-                class="bg-edit"
-                :class="{ active: backgroundSelected }"
-                :aria-pressed="backgroundSelected"
-                title="选中底图以缩放 / 旋转"
-                @click="toggleBackgroundSelection"
+                class="bg-move-toggle"
+                :class="{ active: backgroundEditable }"
+                :aria-pressed="backgroundEditable"
+                :title="
+                  backgroundEditable
+                    ? '底图可编辑：在画布上拖动底图移动、拖 8 个手柄缩放、拖上边中点外侧的圆形标记旋转（再点一次锁定）'
+                    : '底图已锁定：不会被误拖动；透明度 / 饱和度仍可调（点一下解锁）'
+                "
+                @click="toggleBackgroundEditable"
               >
-                编辑
+                <span>移动/缩放</span>
+                <span class="snap-switch" aria-hidden="true"><i></i></span>
               </button>
               <button
                 type="button"
@@ -2135,8 +2424,36 @@ onBeforeUnmount(() => {
                 @change="saveBackgroundNow"
               />
             </label>
+            <div class="bg-tools">
+              <button
+                type="button"
+                class="bg-tool"
+                :class="{ active: backgroundImage.pixelated }"
+                :aria-pressed="!!backgroundImage.pixelated"
+                title="像素风：放大或单向拉伸时保持方块硬边，不做模糊插值。适合低分辨率像素棋盘；关闭后按浏览器默认平滑缩放。"
+                @click="toggleBackgroundPixelated"
+              >
+                <span class="bg-tool-badge" aria-hidden="true">!</span>
+                <span>像素风</span>
+                <span class="snap-switch" aria-hidden="true"><i></i></span>
+              </button>
+              <button
+                type="button"
+                class="bg-tool"
+                title="宽度不变，按原图宽高比重算高度，中心保持不动"
+                @click="restoreBackgroundAspect"
+              >
+                恢复原比例
+              </button>
+            </div>
+            <p class="bg-tool-note">
+              <span class="bg-tool-badge" aria-hidden="true">!</span>
+              <span>
+                像素风开启后，放大或单向拉伸都不会被插值糊掉（保留方块边缘）；关闭则使用浏览器默认的平滑缩放。误拉伸了图，用「恢复原比例」一键拉回。
+              </span>
+            </p>
             <p class="bg-hint">
-              底图在最底层；选中「编辑」后画布上可拖 8 个手柄缩放、拖角上圆形标记旋转。
+              底图固定在最底层。开关打开后：拖底图本体可移动、拖 8 个手柄缩放（四角等比、四边单向伸缩，按住 Shift 保持原比例）、拖上边中点外侧的圆形标记旋转；关闭后底图锁定，点击会穿透到画布（透明度 / 饱和度始终可调）。
             </p>
             <button
               type="button"
@@ -2377,6 +2694,85 @@ onBeforeUnmount(() => {
   background: var(--surface-2);
   border-radius: 8px;
   flex: none;
+}
+
+/* 吸附开关：贴在「测量」右侧，用留白与模式组拉开距离。 */
+.snap-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+  margin-left: 10px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--muted);
+  border-radius: 8px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  padding: 0.42rem 0.6rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.snap-toggle:hover {
+  border-color: #94a3b8;
+}
+
+.snap-toggle.active {
+  color: var(--accent);
+  border-color: rgba(79, 70, 229, 0.4);
+  background: #eef2ff;
+}
+
+.snap-toggle.suppressed {
+  color: #94a3b8;
+  border-style: dashed;
+}
+
+.snap-text {
+  line-height: 1;
+}
+
+/* 左右切换的滑块：开=靠右且为主题色，关=靠左灰色。 */
+.snap-switch {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 14px;
+  border-radius: 999px;
+  background: #cbd5e1;
+  transition: background 120ms ease;
+}
+
+.snap-switch i {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+  transition: transform 120ms ease;
+}
+
+.snap-toggle.active .snap-switch {
+  background: var(--accent);
+}
+
+.snap-toggle.active .snap-switch i {
+  transform: translateX(12px);
+}
+
+.snap-note {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 0 3px;
+  opacity: 0.75;
 }
 
 .mode-button {
@@ -2704,6 +3100,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 0.4rem;
+  min-width: 0;
   margin-top: 0.5rem;
   font-size: 11px;
   color: var(--ink-2);
@@ -2748,36 +3145,148 @@ onBeforeUnmount(() => {
 .bg-panel {
   margin-top: 0.5rem;
   display: grid;
+  /* 单列必须允许收缩：隐式 auto 轨道会被 nowrap 的文件名撑开，导致整块溢出侧栏。 */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.4rem;
+  min-width: 0;
 }
 
-.bg-edit {
+.bg-move-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
   flex: none;
   border: 1px solid var(--line);
   background: #fff;
-  color: var(--ink-2);
-  border-radius: 5px;
+  color: var(--muted);
+  border-radius: 6px;
   font: inherit;
   font-size: 10px;
-  padding: 0.15rem 0.4rem;
+  padding: 0.15rem 0.35rem;
   cursor: pointer;
+  white-space: nowrap;
 }
 
-.bg-edit.active {
+.bg-move-toggle:hover {
+  border-color: #94a3b8;
+}
+
+.bg-move-toggle.active {
   color: var(--accent);
-  border-color: var(--accent);
+  border-color: rgba(79, 70, 229, 0.4);
   background: #eef2ff;
+}
+
+.bg-move-toggle .snap-switch {
+  width: 22px;
+  height: 12px;
+}
+
+.bg-move-toggle .snap-switch i {
+  width: 8px;
+  height: 8px;
+}
+
+.bg-move-toggle.active .snap-switch {
+  background: var(--accent);
+}
+
+.bg-move-toggle.active .snap-switch i {
+  transform: translateX(10px);
 }
 
 .bg-opacity {
   display: grid;
   gap: 0.2rem;
+  min-width: 0;
   font-size: 10px;
   color: var(--muted);
 }
 
 .bg-opacity input[type='range'] {
   width: 100%;
+}
+
+.bg-tools {
+  display: flex;
+  gap: 0.4rem;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.bg-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-2);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 11px;
+  padding: 0.42rem 0.4rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bg-tool:hover {
+  border-color: #94a3b8;
+}
+
+.bg-tool.active {
+  color: var(--accent);
+  border-color: rgba(79, 70, 229, 0.4);
+  background: #eef2ff;
+}
+
+.bg-tool .snap-switch {
+  width: 22px;
+  height: 12px;
+}
+
+.bg-tool .snap-switch i {
+  width: 8px;
+  height: 8px;
+}
+
+.bg-tool.active .snap-switch {
+  background: var(--accent);
+}
+
+.bg-tool.active .snap-switch i {
+  transform: translateX(10px);
+}
+
+.bg-tool-badge {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid #fbbf24;
+  background: #fffbeb;
+  color: #b45309;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.bg-tool-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.bg-tool-note .bg-tool-badge {
+  margin-top: 1px;
 }
 
 .bg-hint {
@@ -3016,6 +3525,11 @@ onBeforeUnmount(() => {
 
   .mode-group {
     order: 3;
+  }
+
+  .snap-toggle {
+    order: 3;
+    margin-left: 0;
   }
 
   .toolbar-actions {

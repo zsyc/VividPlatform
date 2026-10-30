@@ -78,6 +78,11 @@ export interface BoxResizeInput {
   proportionalOnAll?: boolean
   /** 按住 Shift：边手柄先变成规则形（w=h），再按比例伸缩。 */
   snapRegular?: boolean
+  /**
+   * 边手柄按住 Shift 的另一种语义：保持「起始宽高比」做等比伸缩
+   * （底图用这个，而不是变正方形）。锚点仍是对侧边。
+   */
+  keepAspect?: boolean
 }
 
 /**
@@ -121,6 +126,36 @@ export function resizeBoxDims(input: BoxResizeInput): {
     )
     const scale = Math.max(minScale, projection / startDist)
     return { width: startWidth * scale, height: startHeight * scale }
+  }
+
+  // 边手柄 + Shift（保持起始宽高比）：按被拖动的那一轴算出新尺寸，另一轴按比例推出。
+  if (input.keepAspect === true) {
+    const baseWidth = Math.max(startWidth, 0.0001)
+    const baseHeight = Math.max(startHeight, 0.0001)
+    if (dir.dx !== 0) {
+      const raw =
+        dir.dx === 1
+          ? localWorld.x - (center.x - startWidth / 2)
+          : center.x + startWidth / 2 - localWorld.x
+      let width = Math.max(minSize, raw)
+      let height = (width * baseHeight) / baseWidth
+      if (height < minSize) {
+        height = minSize
+        width = (height * baseWidth) / baseHeight
+      }
+      return { width, height }
+    }
+    const raw =
+      dir.dy === 1
+        ? localWorld.y - (center.y - startHeight / 2)
+        : center.y + startHeight / 2 - localWorld.y
+    let height = Math.max(minSize, raw)
+    let width = (height * baseWidth) / baseHeight
+    if (width < minSize) {
+      width = minSize
+      height = (width * baseHeight) / baseWidth
+    }
+    return { width, height }
   }
 
   // 边手柄 + Shift：先变成规则形（宽=高，即正方形/正圆/正三角形/正多边形），再等比。
@@ -284,7 +319,7 @@ export function resizeNodeFrame(
   })
 }
 
-/** 底图标准锚点缩放：返回左上角、宽高与新中心。 */
+/** 底图标准锚点缩放：返回左上角、宽高与新中心；keepAspect=按住 Shift 保持原比例。 */
 export function resizeBackgroundFrame(
   handle: ResizeHandleKey,
   world: Point,
@@ -293,6 +328,7 @@ export function resizeBackgroundFrame(
   startHeight: number,
   center: Point,
   rotation: number,
+  keepAspect = false,
 ): BoxFrame {
   return resizeBoxFrame({
     handle,
@@ -303,6 +339,7 @@ export function resizeBackgroundFrame(
     startWidth,
     startHeight,
     minSize: 24,
+    keepAspect,
   })
 }
 

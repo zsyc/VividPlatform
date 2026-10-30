@@ -167,6 +167,76 @@ describe('standard-anchor frames', () => {
     expect(frame.x).toBeCloseTo(100, 6)
     expect(frame.y).toBeCloseTo(50, 6)
   })
+
+  it('stretches a background on one axis with an edge handle', () => {
+    // 东侧手柄：只改宽度，高度不变，左边缘固定。
+    const frame = resizeBackgroundFrame(
+      'e',
+      { x: 160, y: 25 },
+      { x: 100, y: 25 },
+      100,
+      50,
+      { x: 50, y: 25 },
+      0,
+    )
+    expect(frame.width).toBeCloseTo(160, 6)
+    expect(frame.height).toBeCloseTo(50, 6)
+    expect(frame.x).toBeCloseTo(0, 6)
+    expect(frame.y).toBeCloseTo(0, 6)
+  })
+
+  it('keeps the start aspect ratio with Shift on an edge handle', () => {
+    // 东侧手柄 + Shift：宽度拖到 200，高度按 100:50 推出 100；左边缘固定，垂直居中。
+    const frame = resizeBackgroundFrame(
+      'e',
+      { x: 200, y: 25 },
+      { x: 100, y: 25 },
+      100,
+      50,
+      { x: 50, y: 25 },
+      0,
+      true,
+    )
+    expect(frame.width).toBeCloseTo(200, 6)
+    expect(frame.height).toBeCloseTo(100, 6)
+    expect(frame.x).toBeCloseTo(0, 6)
+    // 垂直方向以中心为轴向上/下各长 25。
+    expect(frame.y).toBeCloseTo(-25, 6)
+  })
+
+  it('keeps the start aspect ratio with Shift on a vertical edge handle', () => {
+    const frame = resizeBackgroundFrame(
+      's',
+      { x: 50, y: 100 },
+      { x: 50, y: 50 },
+      100,
+      50,
+      { x: 50, y: 25 },
+      0,
+      true,
+    )
+    expect(frame.height).toBeCloseTo(100, 6)
+    expect(frame.width).toBeCloseTo(200, 6)
+    // 上边缘固定时，水平以中心为轴左右各长 50。
+    expect(frame.y).toBeCloseTo(0, 6)
+    expect(frame.x).toBeCloseTo(-50, 6)
+  })
+
+  it('clamps the aspect-locked size so both axes stay above the minimum', () => {
+    // 极度压扁：先钳宽度到 24，但高度会低于 24，于是按比例回推到 48×24。
+    const frame = resizeBackgroundFrame(
+      'e',
+      { x: -100, y: 25 },
+      { x: 100, y: 25 },
+      100,
+      50,
+      { x: 50, y: 25 },
+      0,
+      true,
+    )
+    expect(frame.width).toBeCloseTo(48, 6)
+    expect(frame.height).toBeCloseTo(24, 6)
+  })
 })
 
 describe('scaleGroup', () => {

@@ -11,9 +11,9 @@ import type {
 export const MIN_ZOOM = 0.15
 export const MAX_ZOOM = 4
 
-/** 节点默认外接矩形尺寸（地图坐标）。新节点默认比早期版本更醒目一些。 */
-export const DEFAULT_NODE_WIDTH = 100
-export const DEFAULT_NODE_HEIGHT = 100
+/** 节点默认外接矩形尺寸（地图坐标）。 */
+export const DEFAULT_NODE_WIDTH = 50
+export const DEFAULT_NODE_HEIGHT = 50
 /** 拉伸手柄允许的最小边长（地图坐标）。 */
 export const MIN_NODE_SIZE = 12
 export const MIN_POLYGON_SIDES = 3

@@ -157,16 +157,14 @@ function measurementLabelPoint(measurement: BoardMap['measurements'][number]): {
 }
 
 /**
- * 编辑模式左键点空白的决策：
- * - 有选中 → 取消选中
- * - 没选中且编辑模式开 → 新建节点
- * - 没选中且编辑模式关 → 什么都不做
+ * 编辑模式下左键点空白、且没有产生拖动时的决策（唯一真源，画布必须调用它）：
+ * - 编辑模式开 → 总是新建节点（即使当前有选中）
+ * - 编辑模式关 → 有选中就取消选中，否则什么都不做
  */
 export function resolveEmptyClick(
   createOnEmpty: boolean,
   hasSelection: boolean,
 ): 'create' | 'deselect' | 'none' {
-  if (hasSelection) return 'deselect'
   if (createOnEmpty) return 'create'
-  return 'none'
+  return hasSelection ? 'deselect' : 'none'
 }

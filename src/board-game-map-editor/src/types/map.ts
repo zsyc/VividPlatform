@@ -36,7 +36,7 @@ export interface Point {
 /**
  * 地图节点。
  * id 只用于程序引用，永不随显示编号变化；label 才是棋盘上的编号/名称。
- * shape/width/height/sides 都是可选字段，缺省分别按 circle / 40×40 / 5 处理。
+ * shape/width/height/sides 都是可选字段，缺省分别按 circle / 50×50 / 5 处理。
  */
 export interface MapNode extends Point {
   id: string

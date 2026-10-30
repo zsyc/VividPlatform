@@ -33,4 +33,6 @@ export interface BackgroundImage {
   saturation?: number
   /** 绕中心旋转角（度），缺省 0 */
   rotation?: number
+  /** 像素风渲染：放大/拉伸时保持硬边（image-rendering: pixelated）。 */
+  pixelated?: boolean
 }

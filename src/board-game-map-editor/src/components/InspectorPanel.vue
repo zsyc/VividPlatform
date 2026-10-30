@@ -51,17 +51,24 @@ const emit = defineEmits<{
   'delete-edge': [id: string]
   'delete-selection': []
   'select-node': [id: string]
-  'restrict-selection': [kind: 'node' | 'edge' | 'line']
-  'set-route-type': [target: 'edge' | 'line', id: string, type: RouteType]
-  'reset-route': [target: 'edge' | 'line', id: string]
+  'restrict-selection': [kind: 'node' | 'edge' | 'line' | 'measurement']
+  'set-route-type': [target: 'edge' | 'line', ids: string[], type: RouteType]
+  'reset-route': [target: 'edge' | 'line', ids: string[]]
 }>()
 
 const selectedIds = computed<string[]>(() => props.selection.nodes)
 
+/** 按 ID 批量取对象：一次建索引，避免「每个 id 扫一遍整个数组」。 */
+function pickById<T extends { id: string }>(items: T[], ids: string[]): T[] {
+  if (ids.length === 0) return []
+  const index = new Map(items.map((item) => [item.id, item]))
+  return ids
+    .map((id) => index.get(id))
+    .filter((item): item is T => Boolean(item))
+}
+
 const selectedNodes = computed<MapNode[]>(() =>
-  selectedIds.value
-    .map((id) => props.doc.nodes.find((node) => node.id === id))
-    .filter((node): node is MapNode => Boolean(node)),
+  pickById(props.doc.nodes, selectedIds.value),
 )
 
 const primaryNode = computed<MapNode | undefined>(() => selectedNodes.value[0])
@@ -72,29 +79,37 @@ const isMulti = computed(() => selectedNodes.value.length > 1)
 const nodeCount = computed(() => selectedNodes.value.length)
 const edgeCount = computed(() => props.selection.edges.length)
 const lineCount = computed(() => props.selection.lines.length)
+const measurementCount = computed(() => props.selection.measurements.length)
 /** 当前选择里的可批量操作对象总数（混合选择也算）。 */
 const totalCount = computed(
-  () => nodeCount.value + edgeCount.value + lineCount.value,
+  () => nodeCount.value + edgeCount.value + lineCount.value + measurementCount.value,
 )
 /** 选中的对象不止一类（框选混合），此时先显示类别过滤器。 */
 const mixedKinds = computed(
   () =>
-    [nodeCount.value > 0, edgeCount.value > 0, lineCount.value > 0].filter(
-      Boolean,
-    ).length > 1,
+    [
+      nodeCount.value > 0,
+      edgeCount.value > 0,
+      lineCount.value > 0,
+      measurementCount.value > 0,
+    ].filter(Boolean).length > 1,
 )
 
-const selectedEdge = computed<MapEdge | undefined>(() => {
-  const id = props.selection.edges[0]
-  if (!id) return undefined
-  return props.doc.edges.find((edge) => edge.id === id)
-})
+/** 多选时样式修改必须应用到每一条，而不是只改第一条。 */
+const selectedEdges = computed<MapEdge[]>(() =>
+  pickById(props.doc.edges, props.selection.edges),
+)
+const selectedLines = computed<MapLine[]>(() =>
+  pickById(props.doc.lines, props.selection.lines),
+)
+const selectedMeasurements = computed(() =>
+  pickById(props.doc.measurements, props.selection.measurements),
+)
 
-const selectedLine = computed<MapLine | undefined>(() => {
-  const id = props.selection.lines[0]
-  if (!id) return undefined
-  return props.doc.lines.find((line) => line.id === id)
-})
+/** 只读参考：多选时面板顶部展示第一条的属性。 */
+const selectedEdge = computed<MapEdge | undefined>(() => selectedEdges.value[0])
+const selectedLine = computed<MapLine | undefined>(() => selectedLines.value[0])
+const selectedMeasurement = computed(() => selectedMeasurements.value[0])
 
 const edgeFrom = computed(() =>
   selectedEdge.value
@@ -177,9 +192,10 @@ function updateNode(
 }
 
 function setRoute(target: 'edge' | 'line', type: RouteType): void {
-  const source = target === 'edge' ? selectedEdge.value : selectedLine.value
-  if (!source || source.route.type === type) return
-  emit('set-route-type', target, source.id, type)
+  const ids =
+    target === 'edge' ? props.selection.edges : props.selection.lines
+  if (ids.length === 0) return
+  emit('set-route-type', target, ids, type)
 }
 
 function setShape(shape: NodeShape): void {
@@ -284,18 +300,36 @@ const DASH_LABELS: Record<DashStyle, string> = {
   dotted: '点线',
 }
 
-function commitEdgeStyle(patch: Partial<MapEdge>): void {
-  if (!selectedEdge.value) return
-  emit('field-focus')
-  emit('update-edge-style', selectedEdge.value.id, patch)
-  emit('field-blur')
+/**
+ * 把补丁应用到「每一条」选中连线。
+ * makePatch 接收单条连线，因此 route/points 这类嵌套对象不会在多条之间共享引用。
+ */
+function applyEdgePatch(
+  makePatch: (edge: MapEdge) => Partial<MapEdge> | null,
+  group = false,
+): void {
+  const edges = selectedEdges.value
+  if (edges.length === 0) return
+  if (group) emit('field-focus')
+  for (const edge of edges) {
+    const patch = makePatch(edge)
+    if (patch) emit('update-edge-style', edge.id, patch)
+  }
+  if (group) emit('field-blur')
 }
 
-function commitLineStyle(patch: Partial<MapLine>): void {
-  if (!selectedLine.value) return
-  emit('field-focus')
-  emit('update-line-style', selectedLine.value.id, patch)
-  emit('field-blur')
+function applyLinePatch(
+  makePatch: (line: MapLine) => Partial<MapLine> | null,
+  group = false,
+): void {
+  const lines = selectedLines.value
+  if (lines.length === 0) return
+  if (group) emit('field-focus')
+  for (const line of lines) {
+    const patch = makePatch(line)
+    if (patch) emit('update-line-style', line.id, patch)
+  }
+  if (group) emit('field-blur')
 }
 
 const edgeDash = computed<DashStyle>(() => selectedEdge.value?.dash ?? 'solid')
@@ -317,23 +351,32 @@ const edgeCornerRadius = computed(
 )
 
 function setEdgeColorValue(color: string): void {
-  commitEdgeStyle({ color })
+  applyEdgePatch(() => ({ color }), true)
 }
 
 function pickEdgeColor(): void {
   if (!selectedEdge.value) return
   void pickScreenColor((hex) => {
-    commitEdgeStyle({ color: hex })
+    applyEdgePatch(() => ({ color: hex }), true)
   })
 }
 
+/**
+ * 有向 = 逻辑方向，endCap = 视觉装饰。
+ * 开启有向时只补默认箭头（保留用户已有的空心箭头），关闭时不动视觉样式。
+ */
 function setEdgeDirected(directed: boolean): void {
-  if (!selectedEdge.value || selectedEdge.value.directed === directed) return
-  commitEdgeStyle(
-    directed
-      ? { directed: true, endCap: 'arrow' }
-      : { directed: undefined },
-  )
+  applyEdgePatch((edge) => {
+    if (!directed) return edge.directed ? { directed: undefined } : null
+    const keepHollow = edge.endCap === 'hollow-arrow'
+    if (edge.directed === true && (edge.endCap === 'arrow' || keepHollow)) {
+      return null
+    }
+    return {
+      directed: true,
+      endCap: keepHollow ? 'hollow-arrow' : 'arrow',
+    }
+  }, true)
 }
 
 function setEdgeCap(
@@ -341,12 +384,17 @@ function setEdgeCap(
   cap: LineCap,
   arrowStyle: ArrowStyle | undefined,
 ): void {
-  const patch: Partial<MapEdge> =
-    end === 'start'
-      ? { startCap: cap === 'none' ? undefined : cap }
-      : { endCap: cap === 'none' ? undefined : cap }
-  if (arrowStyle) patch.arrowStyle = arrowStyle
-  commitEdgeStyle(patch)
+  applyEdgePatch(
+    () => {
+      const patch: Partial<MapEdge> =
+        end === 'start'
+          ? { startCap: cap === 'none' ? undefined : cap }
+          : { endCap: cap === 'none' ? undefined : cap }
+      if (arrowStyle) patch.arrowStyle = arrowStyle
+      return patch
+    },
+    true,
+  )
 }
 
 function setEdgeStartCap(cap: LineCap, arrowStyle?: ArrowStyle): void {
@@ -358,35 +406,30 @@ function setEdgeEndCap(cap: LineCap, arrowStyle?: ArrowStyle): void {
 }
 
 function setEdgeDash(dash: DashStyle): void {
-  if (edgeDash.value === dash) return
-  commitEdgeStyle({ dash })
+  applyEdgePatch((edge) => (edge.dash === dash ? null : { dash }), true)
 }
 
 function setEdgeArrowSize(event: Event): void {
   const value = numberValue(event)
-  commitEdgeStyle({ arrowSize: value === 14 ? undefined : value })
+  applyEdgePatch(() => ({ arrowSize: value === 14 ? undefined : value }), true)
 }
 
 function setEdgeWidth(event: Event): void {
-  if (!selectedEdge.value) return
-  emit('update-edge-style', selectedEdge.value.id, {
-    width: Math.min(24, Math.max(1, numberValue(event))),
-  })
+  const width = Math.min(24, Math.max(1, numberValue(event)))
+  applyEdgePatch(() => ({ width }))
 }
 
 function setEdgeOpacity(event: Event): void {
-  if (!selectedEdge.value) return
-  emit('update-edge-style', selectedEdge.value.id, {
-    opacity: Number((event.target as HTMLInputElement).value) / 100,
-  })
+  const opacity = Number((event.target as HTMLInputElement).value) / 100
+  applyEdgePatch(() => ({ opacity }))
 }
 
 function setEdgeCornerRadius(event: Event): void {
-  if (!selectedEdge.value) return
   const radius = clampRadius(numberValue(event))
-  emit('update-edge-style', selectedEdge.value.id, {
-    route: { ...selectedEdge.value.route, cornerRadius: radius || undefined },
-  })
+  // 每条连线复制自己的 route，避免多条共享同一个 points 数组。
+  applyEdgePatch((edge) => ({
+    route: { ...edge.route, cornerRadius: radius || undefined },
+  }))
 }
 
 function clampRadius(value: number): number {
@@ -412,13 +455,13 @@ const lineCornerRadius = computed(
 )
 
 function setLineColorValue(color: string): void {
-  commitLineStyle({ color })
+  applyLinePatch(() => ({ color }), true)
 }
 
 function pickLineColor(): void {
   if (!selectedLine.value) return
   void pickScreenColor((hex) => {
-    commitLineStyle({ color: hex })
+    applyLinePatch(() => ({ color: hex }), true)
   })
 }
 
@@ -427,12 +470,17 @@ function setLineCap(
   cap: LineCap,
   arrowStyle: ArrowStyle | undefined,
 ): void {
-  const patch: Partial<MapLine> =
-    end === 'start'
-      ? { startCap: cap === 'none' ? undefined : cap }
-      : { endCap: cap === 'none' ? undefined : cap }
-  if (arrowStyle) patch.arrowStyle = arrowStyle
-  commitLineStyle(patch)
+  applyLinePatch(
+    () => {
+      const patch: Partial<MapLine> =
+        end === 'start'
+          ? { startCap: cap === 'none' ? undefined : cap }
+          : { endCap: cap === 'none' ? undefined : cap }
+      if (arrowStyle) patch.arrowStyle = arrowStyle
+      return patch
+    },
+    true,
+  )
 }
 
 function setLineStartCap(cap: LineCap, arrowStyle?: ArrowStyle): void {
@@ -444,35 +492,29 @@ function setLineEndCap(cap: LineCap, arrowStyle?: ArrowStyle): void {
 }
 
 function setLineDash(dash: DashStyle): void {
-  if (lineDash.value === dash) return
-  commitLineStyle({ dash })
+  applyLinePatch((line) => (line.dash === dash ? null : { dash }), true)
 }
 
 function setLineArrowSize(event: Event): void {
   const value = numberValue(event)
-  commitLineStyle({ arrowSize: value === 14 ? undefined : value })
+  applyLinePatch(() => ({ arrowSize: value === 14 ? undefined : value }), true)
 }
 
 function setLineWidth(event: Event): void {
-  if (!selectedLine.value) return
-  emit('update-line-style', selectedLine.value.id, {
-    width: Math.min(24, Math.max(1, numberValue(event))),
-  })
+  const width = Math.min(24, Math.max(1, numberValue(event)))
+  applyLinePatch(() => ({ width }))
 }
 
 function setLineOpacity(event: Event): void {
-  if (!selectedLine.value) return
-  emit('update-line-style', selectedLine.value.id, {
-    opacity: Number((event.target as HTMLInputElement).value) / 100,
-  })
+  const opacity = Number((event.target as HTMLInputElement).value) / 100
+  applyLinePatch(() => ({ opacity }))
 }
 
 function setLineCornerRadius(event: Event): void {
-  if (!selectedLine.value) return
   const radius = clampRadius(numberValue(event))
-  emit('update-line-style', selectedLine.value.id, {
-    route: { ...selectedLine.value.route, cornerRadius: radius || undefined },
-  })
+  applyLinePatch((line) => ({
+    route: { ...line.route, cornerRadius: radius || undefined },
+  }))
 }
 
 function deleteSelected(): void {
@@ -487,6 +529,7 @@ function deleteSelected(): void {
 function coord(value: number): string {
   return Number(value.toFixed(2)).toString()
 }
+
 </script>
 
 <template>
@@ -506,7 +549,7 @@ function coord(value: number): string {
       <header class="section-head">
         <div>
           <p class="eyebrow">多选 · 混合</p>
-          <h2>{{ nodeCount + edgeCount + lineCount }} 个对象</h2>
+          <h2>{{ totalCount }} 个对象</h2>
         </div>
       </header>
       <p class="hint">选中的对象不止一类。先选择要批量编辑的类别：</p>
@@ -531,6 +574,13 @@ function coord(value: number): string {
           @click="emit('restrict-selection', 'edge')"
         >
           连线（{{ edgeCount }}）
+        </button>
+        <button
+          v-if="measurementCount"
+          type="button"
+          @click="emit('restrict-selection', 'measurement')"
+        >
+          测量（{{ measurementCount }}）
         </button>
       </div>
     </template>
@@ -773,7 +823,7 @@ function coord(value: number): string {
         </div>
       </header>
 
-      <div class="endpoints">
+      <div v-if="edgeCount === 1" class="endpoints">
         <button
           v-if="edgeFrom"
           type="button"
@@ -796,6 +846,10 @@ function coord(value: number): string {
           <code>{{ edgeTo.id }}</code>
         </button>
       </div>
+
+      <p v-if="edgeCount > 1" class="hint">
+        多选：下面的样式修改会应用到全部 {{ edgeCount }} 条连接。
+      </p>
 
       <div class="field">
         <label>路线类型</label>
@@ -854,7 +908,7 @@ function coord(value: number): string {
             有向 A→B
           </button>
         </div>
-        <p class="hint">有向时在终点画箭头，且 A→B 与 B→A 是两条不同的线。</p>
+        <p class="hint">有向时终点画箭头，且 A→B 与 B→A 是两条不同的线；视觉装饰仍可单独调整。</p>
       </div>
 
       <div class="field">
@@ -955,7 +1009,7 @@ function coord(value: number): string {
         v-if="selectedEdge.route.type !== 'straight'"
         type="button"
         class="button subtle block"
-        @click="emit('reset-route', 'edge', selectedEdge.id)"
+        @click="emit('reset-route', 'edge', selection.edges)"
       >
         重置路线形状（{{ selectedEdge.route.points.length }} 个控制点）
       </button>
@@ -995,6 +1049,10 @@ function coord(value: number): string {
           <h2 v-else>独立线条</h2>
         </div>
       </header>
+
+      <p v-if="lineCount > 1" class="hint">
+        多选：下面的样式修改会应用到全部 {{ lineCount }} 条线条。
+      </p>
 
       <div class="field">
         <label>路线类型</label>
@@ -1127,7 +1185,7 @@ function coord(value: number): string {
         v-if="selectedLine.route.type !== 'straight'"
         type="button"
         class="button subtle block"
-        @click="emit('reset-route', 'line', selectedLine.id)"
+        @click="emit('reset-route', 'line', selection.lines)"
       >
         重置路线形状（{{ selectedLine.route.points.length }} 个控制点）
       </button>
@@ -1157,10 +1215,56 @@ function coord(value: number): string {
       <p class="hint center">删除后可用撤销恢复。</p>
     </template>
 
+    <template v-else-if="selectedMeasurement">
+      <header class="section-head">
+        <div>
+          <p class="eyebrow">
+            测量<template v-if="measurementCount > 1"> · 多选</template>
+          </p>
+          <h2>
+            {{
+              measurementCount > 1
+                ? `${measurementCount} 个测量`
+                : selectedMeasurement.type === 'length'
+                  ? '长度测量'
+                  : '角度测量'
+            }}
+          </h2>
+        </div>
+      </header>
+
+      <dl class="meta">
+        <div v-for="(point, index) in selectedMeasurement.points" :key="index">
+          <dt>{{ selectedMeasurement.type === 'angle' && index === 1 ? '顶点' : `点 ${index + 1}` }}</dt>
+          <dd>{{ coord(point.x) }}, {{ coord(point.y) }}</dd>
+        </div>
+        <div>
+          <dt>标签偏移</dt>
+          <dd>
+            {{ coord(selectedMeasurement.labelOffset.x) }},
+            {{ coord(selectedMeasurement.labelOffset.y) }}
+          </dd>
+        </div>
+      </dl>
+
+      <p class="hint">
+        数值由测量点决定：选中后可在画布上拖动端点，标签也可以直接拖动。
+      </p>
+
+      <button
+        class="button danger block"
+        type="button"
+        @click="emit('delete-selection')"
+      >
+        {{ measurementCount > 1 ? `删除全部 ${measurementCount} 个测量` : '删除测量' }}
+      </button>
+      <p class="hint center">删除后可用撤销恢复。</p>
+    </template>
+
     <div v-else class="empty-inspector">
       <div class="empty-icon" aria-hidden="true">↖</div>
       <h2>未选择对象</h2>
-      <p>在画布上单击节点或连接，即可在这里编辑属性。</p>
+      <p>在画布上单击节点、连接、线条或测量，即可在这里查看属性。</p>
       <ul class="tips">
         <li>在画布空白处单击：新建节点（编辑模式开）</li>
         <li><kbd>C</kbd> 进入连接模式，依次点两个节点</li>

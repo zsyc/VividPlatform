@@ -1,7 +1,14 @@
 <script setup lang="ts">
 // 画布只负责渲染与命中/拖拽上报，不改文档；状态由 App 持有。
 // SVG 图层自下而上：底图 → 连线 → 独立线条 → 节点 → 测量标注 → 各类手柄/预览。
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  watch,
+} from 'vue'
 import type {
   BoardMap,
   EditorMode,
@@ -9,12 +16,13 @@ import type {
   MapLine,
   MapMeasurement,
   MapNode,
+  MeasurementType,
   Point,
   Selection,
   Viewport,
 } from '../types/map'
 import { isSelectionEmpty } from '../types/map'
-import { boxSelect } from '../core/boxselect'
+import { boxSelect, resolveEmptyClick } from '../core/boxselect'
 import {
   DEFAULT_ARROW_SIZE,
   DEFAULT_CORNER_RADIUS,
@@ -47,6 +55,8 @@ import {
 import { roundCoord } from '../core/document'
 import { labelColorFor } from '../core/color'
 import { pinchViewport } from '../core/gesture'
+import type { BackgroundImage } from '../types/ui'
+import { snapLabel, snapPoint, type SnapKind } from '../core/snap'
 import { mapContentBounds } from '../core/fit'
 import {
   HANDLE_CURSORS,
@@ -71,13 +81,17 @@ const props = defineProps<{
   /** 编辑模式开/关：关时空白点击不新建节点。 */
   createOnEmpty: boolean
   /** 底图（编辑器辅助层，世界坐标）。 */
-  background: { x?: number; y?: number; dataUrl: string; width: number; height: number; name: string; opacity?: number; saturation?: number; rotation?: number } | null
+  background: BackgroundImage | null
   /** 底图是否被选中（显示缩放/旋转手柄）。 */
-  backgroundSelected: boolean
+  backgroundEditable: boolean
   /** 测量模式：已放置的待确认点（世界坐标），用于预览。 */
   measurePending: Point[]
-  /** 线条模式：已确定的第一点（世界坐标）；第二点确认后由上层清空。 */
-  lineStart: Point | null
+  /** 测量类型：决定跟随线旁边实时显示距离还是角度。 */
+  measureType: MeasurementType
+  /** 线条模式：已确定的点序列（世界坐标）；双击结束后由上层清空。 */
+  lineDraft: Point[]
+  /** 吸附总开关：顶栏按钮与 Ctrl 临时抑制合成后的结果。 */
+  snapOn: boolean
 }>()
 
 const emit = defineEmits<{
@@ -92,12 +106,15 @@ const emit = defineEmits<{
   'cancel-connect': []
   'add-node': [x: number, y: number]
   'add-line': [x: number, y: number]
+  'finish-line': []
   'connect-node': [id: string]
   'measure-point': [x: number, y: number]
   'select-background': []
   'background-resize-start': []
   'background-resize-move': [x: number, y: number, width: number, height: number]
   'background-resize-end': []
+  'background-move': [x: number, y: number]
+  'background-move-end': []
   'background-rotate-start': []
   'background-rotate-move': [rotation: number]
   'background-rotate-end': []
@@ -170,6 +187,100 @@ interface EdgeView {
 
 /** 装饰与节点边界之间留出的空隙（地图坐标）。 */
 const CAP_GAP = 2
+
+/** 测量取点的吸附半径（屏幕像素，按缩放换算到地图坐标）。 */
+const SNAP_RADIUS_PX = 12
+
+/** 吸附预览：只在视觉上真的变化时才写响应式状态，避免鼠标移动导致整块重渲染。 */
+interface SnapPreviewState {
+  kind: SnapKind
+  label: string
+  /** 屏幕坐标（标记位置）。 */
+  x: number
+  y: number
+  /** 地图坐标（预览线终点也要落在吸附点上，做到所见即所得）。 */
+  world: Point
+}
+
+const snapPreview = shallowRef<SnapPreviewState | null>(null)
+/** 测量模式下的指针位置（已吸附）：用于「跟随鼠标的测量线」。 */
+const measureCursor = shallowRef<Point | null>(null)
+
+function snapRadiusWorld(): number {
+  return SNAP_RADIUS_PX / Math.max(props.viewport.k, 0.01)
+}
+
+/** 吸附总开关（顶栏按钮 + Ctrl 临时抑制）由上层统一给出。 */
+function resolveSnap(world: Point, insideCenter = true) {
+  if (!props.snapOn) return null
+  return snapPoint(props.doc, world, {
+    radius: snapRadiusWorld(),
+    insideCenter,
+  })
+}
+
+/** 取点时的吸附解析：命中则返回吸附点，否则原样返回。 */
+function snapPointFor(world: Point): Point {
+  const candidate = resolveSnap(world)
+  return candidate ? candidate.point : world
+}
+
+/** 把吸附结果写进预览状态（位置/目标没变就不写，避免无意义重渲染）。 */
+function publishSnap(candidate: ReturnType<typeof resolveSnap>): void {
+  const previous = snapPreview.value
+  if (!candidate) {
+    if (previous) snapPreview.value = null
+    return
+  }
+  const screen = worldToScreen(candidate.point, props.viewport)
+  if (
+    previous &&
+    previous.kind === candidate.kind &&
+    Math.abs(previous.x - screen.x) < 0.5 &&
+    Math.abs(previous.y - screen.y) < 0.5
+  ) {
+    return
+  }
+  snapPreview.value = {
+    kind: candidate.kind,
+    label: snapLabel(candidate),
+    x: screen.x,
+    y: screen.y,
+    world: candidate.point,
+  }
+}
+
+/** 测量模式：更新吸附标记，并把指针位置推给「跟随测量线」。 */
+function updateMeasureSnap(world: Point): void {
+  const candidate = resolveSnap(world)
+  publishSnap(candidate)
+  // 只有已经放下首点时，才需要把指针位置推给「跟随测量线」。
+  if (props.measurePending.length > 0) {
+    measureCursor.value = candidate ? candidate.point : world
+  }
+}
+
+// 退出「测量 / 线条」模式、缩放平移、或关掉吸附后，旧标记就不再成立。
+watch(
+  () => props.mode,
+  (next) => {
+    if (next !== 'measure') measureCursor.value = null
+    if (next !== 'measure' && next !== 'line') snapPreview.value = null
+  },
+)
+watch(
+  () => props.snapOn,
+  (on) => {
+    if (!on) snapPreview.value = null
+  },
+)
+watch(
+  () => props.viewport,
+  () => {
+    if (snapPreview.value) snapPreview.value = null
+    if (measureCursor.value) measureCursor.value = null
+  },
+)
 
 /** 沿装饰朝向反方向退 gap，得到节点外侧的装饰锚点。 */
 function capAnchor(point: Point, angleDeg: number, k: number): Point {
@@ -283,6 +394,8 @@ interface PanDrag {
   kind: 'pan'
   pointerId: number
   button: number
+  /** 这次按下是否算「放置点」（含 macOS 上被当成右键的 Ctrl+左键）。 */
+  place: boolean
   start: Point
   /** pointerdown 时的世界坐标；左键原地松开时用来新建节点。 */
   world: Point
@@ -436,6 +549,17 @@ interface BackgroundResizeDrag {
   started: boolean
 }
 
+/** 底图拖动本体：只改左上角，尺寸/旋转不变。 */
+interface BackgroundMoveDrag {
+  kind: 'bg-move'
+  pointerId: number
+  start: Point
+  startWorld: Point
+  /** 拖拽开始时的左上角（地图坐标）。 */
+  origin: Point
+  started: boolean
+}
+
 /** 多节点组缩放：所有手柄强制等比。 */
 interface GroupResizeDrag {
   kind: 'group-resize'
@@ -462,6 +586,7 @@ type DragState =
   | MeasurementRotateDrag
   | RotateDrag
   | BackgroundResizeDrag
+  | BackgroundMoveDrag
   | GroupResizeDrag
 
 const wrapRef = ref<HTMLDivElement | null>(null)
@@ -530,6 +655,20 @@ const nodeViews = computed(() =>
 
 const selectedNodeIds = computed<string[]>(() => props.selection.nodes)
 const selectedEdgeIds = computed<string[]>(() => props.selection.edges)
+const selectedLineIds = computed<string[]>(() => props.selection.lines)
+const selectedMeasurementIds = computed<string[]>(
+  () => props.selection.measurements,
+)
+/**
+ * 渲染热路径上的成员判断必须 O(1)：
+ * 模板里每个节点/边/线条都要问一次「我被选中了吗」，用数组 includes 会退化成 O(n×m)。
+ */
+const selectedNodeSet = computed(() => new Set(selectedNodeIds.value))
+const selectedEdgeSet = computed(() => new Set(selectedEdgeIds.value))
+const selectedLineSet = computed(() => new Set(selectedLineIds.value))
+const selectedMeasurementSet = computed(
+  () => new Set(selectedMeasurementIds.value),
+)
 const selectedEdgeId = computed(() =>
   props.selection.edges.length === 1 ? props.selection.edges[0] : null,
 )
@@ -583,7 +722,7 @@ const selectedGroupResize = computed<{
 } | null>(() => {
   if (!editActive.value || selectedNodeIds.value.length < 2) return null
   const nodes = props.doc.nodes.filter((node) =>
-    selectedNodeIds.value.includes(node.id),
+    selectedNodeSet.value.has(node.id),
   )
   if (nodes.length < 2) return null
   const bounds = nodeBounds(nodes)
@@ -653,14 +792,21 @@ const connectPreview = computed(() => {
   }
 })
 
-/** 线条模式的两点创建：第一点已确定，虚线预览到当前指针。 */
+/**
+ * 线条模式：多段绘制。已确定的点连成实线，最后一点到指针画虚线预览。
+ */
 const lineDraftPreview = computed(() => {
-  if (props.mode !== 'line' || !props.lineStart) return null
+  if (props.mode !== 'line' || props.lineDraft.length === 0) return null
+  const points = props.lineDraft.map((point) =>
+    worldToScreen(point, props.viewport),
+  )
   return {
-    start: worldToScreen(props.lineStart, props.viewport),
-    end: hoverWorld.value
+    points,
+    joined: points.map((point) => `${point.x},${point.y}`).join(' '),
+    cursor: hoverWorld.value
       ? worldToScreen(hoverWorld.value, props.viewport)
       : null,
+    last: points[points.length - 1],
   }
 })
 
@@ -675,7 +821,7 @@ const marqueeRect = computed(() => {
   return { x, y, width, height }
 })
 
-/** 选中节点形状的旋转标记（每个顶点各一个，屏幕坐标）。 */
+/** 选中节点的旋转标记：只画一个，挂在形状的「基准顶点」外侧。 */
 const nodeRotationHandles = computed<
   { id: string; x: number; y: number; center: Point; rotation: number }[] | null
 >(() => {
@@ -687,40 +833,40 @@ const nodeRotationHandles = computed<
   const w = nodeWidth(node)
   const h = nodeHeight(node)
   const sides = nodeSides(node)
-  let local: Point[]
-  if (shape === 'triangle') local = polygonVertices(w, h, 3)
-  else if (shape === 'polygon') local = polygonVertices(w, h, sides)
-  else
-    local = [
-      { x: -w / 2, y: -h / 2 },
-      { x: w / 2, y: -h / 2 },
-      { x: w / 2, y: h / 2 },
-      { x: -w / 2, y: h / 2 },
-    ]
+  let anchor: Point
+  if (shape === 'triangle' || shape === 'polygon') {
+    // polygonVertices 的第一个点就在正上方，作为旋转把手最直观。
+    anchor = polygonVertices(w, h, shape === 'triangle' ? 3 : sides)[0]
+  } else if (shape === 'rect') {
+    anchor = { x: -w / 2, y: -h / 2 }
+  } else {
+    // 圆 / 椭圆没有顶点：取正上方边界。
+    anchor = { x: 0, y: -h / 2 }
+  }
   const center = { x: node.x, y: node.y }
   const rotation = node.rotation ?? 0
   const centerScreen = worldToScreen(center, props.viewport)
-  return local.map((v) => {
-    const world = rotatePoint(
-      { x: center.x + v.x, y: center.y + v.y },
-      center,
-      rotation,
-    )
-    const s = worldToScreen(world, props.viewport)
-    const dx = s.x - centerScreen.x
-    const dy = s.y - centerScreen.y
-    const len = Math.hypot(dx, dy) || 1
-    return {
+  const world = rotatePoint(
+    { x: center.x + anchor.x, y: center.y + anchor.y },
+    center,
+    rotation,
+  )
+  const s = worldToScreen(world, props.viewport)
+  const dx = s.x - centerScreen.x
+  const dy = s.y - centerScreen.y
+  const len = Math.hypot(dx, dy) || 1
+  return [
+    {
       id,
       x: s.x + (dx / len) * 16,
       y: s.y + (dy / len) * 16,
       center,
       rotation,
-    }
-  })
+    },
+  ]
 })
 
-/** 选中线条的旋转标记（两端外侧各一个）。 */
+/** 选中线条的旋转标记：只画一个，挂在终点外侧。 */
 const lineRotationHandles = computed<
   { id: string; x: number; y: number; center: Point }[] | null
 >(() => {
@@ -737,12 +883,16 @@ const lineRotationHandles = computed<
   const dy = end.y - start.y
   const len = Math.hypot(dx, dy) || 1
   return [
-    { id: line.id, x: start.x - (dx / len) * 18, y: start.y - (dy / len) * 18, center },
-    { id: line.id, x: end.x + (dx / len) * 18, y: end.y + (dy / len) * 18, center },
+    {
+      id: line.id,
+      x: end.x + (dx / len) * 18,
+      y: end.y + (dy / len) * 18,
+      center,
+    },
   ]
 })
 
-/** 选中连线的旋转标记（路线控制点绕包围盒中心旋转；直线没有控制点时不显示）。 */
+/** 选中连线的旋转标记：只画一个，挂在路线终点外侧（直线没有控制点时不显示）。 */
 const edgeRotationHandles = computed<
   { id: string; x: number; y: number; center: Point }[] | null
 >(() => {
@@ -759,27 +909,30 @@ const edgeRotationHandles = computed<
     y: (minY + maxY) / 2,
   }
   const center = screenToWorld(centerScreen, props.viewport)
-  const horizontal = maxX - minX >= maxY - minY
-  const marks = horizontal
-    ? [
-        { x: minX - 18, y: centerScreen.y },
-        { x: maxX + 18, y: centerScreen.y },
-      ]
-    : [
-        { x: centerScreen.x, y: minY - 18 },
-        { x: centerScreen.x, y: maxY + 18 },
-      ]
-  return marks.map((mark) => ({ id: view.edge.id, ...mark, center }))
+  const dx = view.end.x - centerScreen.x
+  const dy = view.end.y - centerScreen.y
+  const len = Math.hypot(dx, dy) || 1
+  return [
+    {
+      id: view.edge.id,
+      x: view.end.x + (dx / len) * 18,
+      y: view.end.y + (dy / len) * 18,
+      center,
+    },
+  ]
 })
+
+/** 底图是否可交互：要同时满足「开关打开」和「几何模式」。 */
+const backgroundEditing = computed(
+  () => props.mode === 'select' && props.backgroundEditable && !!props.background,
+)
 
 /** 底图选中后的 8 个缩放手柄 + 4 个旋转标记。 */
 const backgroundHandles = computed<{
   resize: { key: ResizeHandleKey; x: number; y: number }[]
   rotation: { x: number; y: number }[]
 } | null>(() => {
-  if (props.mode !== 'select' || !props.backgroundSelected || !props.background) {
-    return null
-  }
+  if (!backgroundEditing.value || !props.background) return null
   const bg = props.background
   const x = bg.x ?? 0
   const y = bg.y ?? 0
@@ -804,19 +957,17 @@ const backgroundHandles = computed<{
     return { key, x: s.x, y: s.y }
   })
   const centerScreen = worldToScreen(center, props.viewport)
-  const corners: Point[] = [
-    { x, y },
-    { x: x + w, y },
-    { x: x + w, y: y + h },
-    { x, y: y + h },
+  // 旋转标记只保留一个：放在旋转后的上边中点外侧（与几何/线条的约定一致）。
+  const topMid = toScreen({ x: x + w / 2, y })
+  const topDx = topMid.x - centerScreen.x
+  const topDy = topMid.y - centerScreen.y
+  const topLen = Math.hypot(topDx, topDy) || 1
+  const rotationHandles = [
+    {
+      x: topMid.x + (topDx / topLen) * 16,
+      y: topMid.y + (topDy / topLen) * 16,
+    },
   ]
-  const rotationHandles = corners.map((corner) => {
-    const s = toScreen(corner)
-    const dx = s.x - centerScreen.x
-    const dy = s.y - centerScreen.y
-    const len = Math.hypot(dx, dy) || 1
-    return { x: s.x + (dx / len) * 16, y: s.y + (dy / len) * 16 }
-  })
   return { resize, rotation: rotationHandles }
 })
 
@@ -867,6 +1018,34 @@ const measurementHandles = computed<{
 const pendingScreenPoints = computed<Point[]>(() =>
   props.measurePending.map((point) => worldToScreen(point, props.viewport)),
 )
+
+/**
+ * 测量模式的跟随线：放下首点后，从最后一点持续画到指针（吸附后）。
+ * 同时给出实时数值，点下去之前就能看到长度/角度。
+ */
+const measurePreview = computed<{
+  from: Point
+  to: Point
+  label: string
+} | null>(() => {
+  if (props.mode !== 'measure') return null
+  const pending = props.measurePending
+  if (pending.length === 0) return null
+  const cursor = measureCursor.value
+  if (!cursor) return null
+  const last = pending[pending.length - 1]
+  let label = ''
+  if (props.measureType === 'length') {
+    label = String(Number(distance(last, cursor).toFixed(1)))
+  } else if (pending.length >= 2) {
+    label = `${Math.round(interiorAngleDeg(pending[0], last, cursor))}°`
+  }
+  return {
+    from: worldToScreen(last, props.viewport),
+    to: worldToScreen(cursor, props.viewport),
+    label,
+  }
+})
 
 interface MeasurementView {
   measurement: MapMeasurement
@@ -995,61 +1174,38 @@ const lineViews = computed<LineView[]>(() =>
 const selectedLineId = computed(() =>
   props.selection.lines.length === 1 ? props.selection.lines[0] : null,
 )
-const selectedLineIds = computed<string[]>(() => props.selection.lines)
 
 /**
- * 批量选中时，为每一条选中的线条/连线各画一个包围框。
- * 与几何的选中描边对应：框住“单个元素”，而不是只给整组一个外框。
+ * 选中线条/连线时，沿路径本身描一圈虚线高亮（而不是框一个包围盒）。
+ * 包围盒对曲线来说又大又空，贴着线的轮廓更清楚也更省视觉噪音。
  */
-const selectedPathBoxes = computed<
-  { key: string; x: number; y: number; width: number; height: number }[]
+const selectedPathOutlines = computed<
+  { key: string; d: string; width: number }[]
 >(() => {
-  const totalSelected =
-    props.selection.nodes.length +
-    props.selection.lines.length +
-    props.selection.edges.length
-  if (totalSelected < 1) return []
-  const boxes: {
-    key: string
-    x: number
-    y: number
-    width: number
-    height: number
-  }[] = []
-  const pad = 6
-  const boxFor = (key: string, points: Point[]) => {
-    if (points.length === 0) return
-    const minX = Math.min(...points.map((point) => point.x)) - pad
-    const minY = Math.min(...points.map((point) => point.y)) - pad
-    const maxX = Math.max(...points.map((point) => point.x)) + pad
-    const maxY = Math.max(...points.map((point) => point.y)) + pad
-    boxes.push({
-      key,
-      x: minX,
-      y: minY,
-      width: maxX - minX,
-      height: maxY - minY,
+  const outlines: { key: string; d: string; width: number }[] = []
+  for (const view of lineViews.value) {
+    if (!selectedLineSet.value.has(view.line.id)) continue
+    outlines.push({
+      key: `line-${view.line.id}`,
+      d: view.d,
+      width: view.width,
     })
   }
-
-  for (const view of lineViews.value) {
-    if (!selectedLineIds.value.includes(view.line.id)) continue
-    boxFor(`line-${view.line.id}`, [view.start, view.end, ...view.controls])
-  }
   for (const view of edgeViews.value) {
-    if (!props.selection.edges.includes(view.edge.id)) continue
-    boxFor(`edge-${view.edge.id}`, [view.start, view.end, ...view.controls])
+    if (!selectedEdgeSet.value.has(view.edge.id)) continue
+    outlines.push({
+      key: `edge-${view.edge.id}`,
+      d: view.d,
+      width: view.width * props.viewport.k,
+    })
   }
-  return boxes
+  return outlines
 })
 
 const selectedMeasurementId = computed(() =>
   props.selection.measurements.length > 0
     ? props.selection.measurements[0]
     : null,
-)
-const selectedMeasurementIds = computed<string[]>(
-  () => props.selection.measurements,
 )
 
 const selectedLineView = computed(() =>
@@ -1130,10 +1286,14 @@ const gridStyle = computed(() => {
   }
 })
 
-function clientToScreen(event: PointerEvent | WheelEvent): Point {
+function clientToScreenXY(clientX: number, clientY: number): Point {
   const rect = svgRef.value?.getBoundingClientRect()
   if (!rect) return { x: 0, y: 0 }
-  return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+  return { x: clientX - rect.left, y: clientY - rect.top }
+}
+
+function clientToScreen(event: PointerEvent | WheelEvent): Point {
+  return clientToScreenXY(event.clientX, event.clientY)
 }
 
 function clientToWorld(event: PointerEvent): Point {
@@ -1161,6 +1321,7 @@ function startPan(event: PointerEvent): void {
     kind: 'pan',
     pointerId: event.pointerId,
     button: event.button,
+    place: isPlacementPress(event),
     start: clientToScreen(event),
     world: clientToWorld(event),
     viewport: { ...props.viewport },
@@ -1240,22 +1401,38 @@ function onResizeDown(
   capture(event.pointerId)
 }
 
+/**
+ * 是否「放置点」的左键按下。
+ *
+ * macOS 上 Ctrl+左键会被系统/浏览器当成右键（button=2），
+ * 而我们的交互是「按住 Ctrl 关闭吸附后取点」，所以测量/线条模式下
+ * 把带 Ctrl/Cmd 的右键按下也视为放置，否则点位根本落不下去。
+ */
+function isPlacementPress(event: PointerEvent): boolean {
+  if (event.button === 0) return true
+  if (event.button !== 2) return false
+  if (!(event.ctrlKey || event.metaKey)) return false
+  return props.mode === 'measure' || props.mode === 'line'
+}
+
 function onBackgroundDown(event: PointerEvent): void {
-  if (event.button === 2) {
+  const placing = isPlacementPress(event)
+  if (!placing && event.button === 2) {
     event.preventDefault()
     startMarquee(event)
     return
   }
-  if (event.button === 1) {
+  if (!placing && event.button === 1) {
     event.preventDefault()
     startPan(event)
     return
   }
-  if (event.button !== 0) return
+  if (!placing && event.button !== 0) return
   event.preventDefault()
 
   if (props.mode === 'measure') {
-    const point = clientToWorld(event)
+    // 测量取点：优先吸附顶点 / 中心 / 轮廓 / 连线，落在空处则用原始坐标。
+    const point = snapPointFor(clientToWorld(event))
     emit('measure-point', roundCoord(point.x), roundCoord(point.y))
     return
   }
@@ -1269,6 +1446,7 @@ function onBackgroundDown(event: PointerEvent): void {
 
 function onSvgPointerDown(event: PointerEvent): void {
   // 右键从任意表面开始框选；中键在任何模式、任何目标上都用于平移。
+  if (isPlacementPress(event)) return
   if (event.button === 2) {
     event.preventDefault()
     startMarquee(event)
@@ -1282,12 +1460,23 @@ function onSvgPointerDown(event: PointerEvent): void {
 
 function onNodeDown(event: PointerEvent, node: MapNode): void {
   if (event.button === 1) return
-  if (event.button !== 0) return
+  if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
 
+  // 正在画多段线时，点几何也只当作下一个点，不切换成选择。
+  if (props.mode === 'line' && props.lineDraft.length > 0) {
+    // 与测量完全一致的吸附：几何顶点 / 中心 / 轮廓 / 端点和路径。
+    const point = snapPointFor(clientToWorld(event))
+    emit('add-line', roundCoord(point.x), roundCoord(point.y))
+    return
+  }
+
   if (props.mode === 'measure') {
-    emit('measure-point', node.x, node.y)
+    // 点节点 = 取中心（点在形状内部时「中心」会无条件入选），
+    // 但点得靠近某个顶点时优先给顶点，与预览一致。
+    const point = snapPointFor(clientToWorld(event))
+    emit('measure-point', roundCoord(point.x), roundCoord(point.y))
     return
   }
   if (props.mode === 'connect') {
@@ -1298,7 +1487,7 @@ function onNodeDown(event: PointerEvent, node: MapNode): void {
     emit('toggle-node', node.id)
     return
   }
-  if (!selectedNodeIds.value.includes(node.id)) {
+  if (!selectedNodeSet.value.has(node.id)) {
     emit('select-node', node.id)
   }
   if (props.mode === 'select' || props.mode === 'line') {
@@ -1307,19 +1496,44 @@ function onNodeDown(event: PointerEvent, node: MapNode): void {
 }
 
 function onEdgeDown(event: PointerEvent, edge: MapEdge): void {
-  if (event.button !== 0) return
+  if (!isPlacementPress(event)) return
   event.stopPropagation()
+  event.preventDefault()
+  if (props.mode === 'line' && props.lineDraft.length > 0) {
+    // 与测量完全一致的吸附：几何顶点 / 中心 / 轮廓 / 端点和路径。
+    const point = snapPointFor(clientToWorld(event))
+    emit('add-line', roundCoord(point.x), roundCoord(point.y))
+    return
+  }
+  // 测量模式下点在连线上也要能落点，否则命中层会把事件吞掉。
+  if (props.mode === 'measure') {
+    const point = snapPointFor(clientToWorld(event))
+    emit('measure-point', roundCoord(point.x), roundCoord(point.y))
+    return
+  }
   if (!editActive.value) return
   emit('select-edge', edge.id)
 }
 
 function onLineDown(event: PointerEvent, line: MapLine): void {
-  if (event.button !== 0) return
+  if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
+  if (props.mode === 'line' && props.lineDraft.length > 0) {
+    // 与测量完全一致的吸附：几何顶点 / 中心 / 轮廓 / 端点和路径。
+    const point = snapPointFor(clientToWorld(event))
+    emit('add-line', roundCoord(point.x), roundCoord(point.y))
+    return
+  }
+  // 测量模式下点在线条（本体）上也要能落点。
+  if (props.mode === 'measure') {
+    const point = snapPointFor(clientToWorld(event))
+    emit('measure-point', roundCoord(point.x), roundCoord(point.y))
+    return
+  }
   if (props.mode !== 'select' && props.mode !== 'line') return
   // 若线条已在选择中（多选/混选），保留选择以便整体拖动；否则单选它。
-  if (!selectedLineIds.value.includes(line.id)) {
+  if (!selectedLineSet.value.has(line.id)) {
     emit('select-line', line.id)
   }
   const startWorld = clientToWorld(event)
@@ -1381,12 +1595,12 @@ function onMeasurementLabelDown(
   event: PointerEvent,
   measurement: MapMeasurement,
 ): void {
-  if (event.button !== 0) return
+  if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
   if (props.mode === 'measure') {
-    // 测量模式下点击标签 = 继续放测量点。
-    const point = clientToWorld(event)
+    // 测量模式下点击标签 = 继续放测量点（同样参与吸附）。
+    const point = snapPointFor(clientToWorld(event))
     emit('measure-point', roundCoord(point.x), roundCoord(point.y))
     return
   }
@@ -1403,14 +1617,19 @@ function onMeasurementLabelDown(
   capture(event.pointerId)
 }
 
-/** 点击测量图形（线段/射线）选中它，Delete 可删除。 */
+/** 点击测量图形（线段/射线）选中它，Delete 可删除；测量模式下继续落点。 */
 function onMeasurementDown(
   event: PointerEvent,
   measurement: MapMeasurement,
 ): void {
-  if (event.button !== 0) return
+  if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
+  if (props.mode === 'measure') {
+    const point = snapPointFor(clientToWorld(event))
+    emit('measure-point', roundCoord(point.x), roundCoord(point.y))
+    return
+  }
   if (props.mode !== 'select') return
   emit('select-measurement', measurement.id)
 }
@@ -1495,6 +1714,26 @@ function onRotateDown(
   capture(event.pointerId)
 }
 
+/** 底图拖动本体：只有开关打开且处于几何模式时才能拖。 */
+function onBackgroundMoveDown(event: PointerEvent): void {
+  if (!backgroundEditing.value || !props.background) return
+  if (event.button !== 0) return
+  event.stopPropagation()
+  event.preventDefault()
+  drag.value = {
+    kind: 'bg-move',
+    pointerId: event.pointerId,
+    start: clientToScreen(event),
+    startWorld: clientToWorld(event),
+    origin: {
+      x: props.background.x ?? 0,
+      y: props.background.y ?? 0,
+    },
+    started: false,
+  }
+  capture(event.pointerId)
+}
+
 /** 底图 8 手柄缩放。 */
 function onBackgroundResizeDown(
   event: PointerEvent,
@@ -1503,7 +1742,7 @@ function onBackgroundResizeDown(
   if (event.button !== 0 || !props.background) return
   event.stopPropagation()
   event.preventDefault()
-  if (props.mode !== 'select') return
+  if (!backgroundEditing.value) return
   drag.value = {
     kind: 'bg-resize',
     pointerId: event.pointerId,
@@ -1570,12 +1809,65 @@ function onLineControlDown(
   startControlDrag(event, 'line', line.id, index, point)
 }
 
+interface PointerSnapshot {
+  clientX: number
+  clientY: number
+  shiftKey: boolean
+  pointerId: number
+}
+
+let pendingMove: PointerSnapshot | null = null
+let moveFrame: number | null = null
+
+/**
+ * pointermove 可能比屏幕刷新率还高（高刷鼠标 / 触控笔）。
+ * 只保留最新一次坐标，按动画帧提交，避免一帧内多次重算整块画布。
+ */
 function onPointerMove(event: PointerEvent): void {
-  const screen = clientToScreen(event)
-  hoverWorld.value = screenToWorld(screen, props.viewport)
+  pendingMove = {
+    clientX: event.clientX,
+    clientY: event.clientY,
+    shiftKey: event.shiftKey,
+    pointerId: event.pointerId,
+  }
+  if (moveFrame === null) moveFrame = requestAnimationFrame(flushPointerMove)
+}
+
+/** 结束拖拽前必须把最后一帧补上，否则会丢掉最后一点位移。 */
+function flushPointerMove(): void {
+  if (moveFrame !== null) {
+    cancelAnimationFrame(moveFrame)
+    moveFrame = null
+  }
+  const move = pendingMove
+  pendingMove = null
+  if (!move) return
+  applyPointerMove(move)
+}
+
+function applyPointerMove(move: PointerSnapshot): void {
+  const screen = clientToScreenXY(move.clientX, move.clientY)
+  // 只有需要「跟随指针的预览」时才记录世界坐标：
+  // 否则每次移动都会更新响应式状态，让整块画布白重渲染一次。
+  const world = screenToWorld(screen, props.viewport)
+  if (props.mode === 'connect' && props.connectStartId) {
+    hoverWorld.value = world
+  } else if (props.mode === 'line') {
+    // 线条与测量共用同一套吸附：预览线终点也落在吸附点上，做到所见即所得。
+    const candidate = resolveSnap(world)
+    publishSnap(candidate)
+    if (props.lineDraft.length > 0) {
+      hoverWorld.value = candidate ? candidate.point : world
+    } else if (hoverWorld.value !== null) {
+      // 草稿结束后清掉旧指针位置，避免下一条线首帧预览到上一条线的位置。
+      hoverWorld.value = null
+    }
+  } else if (props.mode === 'measure') {
+    updateMeasureSnap(world)
+  }
 
   const current = drag.value
-  if (!current || current.pointerId !== event.pointerId) return
+  if (!current || current.pointerId !== move.pointerId) return
 
   if (current.kind === 'marquee') {
     current.currentScreen = screen
@@ -1626,7 +1918,7 @@ function onPointerMove(event: PointerEvent): void {
       world,
       current.startWidth,
       current.startHeight,
-      event.shiftKey,
+      move.shiftKey,
     )
     emit(
       'resize-node-move',
@@ -1669,12 +1961,18 @@ function onPointerMove(event: PointerEvent): void {
       emit('line-drag-start', current.lineId)
     }
     const world = screenToWorld(screen, props.viewport)
+    // 线条端点拖动与测量端点拖动同源：同一套吸附、同一套「内部不强制取中心」。
+    const candidate = resolveSnap(world, false)
+    publishSnap(candidate)
+    const target = candidate
+      ? candidate.point
+      : { x: world.x - current.offset.x, y: world.y - current.offset.y }
     emit(
       'line-endpoint-move',
       current.lineId,
       current.end,
-      roundCoord(world.x - current.offset.x),
-      roundCoord(world.y - current.offset.y),
+      roundCoord(target.x),
+      roundCoord(target.y),
     )
     return
   }
@@ -1732,13 +2030,19 @@ function onPointerMove(event: PointerEvent): void {
       emit('measurement-point-start', current.measurementId)
     }
     const world = screenToWorld(screen, props.viewport)
+    // 拖动端点也参与吸附；但不用「进入节点即取中心」，否则节点内部寸步难行。
+    const candidate = resolveSnap(world, false)
+    publishSnap(candidate)
+    const target = candidate
+      ? candidate.point
+      : { x: world.x - current.offset.x, y: world.y - current.offset.y }
     emit(
       'measurement-point-move',
       current.measurementId,
       current.index,
       current.mode,
-      roundCoord(world.x - current.offset.x),
-      roundCoord(world.y - current.offset.y),
+      roundCoord(target.x),
+      roundCoord(target.y),
     )
     return
   }
@@ -1787,6 +2091,20 @@ function onPointerMove(event: PointerEvent): void {
     return
   }
 
+  if (current.kind === 'bg-move') {
+    if (!current.started) {
+      if (distance(screen, current.start) <= 2) return
+      current.started = true
+    }
+    const world = screenToWorld(screen, props.viewport)
+    emit(
+      'background-move',
+      roundCoord(current.origin.x + world.x - current.startWorld.x),
+      roundCoord(current.origin.y + world.y - current.startWorld.y),
+    )
+    return
+  }
+
   if (current.kind === 'bg-resize') {
     if (!current.started) {
       if (distance(screen, current.start) <= 2) return
@@ -1802,6 +2120,7 @@ function onPointerMove(event: PointerEvent): void {
       current.startHeight,
       current.center,
       current.rotation,
+      move.shiftKey,
     )
     emit(
       'background-resize-move',
@@ -1824,7 +2143,7 @@ function onPointerMove(event: PointerEvent): void {
       emit('line-control-drag-start', current.id, current.index)
     }
   }
-  const world = screenToWorld(screen, props.viewport)
+  // 复用函数开头的 world，避免重复声明
   if (current.target === 'edge') {
     emit(
       'control-drag-move',
@@ -1847,7 +2166,11 @@ function onPointerMove(event: PointerEvent): void {
 function finishDrag(event: PointerEvent, cancelled: boolean): void {
   const current = drag.value
   if (!current || current.pointerId !== event.pointerId) return
+  // 把最后一帧还没提交的位移补上，避免松手时丢掉末尾几个像素。
+  flushPointerMove()
   drag.value = null
+  // 拖拽结束后吸附标记没有意义，立刻收起。
+  snapPreview.value = null
   release(event.pointerId)
   completeDrag(current, cancelled)
 }
@@ -1857,23 +2180,21 @@ function completeDrag(current: DragState, cancelled: boolean): void {
   if (current.kind === 'pan') {
     if (!cancelled && !current.moved) {
       // 线条模式：空白单击永远作为“一个点”，不因当前有选中而变成取消选中。
-      if (current.button === 0 && props.mode === 'line') {
-        emit(
-          'add-line',
-          roundCoord(current.world.x),
-          roundCoord(current.world.y),
-        )
+      if (current.place && props.mode === 'line') {
+        const point = snapPointFor(current.world)
+        emit('add-line', roundCoord(point.x), roundCoord(point.y))
         return
       }
-      if (current.button === 0 && props.mode === 'select') {
-        if (props.createOnEmpty) {
-          // 每次空白单击都新建节点；拖动仍然只平移画布。
+      if (current.place && props.mode === 'select') {
+        // 底图编辑态不再算「有选中」：它是模式开关，不该被空白点击关掉。
+        const action = resolveEmptyClick(
+          props.createOnEmpty,
+          !isSelectionEmpty(props.selection),
+        )
+        if (action === 'create') {
+          // 编辑模式开：每次空白单击都新建节点；拖动仍然只平移画布。
           emit('add-node', roundCoord(current.world.x), roundCoord(current.world.y))
-        } else if (
-          !isSelectionEmpty(props.selection) ||
-          props.backgroundSelected
-        ) {
-          // 编辑模式关：空白点击只负责取消选中。
+        } else if (action === 'deselect') {
           emit('clear-selection')
         }
       } else if (current.button === 1) {
@@ -1949,6 +2270,10 @@ function completeDrag(current: DragState, cancelled: boolean): void {
     if (current.started) emit('background-resize-end')
     return
   }
+  if (current.kind === 'bg-move') {
+    if (current.started) emit('background-move-end')
+    return
+  }
   if (current.kind === 'control') {
     if (current.started) {
       if (current.target === 'edge') emit('control-drag-end')
@@ -1964,6 +2289,13 @@ function onPointerUp(event: PointerEvent): void {
 
 function onPointerCancel(event: PointerEvent): void {
   finishDrag(event, true)
+}
+
+/** 双击结束多段线；按下时的点已由 -down 处理，这里只负责收尾。 */
+function onDoubleClick(event: MouseEvent): void {
+  if (props.mode !== 'line' || props.lineDraft.length === 0) return
+  event.preventDefault()
+  emit('finish-line')
 }
 
 /** 双指手势结束后，剩余手指抬起前不再开始新的单指拖拽。 */
@@ -2003,6 +2335,8 @@ function onPointerDownCapture(event: PointerEvent): void {
   // 结束当前单指拖拽（当作取消：不产生点击/新建节点）。
   const current = drag.value
   if (current) {
+    // 先补上最后一帧位移，避免手指切换瞬间丢掉位置。
+    flushPointerMove()
     drag.value = null
     release(current.pointerId)
     completeDrag(current, true)
@@ -2046,7 +2380,10 @@ function onPointerUpCapture(event: PointerEvent): void {
 }
 
 function onPointerLeave(): void {
-  if (!drag.value) hoverWorld.value = null
+  if (!drag.value) {
+    hoverWorld.value = null
+    snapPreview.value = null
+  }
 }
 
 function onWheel(event: WheelEvent): void {
@@ -2130,6 +2467,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
+  if (moveFrame !== null) {
+    cancelAnimationFrame(moveFrame)
+    moveFrame = null
+  }
 })
 
 defineExpose({ fitView, zoomBy })
@@ -2154,6 +2495,7 @@ defineExpose({ fitView, zoomBy })
       @pointercancel.capture="onPointerUpCapture"
       @pointerleave="onPointerLeave"
       @wheel.prevent="onWheel"
+      @dblclick="onDoubleClick"
       @contextmenu.prevent
     >
       <rect
@@ -2168,6 +2510,7 @@ defineExpose({ fitView, zoomBy })
       <g
         v-if="background"
         class="bg-layer"
+        :class="{ editable: backgroundEditing }"
         :transform="`translate(${viewport.x} ${viewport.y}) scale(${viewport.k})`"
       >
         <g :transform="`translate(${background.x ?? 0} ${background.y ?? 0})`">
@@ -2182,7 +2525,12 @@ defineExpose({ fitView, zoomBy })
               :width="background.width"
               :height="background.height"
               :opacity="background.opacity ?? 1"
-              :style="{ filter: `saturate(${background.saturation ?? 100}%)` }"
+              preserveAspectRatio="none"
+              :style="{
+                filter: `saturate(${background.saturation ?? 100}%)`,
+                imageRendering: background.pixelated ? 'pixelated' : 'auto',
+              }"
+              @pointerdown="onBackgroundMoveDown"
             />
           </g>
         </g>
@@ -2198,7 +2546,7 @@ defineExpose({ fitView, zoomBy })
           />
           <path
             class="edge-line"
-            :class="{ selected: selectedEdgeIds.includes(view.edge.id) }"
+            :class="{ selected: selectedEdgeSet.has(view.edge.id) }"
             :d="view.d"
             :style="{
               '--edge-color': view.color,
@@ -2214,7 +2562,7 @@ defineExpose({ fitView, zoomBy })
             :angle="view.startAngle"
             :size="view.capSize"
             :color="
-              selectedEdgeIds.includes(view.edge.id) ? 'var(--accent)' : view.color
+              selectedEdgeSet.has(view.edge.id) ? 'var(--accent)' : view.color
             "
             :arrow-style="view.edge.arrowStyle ?? 'triangle'"
             :stroke-width="view.width * viewport.k"
@@ -2229,7 +2577,7 @@ defineExpose({ fitView, zoomBy })
             :angle="view.endAngle"
             :size="view.capSize"
             :color="
-              selectedEdgeIds.includes(view.edge.id) ? 'var(--accent)' : view.color
+              selectedEdgeSet.has(view.edge.id) ? 'var(--accent)' : view.color
             "
             :arrow-style="view.edge.arrowStyle ?? 'triangle'"
             :stroke-width="view.width * viewport.k"
@@ -2242,7 +2590,7 @@ defineExpose({ fitView, zoomBy })
           v-for="view in lineViews"
           :key="view.line.id"
           class="line"
-          :class="{ selected: selectedLineIds.includes(view.line.id) }"
+          :class="{ selected: selectedLineSet.has(view.line.id) }"
           @pointerdown="onLineDown($event, view.line)"
         >
           <path
@@ -2267,7 +2615,7 @@ defineExpose({ fitView, zoomBy })
             :angle="view.startAngle"
             :size="view.capSize"
             :color="
-              selectedLineIds.includes(view.line.id) ? 'var(--accent)' : view.color
+              selectedLineSet.has(view.line.id) ? 'var(--accent)' : view.color
             "
             :arrow-style="view.line.arrowStyle ?? 'triangle'"
             :stroke-width="view.width"
@@ -2279,7 +2627,7 @@ defineExpose({ fitView, zoomBy })
             :angle="view.endAngle"
             :size="view.capSize"
             :color="
-              selectedLineIds.includes(view.line.id) ? 'var(--accent)' : view.color
+              selectedLineSet.has(view.line.id) ? 'var(--accent)' : view.color
             "
             :arrow-style="view.line.arrowStyle ?? 'triangle'"
             :stroke-width="view.width"
@@ -2293,7 +2641,7 @@ defineExpose({ fitView, zoomBy })
           :key="view.node.id"
           class="node"
           :class="{
-            selected: selectedNodeIds.includes(view.node.id),
+            selected: selectedNodeSet.has(view.node.id),
             'connect-source': view.node.id === connectStartId,
             hovered: view.node.id === hoveredNodeId,
           }"
@@ -2308,7 +2656,7 @@ defineExpose({ fitView, zoomBy })
           </title>
           <rect
             v-if="
-              selectedNodeIds.includes(view.node.id) ||
+              selectedNodeSet.has(view.node.id) ||
               view.node.id === connectStartId
             "
             class="node-selection-ring"
@@ -2373,15 +2721,13 @@ defineExpose({ fitView, zoomBy })
         </g>
       </g>
 
-      <g v-if="selectedPathBoxes.length" class="selection-overlay paths">
-        <rect
-          v-for="box in selectedPathBoxes"
-          :key="box.key"
-          class="selection-paths-bbox"
-          :x="box.x"
-          :y="box.y"
-          :width="box.width"
-          :height="box.height"
+      <g v-if="selectedPathOutlines.length" class="selection-overlay paths">
+        <path
+          v-for="outline in selectedPathOutlines"
+          :key="outline.key"
+          class="selection-path-outline"
+          :d="outline.d"
+          :style="{ strokeWidth: `${Math.max(outline.width + 7, 11)}px` }"
         />
       </g>
 
@@ -2627,17 +2973,29 @@ defineExpose({ fitView, zoomBy })
       </g>
 
       <g v-if="backgroundHandles" class="bg-handles">
-        <rect
+        <g
           v-for="handle in backgroundHandles.resize"
           :key="`bgr-${handle.key}`"
-          class="resize-handle-dot"
-          :x="handle.x - 5"
-          :y="handle.y - 5"
-          width="10"
-          height="10"
-          rx="2"
+          class="resize-handle"
+          :style="{ cursor: HANDLE_CURSORS[handle.key] }"
           @pointerdown="onBackgroundResizeDown($event, handle.key)"
-        />
+        >
+          <rect
+            class="resize-handle-hit"
+            :x="handle.x - 11"
+            :y="handle.y - 11"
+            width="22"
+            height="22"
+          />
+          <rect
+            class="resize-handle-dot"
+            :x="handle.x - 5"
+            :y="handle.y - 5"
+            width="10"
+            height="10"
+            rx="2"
+          />
+        </g>
         <g
           v-for="(handle, index) in backgroundHandles.rotation"
           :key="`bgrot-${index}`"
@@ -2658,6 +3016,7 @@ defineExpose({ fitView, zoomBy })
             )
           "
         >
+          <title>拖动旋转底图</title>
           <circle class="rotate-marker-hit" r="11" />
           <circle class="rotate-marker-dot" r="6" />
           <path class="rotate-marker-icon" d="M -3 -2 A 3.5 3.5 0 1 1 3 2" />
@@ -2727,33 +3086,40 @@ defineExpose({ fitView, zoomBy })
       </g>
 
       <g v-if="lineDraftPreview" class="line-draft">
+        <polyline
+          v-if="lineDraftPreview.points.length > 1"
+          class="line-draft-path"
+          :points="lineDraftPreview.joined"
+        />
         <line
-          v-if="lineDraftPreview.end"
+          v-if="lineDraftPreview.cursor"
           class="line-draft-preview"
-          :x1="lineDraftPreview.start.x"
-          :y1="lineDraftPreview.start.y"
-          :x2="lineDraftPreview.end.x"
-          :y2="lineDraftPreview.end.y"
+          :x1="lineDraftPreview.last.x"
+          :y1="lineDraftPreview.last.y"
+          :x2="lineDraftPreview.cursor.x"
+          :y2="lineDraftPreview.cursor.y"
         />
         <circle
+          v-for="(point, index) in lineDraftPreview.points"
+          :key="`draft-${index}`"
           class="line-draft-start"
-          :cx="lineDraftPreview.start.x"
-          :cy="lineDraftPreview.start.y"
-          r="4"
+          :cx="point.x"
+          :cy="point.y"
+          :r="index === 0 ? 4 : 3"
         />
         <line
           class="line-draft-cross"
-          :x1="lineDraftPreview.start.x - 9"
-          :y1="lineDraftPreview.start.y"
-          :x2="lineDraftPreview.start.x + 9"
-          :y2="lineDraftPreview.start.y"
+          :x1="lineDraftPreview.last.x - 9"
+          :y1="lineDraftPreview.last.y"
+          :x2="lineDraftPreview.last.x + 9"
+          :y2="lineDraftPreview.last.y"
         />
         <line
           class="line-draft-cross"
-          :x1="lineDraftPreview.start.x"
-          :y1="lineDraftPreview.start.y - 9"
-          :x2="lineDraftPreview.start.x"
-          :y2="lineDraftPreview.start.y + 9"
+          :x1="lineDraftPreview.last.x"
+          :y1="lineDraftPreview.last.y - 9"
+          :x2="lineDraftPreview.last.x"
+          :y2="lineDraftPreview.last.y + 9"
         />
       </g>
 
@@ -2771,7 +3137,7 @@ defineExpose({ fitView, zoomBy })
           v-for="view in measurementViews"
           :key="view.measurement.id"
           class="measurement"
-          :class="{ selected: selectedMeasurementIds.includes(view.measurement.id) }"
+          :class="{ selected: selectedMeasurementSet.has(view.measurement.id) }"
         >
           <template v-if="view.type === 'length'">
             <line
@@ -2867,6 +3233,57 @@ defineExpose({ fitView, zoomBy })
             </text>
           </g>
         </g>
+      </g>
+
+      <g
+        v-if="snapPreview"
+        class="snap-marker"
+        :class="`kind-${snapPreview.kind}`"
+      >
+        <circle
+          class="snap-ring"
+          :cx="snapPreview.x"
+          :cy="snapPreview.y"
+          r="7"
+        />
+        <circle
+          class="snap-dot"
+          :cx="snapPreview.x"
+          :cy="snapPreview.y"
+          r="2.2"
+        />
+        <text
+          class="snap-label"
+          :x="snapPreview.x + 10"
+          :y="snapPreview.y + 15"
+        >
+          {{ snapPreview.label }}
+        </text>
+      </g>
+
+      <g v-if="measurePreview" class="measure-preview">
+        <line
+          class="measure-preview-line"
+          :x1="measurePreview.from.x"
+          :y1="measurePreview.from.y"
+          :x2="measurePreview.to.x"
+          :y2="measurePreview.to.y"
+        />
+        <circle
+          class="measure-preview-dot"
+          :cx="measurePreview.to.x"
+          :cy="measurePreview.to.y"
+          r="4"
+        />
+        <text
+          v-if="measurePreview.label"
+          class="measure-preview-label"
+          :x="(measurePreview.from.x + measurePreview.to.x) / 2"
+          :y="(measurePreview.from.y + measurePreview.to.y) / 2 - 10"
+          text-anchor="middle"
+        >
+          {{ measurePreview.label }}
+        </text>
       </g>
 
       <g v-if="pendingScreenPoints.length" class="measure-pending">
@@ -3065,9 +3482,17 @@ defineExpose({ fitView, zoomBy })
   pointer-events: none;
 }
 
+/* 只有「移动/缩放」开关打开时才让底图参与命中，否则点击穿透到画布。 */
+.bg-layer.editable {
+  pointer-events: auto;
+}
+
 .bg-image {
-  pointer-events: none;
   user-select: none;
+}
+
+.bg-layer.editable .bg-image {
+  cursor: move;
 }
 
 .node {
@@ -3213,6 +3638,14 @@ defineExpose({ fitView, zoomBy })
   stroke-dasharray: 6 5;
 }
 
+.line-draft-path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .line-draft-start {
   fill: var(--accent);
 }
@@ -3226,12 +3659,13 @@ defineExpose({ fitView, zoomBy })
   pointer-events: none;
 }
 
-.selection-paths-bbox {
+.selection-path-outline {
   fill: none;
   stroke: var(--accent);
-  stroke-width: 1.5;
-  stroke-dasharray: 7 5;
-  opacity: 0.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 6 5;
+  opacity: 0.55;
   pointer-events: none;
 }
 
@@ -3245,6 +3679,68 @@ defineExpose({ fitView, zoomBy })
 
 .measure-pending {
   pointer-events: none;
+}
+
+.measure-preview {
+  pointer-events: none;
+}
+
+.measure-preview-line {
+  stroke: #0ea5e9;
+  stroke-width: 1.5;
+  stroke-dasharray: 6 4;
+}
+
+.measure-preview-dot {
+  fill: #ffffff;
+  stroke: #0ea5e9;
+  stroke-width: 2;
+}
+
+.measure-preview-label {
+  fill: #0ea5e9;
+  font-size: 11px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.95);
+  stroke-width: 3px;
+}
+
+.snap-marker {
+  pointer-events: none;
+  color: var(--accent);
+}
+
+.snap-marker.kind-center {
+  color: var(--warning);
+}
+
+.snap-marker.kind-outline {
+  color: #0ea5e9;
+}
+
+.snap-marker.kind-edge {
+  color: #8b5cf6;
+}
+
+.snap-ring {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  opacity: 0.9;
+}
+
+.snap-dot {
+  fill: currentColor;
+}
+
+.snap-label {
+  fill: currentColor;
+  font-size: 10px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: rgba(255, 255, 255, 0.95);
+  stroke-width: 3px;
 }
 
 .measure-pending-line {
