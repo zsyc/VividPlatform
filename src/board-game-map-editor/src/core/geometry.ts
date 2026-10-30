@@ -527,6 +527,86 @@ export function convertRoute(
 
 const fmt = (value: number): string => String(Number(value.toFixed(2)))
 
+/** 二次贝塞尔采样（仅用于控制点不足 2 个的退化情况）。 */
+export function quadraticBezierPoint(
+  start: Point,
+  control: Point,
+  end: Point,
+  t: number,
+): Point {
+  const u = 1 - t
+  return {
+    x: u * u * start.x + 2 * u * t * control.x + t * t * end.x,
+    y: u * u * start.y + 2 * u * t * control.y + t * t * end.y,
+  }
+}
+
+/**
+ * 把一条路线采样成折线点列（含首尾）。吸附的最近点、文字的分段锚点都用它，
+ * 保证「画出来的形状」和「计算用的形状」是同一套。
+ */
+export function routeSamplePoints(
+  start: Point,
+  controls: Point[],
+  end: Point,
+  route: RouteShape,
+): Point[] {
+  if (route.type === 'orthogonal') {
+    return orthogonalPath(start, controls, end)
+  }
+  if (route.type === 'bezier') {
+    if (controls.length >= 2) {
+      const points: Point[] = []
+      const steps = 32
+      for (let index = 0; index <= steps; index += 1) {
+        points.push(
+          bezierPoint(start, controls[0], controls[1], end, index / steps),
+        )
+      }
+      return points
+    }
+    if (controls.length === 1) {
+      const points: Point[] = []
+      const steps = 24
+      for (let index = 0; index <= steps; index += 1) {
+        points.push(
+          quadraticBezierPoint(start, controls[0], end, index / steps),
+        )
+      }
+      return points
+    }
+    return [start, end]
+  }
+  if (route.type === 'polyline' && controls.length > 0) {
+    return [start, ...controls, end]
+  }
+  return [start, end]
+}
+
+/** 折线中点（按累计长度取一半，不是顶点数的平均）。 */
+export function polylineMidpoint(points: Point[]): Point {
+  if (points.length === 0) return { x: 0, y: 0 }
+  if (points.length === 1) return { ...points[0] }
+  let total = 0
+  for (let index = 1; index < points.length; index += 1) {
+    total += distance(points[index - 1], points[index])
+  }
+  if (total < 0.0001) return { ...points[0] }
+  let remain = total / 2
+  for (let index = 1; index < points.length; index += 1) {
+    const segment = distance(points[index - 1], points[index])
+    if (remain <= segment) {
+      const t = segment < 0.0001 ? 0 : remain / segment
+      return {
+        x: points[index - 1].x + (points[index].x - points[index - 1].x) * t,
+        y: points[index - 1].y + (points[index].y - points[index - 1].y) * t,
+      }
+    }
+    remain -= segment
+  }
+  return { ...points[points.length - 1] }
+}
+
 /** 用坐标构造 SVG path；端点由节点位置或线条端点传入。 */
 export function routePathD(
   start: Point,
@@ -627,6 +707,34 @@ export function shapePathD(
     .slice(1)
     .map((point) => `L ${fmt(point.x)} ${fmt(point.y)}`)
   return `${head} ${lines.join(' ')} Z`
+}
+
+/**
+ * 点是否在闭合多边形内（射线法）。`points` 首尾不重复，按顺序围成闭合面。
+ * 落在边界上的结果不做保证（S1 不做边界/自交的特殊处理）。
+ */
+export function pointInPolygon(points: Point[], point: Point): boolean {
+  if (!Array.isArray(points) || points.length < 3) return false
+  let inside = false
+  for (
+    let index = 0, previous = points.length - 1;
+    index < points.length;
+    previous = index, index += 1
+  ) {
+    const a = points[index]
+    const b = points[previous]
+    if (!a || !b) continue
+    if (!isFinitePoint(a) || !isFinitePoint(b)) continue
+    const crosses = a.y > point.y !== b.y > point.y
+    if (!crosses) continue
+    const x = ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x
+    if (point.x < x) inside = !inside
+  }
+  return inside
+}
+
+function isFinitePoint(value: Point): boolean {
+  return Number.isFinite(value.x) && Number.isFinite(value.y)
 }
 
 /** 节点旋转后的半宽 / 半高（用于包围盒和组缩放）。 */

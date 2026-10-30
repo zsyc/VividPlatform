@@ -1,20 +1,30 @@
 import { connectionIdentity, nodeLabel } from './document'
 import { isValidHexColor } from './color'
+import { FORBIDDEN_PROP_KEYS, ROLE_PATTERN } from './io'
 import {
   ARROW_STYLES,
   DASH_STYLES,
   LINE_CAPS,
   MEASUREMENT_TYPES,
   NODE_SHAPES,
+  NODE_TEXT_KEYS,
+  OBJECT_STATUSES,
+  PRIMITIVES,
   ROUTE_TYPES,
   type BoardMap,
   type MapEdge,
   type MapLine,
   type MapMeasurement,
   type MapNode,
+  type NodeTextKey,
+  type ObjectSemantics,
+  type ObjectStatus,
+  type Primitive,
+  type PropValue,
   type RouteShape,
 } from '../types/map'
 import { MAX_CORNER_RADIUS } from './geometry'
+import { TEXT_SIZE_MAX, TEXT_SIZE_MIN } from './text'
 
 export type IssueSeverity = 'error' | 'warning'
 
@@ -36,12 +46,358 @@ export interface ValidationResult {
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
 type AddIssue = (
   severity: IssueSeverity,
   code: string,
   message: string,
   target?: { nodeId?: string; edgeId?: string },
 ) => void
+
+/** 文字样式（字号 + 偏移）的合法性。 */
+function validateTextStyle(
+  style: unknown,
+  subject: string,
+  where: string,
+  target: { nodeId?: string; edgeId?: string },
+  add: AddIssue,
+): void {
+  if (style === undefined) return
+  if (!isRecord(style)) {
+    add('error', 'invalid-text-style', `${subject}的 ${where} 不是对象。`, target)
+    return
+  }
+  for (const key of Object.keys(style)) {
+    if (key !== 'fontSize' && key !== 'offset') {
+      add(
+        'error',
+        'invalid-text-style',
+        `${subject}的 ${where} 含未知字段「${key}」。`,
+        target,
+      )
+      return
+    }
+  }
+  if (style.fontSize !== undefined) {
+    if (
+      !isFiniteNumber(style.fontSize) ||
+      style.fontSize < TEXT_SIZE_MIN ||
+      style.fontSize > TEXT_SIZE_MAX
+    ) {
+      add(
+        'error',
+        'invalid-font-size',
+        `${subject}的 ${where}.fontSize 必须是 ${TEXT_SIZE_MIN}–${TEXT_SIZE_MAX} 的数值。`,
+        target,
+      )
+    }
+  }
+  if (style.offset !== undefined) {
+    const offset = style.offset
+    if (
+      !isRecord(offset) ||
+      !isFiniteNumber(offset.x) ||
+      !isFiniteNumber(offset.y)
+    ) {
+      add(
+        'error',
+        'invalid-text-offset',
+        `${subject}的 ${where}.offset 不是有效坐标。`,
+        target,
+      )
+    }
+  }
+}
+
+/** 节点三类文字样式。 */
+function validateNodeTextStyles(
+  node: MapNode,
+  subject: string,
+  add: AddIssue,
+): void {
+  if (node.textStyles === undefined) return
+  const target = { nodeId: node.id }
+  if (!isRecord(node.textStyles)) {
+    add(
+      'error',
+      'invalid-text-style',
+      `${subject}的 textStyles 必须是对象。`,
+      target,
+    )
+    return
+  }
+  for (const key of Object.keys(node.textStyles)) {
+    if (!NODE_TEXT_KEYS.includes(key as NodeTextKey)) {
+      add(
+        'error',
+        'invalid-text-style',
+        `${subject}的 textStyles 含未知文字类型「${key}」。`,
+        target,
+      )
+      continue
+    }
+    validateTextStyle(
+      node.textStyles[key as NodeTextKey],
+      subject,
+      `textStyles.${key}`,
+      target,
+      add,
+    )
+  }
+}
+
+/** 线条的文字：整条名称 / 分段文字。 */
+function validateLineText(line: MapLine, subject: string, add: AddIssue): void {
+  if (line.label !== undefined && typeof line.label !== 'string') {
+    add('error', 'invalid-line-label', `${subject}的 label 必须是字符串。`)
+  }
+  validateTextStyle(line.textStyle, subject, 'textStyle', {}, add)
+  if (line.labels === undefined) return
+  if (!Array.isArray(line.labels)) {
+    add('error', 'invalid-segment-label', `${subject}的 labels 必须是数组。`)
+    return
+  }
+  line.labels.forEach((entry, index) => {
+    if (!isRecord(entry)) {
+      add(
+        'error',
+        'invalid-segment-label',
+        `${subject}的 labels[${index}] 不是对象。`,
+      )
+      return
+    }
+    if (typeof entry.text !== 'string') {
+      add(
+        'error',
+        'invalid-segment-label',
+        `${subject}的 labels[${index}].text 必须是字符串。`,
+      )
+      return
+    }
+    for (const key of Object.keys(entry)) {
+      if (key !== 'text' && key !== 'fontSize' && key !== 'offset') {
+        add(
+          'error',
+          'invalid-segment-label',
+          `${subject}的 labels[${index}] 含未知字段「${key}」。`,
+        )
+        return
+      }
+    }
+    validateTextStyle(
+      { fontSize: entry.fontSize, offset: entry.offset },
+      subject,
+      `labels[${index}]`,
+      {},
+      add,
+    )
+  })
+}
+
+/** 四类对象共用的 role / props 校验。 */
+function validateRoleProps(
+  value: ObjectSemantics,
+  subject: string,
+  target: { nodeId?: string; edgeId?: string },
+  add: AddIssue,
+): void {
+  if (value.role !== undefined) {
+    if (typeof value.role !== 'string' || !ROLE_PATTERN.test(value.role)) {
+      add(
+        'error',
+        'invalid-role',
+        `${subject}的 role 不是合法格式（应匹配 ^[a-z0-9][a-z0-9:_-]{0,63}$）。`,
+        target,
+      )
+    }
+  }
+  if (value.props === undefined) return
+  if (!isRecord(value.props)) {
+    add('error', 'invalid-props', `${subject}的 props 必须是对象。`, target)
+    return
+  }
+  for (const [key, item] of Object.entries(value.props)) {
+    if (FORBIDDEN_PROP_KEYS.includes(key)) {
+      add(
+        'error',
+        'forbidden-prop-key',
+        `${subject}的 props 含不允许的键「${key}」。`,
+        target,
+      )
+      continue
+    }
+    const valid: PropValue | null =
+      typeof item === 'string' || typeof item === 'boolean'
+        ? item
+        : typeof item === 'number' && Number.isFinite(item)
+          ? item
+          : null
+    if (valid === null) {
+      add(
+        'error',
+        'invalid-props',
+        `${subject}的 props.${key} 只能是字符串、有限数值或布尔值。`,
+        target,
+      )
+    }
+  }
+}
+
+/** 节点独有的 primitive / area 几何 / 状态 / 来源校验。 */
+function validateNodeSemantics(
+  node: MapNode,
+  subject: string,
+  add: AddIssue,
+): void {
+  const target = { nodeId: node.id }
+  if (
+    node.primitive !== undefined &&
+    !PRIMITIVES.includes(node.primitive as Primitive)
+  ) {
+    add(
+      'error',
+      'invalid-primitive',
+      `${subject}的 primitive 必须是 spot 或 area。`,
+      target,
+    )
+  }
+  const isArea = node.primitive === 'area'
+  if (!isArea && node.points !== undefined) {
+    add(
+      'error',
+      'points-on-non-area',
+      `${subject}不是 area，却设置了 points。`,
+      target,
+    )
+  }
+  if (isArea) {
+    if (!Array.isArray(node.points) || node.points.length < 3) {
+      add(
+        'error',
+        'area-points-count',
+        `${subject}是 area，points 必须是至少 3 个顶点的数组。`,
+        target,
+      )
+    } else {
+      const invalid = node.points.some(
+        (point) =>
+          !point || !isFiniteNumber(point.x) || !isFiniteNumber(point.y),
+      )
+      if (invalid) {
+        add(
+          'error',
+          'area-point-invalid',
+          `${subject}的 area 顶点包含无效数值。`,
+          target,
+        )
+      }
+    }
+    if (node.shape !== undefined || node.sides !== undefined) {
+      add(
+        'error',
+        'area-shape-conflict',
+        `${subject}是 area，不能再设置 shape / sides。`,
+        target,
+      )
+    }
+    if (node.width !== undefined || node.height !== undefined) {
+      add(
+        'warning',
+        'area-size-ignored',
+        `${subject}是 area，width / height 会被忽略。`,
+        target,
+      )
+    }
+    if (node.rotation !== undefined && node.rotation !== 0) {
+      add(
+        'warning',
+        'area-rotation-ignored',
+        `${subject}是 area，rotation 会被忽略。`,
+        target,
+      )
+    }
+  }
+
+  if (
+    node.status !== undefined &&
+    (typeof node.status !== 'string' ||
+      !OBJECT_STATUSES.includes(node.status as ObjectStatus))
+  ) {
+    add(
+      'error',
+      'invalid-status',
+      `${subject}的 status 必须是 ${OBJECT_STATUSES.join(' / ')}。`,
+      target,
+    )
+  }
+  if (
+    node.confidence !== undefined &&
+    (!isFiniteNumber(node.confidence) ||
+      node.confidence < 0 ||
+      node.confidence > 1)
+  ) {
+    add(
+      'error',
+      'invalid-confidence',
+      `${subject}的 confidence 必须是 0–1 的数值。`,
+      target,
+    )
+  }
+  if (node.source !== undefined) {
+    const source = node.source as unknown
+    if (!isRecord(source)) {
+      add('error', 'invalid-source', `${subject}的 source 必须是对象。`, target)
+    } else {
+      if (source.imageId !== undefined && typeof source.imageId !== 'string') {
+        add(
+          'error',
+          'invalid-source',
+          `${subject}的 source.imageId 必须是字符串。`,
+          target,
+        )
+      }
+      if (source.pixelPoints !== undefined) {
+        if (!Array.isArray(source.pixelPoints)) {
+          add(
+            'error',
+            'invalid-source',
+            `${subject}的 source.pixelPoints 必须是数组。`,
+            target,
+          )
+        } else if (
+          source.pixelPoints.some(
+            (point) =>
+              !isRecord(point) ||
+              !isFiniteNumber(point.x) ||
+              !isFiniteNumber(point.y),
+          )
+        ) {
+          add(
+            'error',
+            'invalid-source',
+            `${subject}的 source.pixelPoints 含无效坐标。`,
+            target,
+          )
+        }
+      }
+      if (
+        source.method !== undefined &&
+        source.method !== 'manual' &&
+        source.method !== 'cv' &&
+        source.method !== 'ai'
+      ) {
+        add(
+          'error',
+          'invalid-source',
+          `${subject}的 source.method 必须是 manual / cv / ai。`,
+          target,
+        )
+      }
+    }
+  }
+}
 
 /** 连线和独立线条共用的路线校验。 */
 function validateRouteShape(
@@ -266,6 +622,12 @@ export function validateMap(map: BoardMap): ValidationResult {
         { nodeId: node.id },
       )
     }
+
+    // ---- schema v3：图元 / 语义字段 ----
+    const subject = `节点「${nodeLabel(node)}」`
+    validateNodeSemantics(node, subject, add)
+    validateNodeTextStyles(node, subject, add)
+    validateRoleProps(node, subject, { nodeId: node.id }, add)
   }
 
   for (const [label, nodes] of labelGroups) {
@@ -443,6 +805,7 @@ export function validateMap(map: BoardMap): ValidationResult {
     }
 
     validateRouteShape(edge.route, `连接 ${edge.id} `, { edgeId: edge.id }, add)
+    validateRoleProps(edge, `连接 ${edge.id} `, { edgeId: edge.id }, add)
   }
 
   const lineIds = new Set<string>()
@@ -521,6 +884,8 @@ export function validateMap(map: BoardMap): ValidationResult {
     }
 
     validateRouteShape(line.route, `线条 ${line.id} `, {}, add)
+    validateLineText(line, `线条 ${line.id} `, add)
+    validateRoleProps(line, `线条 ${line.id} `, {}, add)
   }
 
   const measurementIds = new Set<string>()
@@ -560,6 +925,8 @@ export function validateMap(map: BoardMap): ValidationResult {
     ) {
       add('error', 'invalid-measurement-offset', `测量 ${measurement.id} 的标签偏移无效。`)
     }
+
+    validateRoleProps(measurement, `测量 ${measurement.id} `, {}, add)
   }
 
   for (const node of map.nodes) {

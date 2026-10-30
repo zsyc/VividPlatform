@@ -14,6 +14,7 @@ import {
   nodeSides,
   nodeWidth,
   orthogonalPath,
+  pointInPolygon,
   polygonVertices,
   roundedPathD,
   routeEndDirection,
@@ -443,5 +444,50 @@ describe('editable orthogonal routes', () => {
       type: 'orthogonal',
       points: [{ x: 0, y: 50 }],
     })
+  })
+})
+
+describe('pointInPolygon', () => {
+  const square = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 },
+    { x: 0, y: 100 },
+  ]
+
+  it('detects a point inside and outside a convex polygon', () => {
+    expect(pointInPolygon(square, { x: 50, y: 50 })).toBe(true)
+    expect(pointInPolygon(square, { x: 150, y: 50 })).toBe(false)
+    expect(pointInPolygon(square, { x: -1, y: 50 })).toBe(false)
+  })
+
+  it('handles a concave polygon', () => {
+    // L 形：右侧中部是缺角
+    const lShape = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 40 },
+      { x: 40, y: 40 },
+      { x: 40, y: 100 },
+      { x: 0, y: 100 },
+    ]
+    expect(pointInPolygon(lShape, { x: 20, y: 20 })).toBe(true)
+    expect(pointInPolygon(lShape, { x: 80, y: 80 })).toBe(false)
+    expect(pointInPolygon(lShape, { x: 20, y: 80 })).toBe(true)
+  })
+
+  it('returns false for degenerate input', () => {
+    expect(pointInPolygon([], { x: 0, y: 0 })).toBe(false)
+    expect(pointInPolygon([{ x: 0, y: 0 }], { x: 0, y: 0 })).toBe(false)
+    expect(
+      pointInPolygon(
+        [
+          { x: 0, y: 0 },
+          { x: Number.NaN, y: 0 },
+          { x: 10, y: 10 },
+        ],
+        { x: 1, y: 1 },
+      ),
+    ).toBe(false)
   })
 })

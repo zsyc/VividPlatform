@@ -24,12 +24,17 @@ import type {
   MapNode,
   MeasurementType,
   NodeShape,
+  NodeTextKey,
   Point,
   RouteType,
   Selection,
   Viewport,
 } from './types/map'
-import { emptySelection, isSelectionEmpty } from './types/map'
+import {
+  SCHEMA_VERSION,
+  emptySelection,
+  isSelectionEmpty,
+} from './types/map'
 import type {
   BackgroundImage,
   DialogOptions,
@@ -82,6 +87,7 @@ import {
   type ArchiveBackgroundEntry,
 } from './core/archive'
 import { resolveImageType } from './core/image'
+import { TEXT_SIZE_DEFAULTS, clampTextSize } from './core/text'
 import {
   loadStoredBackground,
   loadStoredDefaultNodeSize,
@@ -200,7 +206,10 @@ let dragBefore: BoardMap | null = null
 let storageErrorShown = false
 let docDirty = false
 let groupDragBase: {
-  nodes: Map<string, { node: MapNode; x: number; y: number }>
+  nodes: Map<
+    string,
+    { node: MapNode; x: number; y: number; points: Point[] | null }
+  >
   lines: Map<
     string,
     { line: MapLine; from: Point; to: Point; points: Point[] }
@@ -1159,10 +1168,19 @@ function updateTitle(event: Event): void {
  * 直接持有对象引用：拖拽每帧都要用，走 findNode() 会退化成 O(选择数 × 文档大小)。
  */
 function buildGroupDragBase(): void {
-  const nodes = new Map<string, { node: MapNode; x: number; y: number }>()
+  const nodes = new Map<
+    string,
+    { node: MapNode; x: number; y: number; points: Point[] | null }
+  >()
   for (const id of selection.value.nodes) {
     const node = findNode(doc.value, id)
-    if (node) nodes.set(id, { node, x: node.x, y: node.y })
+    if (!node) continue
+    // area 的几何在 points 里，拖动时要连同顶点一起平移。
+    const points =
+      node.primitive === 'area' && Array.isArray(node.points)
+        ? node.points.map((point) => ({ x: point.x, y: point.y }))
+        : null
+    nodes.set(id, { node, x: node.x, y: node.y, points })
   }
   const lines = new Map<
     string,
@@ -1182,12 +1200,18 @@ function buildGroupDragBase(): void {
   groupDragBase = { nodes, lines }
 }
 
-/** 把所有初始位置的节点/线条平移 (dx, dy)。 */
+/** 把所有初始位置的节点/线条平移 (dx, dy)；area 连顶点一起平移。 */
 function applyGroupDelta(dx: number, dy: number): void {
   if (!groupDragBase) return
   for (const base of groupDragBase.nodes.values()) {
     base.node.x = roundCoord(base.x + dx)
     base.node.y = roundCoord(base.y + dy)
+    if (base.points) {
+      base.node.points = base.points.map((point) => ({
+        x: roundCoord(point.x + dx),
+        y: roundCoord(point.y + dy),
+      }))
+    }
   }
   for (const base of groupDragBase.lines.values()) {
     base.line.from = {
@@ -1286,6 +1310,8 @@ function resizeGroup(scale: number, anchorX: number, anchorY: number): void {
   for (const [id, dims] of result.nodes) {
     const node = nodeById.get(id)
     if (!node) continue
+    // area 的缩放需要连顶点一起算（S2）；S1 先跳过，避免只改 x/y 造成数据漂移。
+    if (node.primitive === 'area') continue
     node.x = roundCoord(dims.x)
     node.y = roundCoord(dims.y)
     node.width = roundCoord(dims.width)
@@ -1319,6 +1345,113 @@ function endDrag(): void {
     rememberNodeSize(pendingNodeSize.width, pendingNodeSize.height)
     pendingNodeSize = null
   }
+}
+
+/** 文字拖动：整段拖动算一步撤销，只改偏移。 */
+function onTextDragStart(): void {
+  beginDrag()
+}
+
+function moveText(
+  target: 'node' | 'line',
+  id: string,
+  key: NodeTextKey | 'line' | number,
+  x: number,
+  y: number,
+): void {
+  if (target === 'node') {
+    const node = findNode(doc.value, id)
+    if (!node) return
+    const styles = { ...(node.textStyles ?? {}) }
+    const textKey = key as NodeTextKey
+    styles[textKey] = { ...(styles[textKey] ?? {}), offset: { x, y } }
+    node.textStyles = styles
+    return
+  }
+  const line = findLine(doc.value, id)
+  if (!line) return
+  if (key === 'line') {
+    line.textStyle = { ...(line.textStyle ?? {}), offset: { x, y } }
+    return
+  }
+  const labels = [...(line.labels ?? [])]
+  const entry = labels[key as number]
+  if (!entry) return
+  labels[key as number] = { ...entry, offset: { x, y } }
+  line.labels = labels
+}
+
+/** 字号改到统一范围（地图坐标）。 */
+function updateTextSize(
+  target: 'node' | 'line',
+  id: string,
+  key: NodeTextKey | 'line' | number,
+  size: number,
+): void {
+  const fallback =
+    key === 'line'
+      ? TEXT_SIZE_DEFAULTS.line
+      : TEXT_SIZE_DEFAULTS[key as NodeTextKey]
+  const value = Math.round(clampTextSize(size, fallback) * 10) / 10
+  if (target === 'node') {
+    const node = findNode(doc.value, id)
+    if (!node) return
+    const styles = { ...(node.textStyles ?? {}) }
+    const textKey = key as NodeTextKey
+    styles[textKey] = { ...(styles[textKey] ?? {}), fontSize: value }
+    node.textStyles = styles
+    return
+  }
+  const line = findLine(doc.value, id)
+  if (!line) return
+  if (key === 'line') {
+    line.textStyle = { ...(line.textStyle ?? {}), fontSize: value }
+    return
+  }
+  const labels = [...(line.labels ?? [])]
+  const entry = labels[key as number]
+  if (!entry) return
+  labels[key as number] = { ...entry, fontSize: value }
+  line.labels = labels
+}
+
+/** 复位文字位置：只删偏移，保留字号。 */
+function resetTextPosition(
+  target: 'node' | 'line',
+  id: string,
+  key: NodeTextKey | 'line' | number,
+): void {
+  transact(() => {
+    if (target === 'node') {
+      const style = findNode(doc.value, id)?.textStyles?.[key as NodeTextKey]
+      if (style) delete style.offset
+      return
+    }
+    const line = findLine(doc.value, id)
+    if (!line) return
+    if (key === 'line') {
+      if (line.textStyle) delete line.textStyle.offset
+      return
+    }
+    const entry = line.labels?.[key as number]
+    if (entry) delete entry.offset
+  })
+}
+
+/** 整条线的名称（直线 / 贝塞尔 / 正交）。 */
+function updateLineLabel(id: string, text: string): void {
+  const line = findLine(doc.value, id)
+  if (!line) return
+  line.label = text
+}
+
+/** 折线某一段的名称。 */
+function updateLineSegmentLabel(id: string, index: number, text: string): void {
+  const line = findLine(doc.value, id)
+  if (!line) return
+  const labels = [...(line.labels ?? [])]
+  labels[index] = { ...(labels[index] ?? { text: '' }), text }
+  line.labels = labels
 }
 
 function onControlDragStart(edgeId: string): void {
@@ -1560,7 +1693,10 @@ async function importZipFile(file: File): Promise<void> {
     }
   }
 
-  applyProject(result.map, { background, warnings: contents.warnings })
+  applyProject(result.map, {
+    background,
+    warnings: [...contents.warnings, ...result.warnings],
+  })
 }
 
 /** 把 zip 里的底图条目还原成编辑器状态（缺元数据时退回自然尺寸、0,0）。 */
@@ -1599,7 +1735,7 @@ function applyImportedMap(text: string): void {
     return
   }
   // 纯 JSON 只替换地图，不动底图。
-  applyProject(result.map, {})
+  applyProject(result.map, { warnings: result.warnings })
 }
 
 function applyProject(
@@ -1636,7 +1772,12 @@ function applyProject(
     `导入成功：${imported.nodes.length} 个节点、${imported.edges.length} 条连接${backgroundState}`,
     'success',
   )
-  for (const warning of options.warnings ?? []) addToast(warning, 'warning')
+  // 未知字段等提示最多弹 3 条，避免一次导入刷满屏幕。
+  const warnings = options.warnings ?? []
+  for (const warning of warnings.slice(0, 3)) addToast(warning, 'warning')
+  if (warnings.length > 3) {
+    addToast(`…另有 ${warnings.length - 3} 条导入提示`, 'info')
+  }
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -2270,6 +2411,9 @@ onBeforeUnmount(() => {
           @finish-line="finishLine"
           @connect-node="connectNode"
           @measure-point="onMeasurePoint"
+          @text-drag-start="onTextDragStart"
+          @text-drag-move="moveText"
+          @text-drag-end="endDrag"
           @measurement-label-start="onMeasurementLabelStart"
           @measurement-label-move="moveMeasurementLabel"
           @measurement-label-end="endDrag"
@@ -2368,7 +2512,7 @@ onBeforeUnmount(() => {
           <div class="map-stats">
             <span><strong>{{ doc.nodes.length }}</strong> 节点</span>
             <span><strong>{{ doc.edges.length }}</strong> 连接</span>
-            <span class="schema">schema v2</span>
+            <span class="schema">schema v{{ SCHEMA_VERSION }}</span>
           </div>
           <div v-if="backgroundImage" class="bg-panel">
             <div class="bg-indicator">
@@ -2533,6 +2677,10 @@ onBeforeUnmount(() => {
             @restrict-selection="restrictSelection"
             @set-route-type="setRouteType"
             @reset-route="resetRoute"
+            @update-text-size="updateTextSize"
+            @reset-text-position="resetTextPosition"
+            @update-line-label="updateLineLabel"
+            @update-line-segment-label="updateLineSegmentLabel"
           />
           <ValidationPanel
             v-else-if="sidebarTab === 'validation'"

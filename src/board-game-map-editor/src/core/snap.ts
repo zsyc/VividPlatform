@@ -7,7 +7,6 @@ import type {
   RouteShape,
 } from '../types/map'
 import {
-  bezierPoint,
   distance,
   nodeBoundaryPoint,
   nodeExtent,
@@ -15,10 +14,11 @@ import {
   nodeShape,
   nodeSides,
   nodeWidth,
-  orthogonalPath,
+  pointInPolygon,
   polygonVertices,
   rotateVector,
   routeEndDirection,
+  routeSamplePoints,
   routeStartDirection,
 } from './geometry'
 
@@ -62,6 +62,29 @@ export interface SnapOptions {
   insideCenter?: boolean
 }
 
+/** area 顶点的包围盒（不含非法点）。 */
+function areaBounds(points: Point[]): {
+  minX: number
+  minY: number
+  maxX: number
+  maxY: number
+} {
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const point of points) {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+      continue
+    }
+    if (point.x < minX) minX = point.x
+    if (point.y < minY) minY = point.y
+    if (point.x > maxX) maxX = point.x
+    if (point.y > maxY) maxY = point.y
+  }
+  return { minX, minY, maxX, maxY }
+}
+
 /** 点到线段最近点（线段两端点包含在内）。 */
 export function closestPointOnSegment(point: Point, a: Point, b: Point): Point {
   const dx = b.x - a.x
@@ -75,8 +98,11 @@ export function closestPointOnSegment(point: Point, a: Point, b: Point): Point {
   return { x: a.x + dx * t, y: a.y + dy * t }
 }
 
-/** 点在节点形状内（用于「点节点 = 取中心」）。 */
+/** 点在节点形状内（用于「点节点 = 取中心」）。area 走 point-in-polygon。 */
 export function pointInNode(node: MapNode, point: Point): boolean {
+  if (node.primitive === 'area') {
+    return pointInPolygon(node.points ?? [], point)
+  }
   const local = rotateVector(
     { x: point.x - node.x, y: point.y - node.y },
     -(node.rotation ?? 0),
@@ -102,24 +128,22 @@ export function pointInNode(node: MapNode, point: Point): boolean {
     )
   }
   const sides = shape === 'triangle' ? 3 : nodeSides(node)
-  return pointInPolygon(local, polygonVertices(nodeWidth(node), nodeHeight(node), sides))
+  return pointInPolygon(
+    polygonVertices(nodeWidth(node), nodeHeight(node), sides),
+    local,
+  )
 }
 
-function pointInPolygon(point: Point, vertices: Point[]): boolean {
-  let inside = false
-  for (let i = 0, j = vertices.length - 1; i < vertices.length; j = i, i += 1) {
-    const a = vertices[i]
-    const b = vertices[j]
-    const intersects =
-      a.y > point.y !== b.y > point.y &&
-      point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y || 1e-9) + a.x
-    if (intersects) inside = !inside
-  }
-  return inside
-}
-
-/** 节点可吸附的顶点（本地坐标顶点旋转 + 平移后的世界坐标）。 */
+/** 节点可吸附的顶点（本地坐标顶点旋转 + 平移后的世界坐标）；area 直接返回其顶点。 */
 export function nodeVertices(node: MapNode): Point[] {
+  if (node.primitive === 'area') {
+    return (node.points ?? [])
+      .filter(
+        (point) =>
+          point && Number.isFinite(point.x) && Number.isFinite(point.y),
+      )
+      .map((point) => ({ x: point.x, y: point.y }))
+  }
   const shape = nodeShape(node)
   let local: Point[]
   if (shape === 'rect') {
@@ -152,49 +176,6 @@ function pushPoint(points: Point[], point: Point): void {
     return
   }
   points.push(point)
-}
-
-function quadraticPoint(start: Point, control: Point, end: Point, t: number): Point {
-  const u = 1 - t
-  return {
-    x: u * u * start.x + 2 * u * t * control.x + t * t * end.x,
-    y: u * u * start.y + 2 * u * t * control.y + t * t * end.y,
-  }
-}
-
-/** 把一条路线采样成折线点列（贝塞尔按固定步数采样，足够做吸附）。 */
-function routePolyline(
-  start: Point,
-  controls: Point[],
-  end: Point,
-  route: RouteShape,
-): Point[] {
-  if (route.type === 'orthogonal') {
-    return orthogonalPath(start, controls, end)
-  }
-  if (route.type === 'bezier') {
-    if (controls.length >= 2) {
-      const points: Point[] = []
-      const steps = 32
-      for (let index = 0; index <= steps; index += 1) {
-        points.push(bezierPoint(start, controls[0], controls[1], end, index / steps))
-      }
-      return points
-    }
-    if (controls.length === 1) {
-      const points: Point[] = []
-      const steps = 24
-      for (let index = 0; index <= steps; index += 1) {
-        points.push(quadraticPoint(start, controls[0], end, index / steps))
-      }
-      return points
-    }
-    return [start, end]
-  }
-  if (route.type === 'polyline' && controls.length > 0) {
-    return [start, ...controls, end]
-  }
-  return [start, end]
 }
 
 /** 最近点是否落在「这条路线画出来的地方」。 */
@@ -297,12 +278,27 @@ export function snapPoint(
 
   for (const node of map.nodes) {
     if (options.excludeNodeIds?.has(node.id)) continue
-    const extent = nodeExtent(node)
+    const isArea =
+      node.primitive === 'area' &&
+      Array.isArray(node.points) &&
+      node.points.length >= 3
+    // area 的包围盒来自顶点；用 width/height 的缺省会把它整块筛掉。
+    const box = isArea
+      ? areaBounds(node.points as Point[])
+      : (() => {
+          const extent = nodeExtent(node)
+          return {
+            minX: node.x - extent.x,
+            minY: node.y - extent.y,
+            maxX: node.x + extent.x,
+            maxY: node.y + extent.y,
+          }
+        })()
     if (
-      point.x < node.x - extent.x - radius ||
-      point.x > node.x + extent.x + radius ||
-      point.y < node.y - extent.y - radius ||
-      point.y > node.y + extent.y + radius
+      point.x < box.minX - radius ||
+      point.x > box.maxX + radius ||
+      point.y < box.minY - radius ||
+      point.y > box.maxY + radius
     ) {
       continue
     }
@@ -313,8 +309,11 @@ export function snapPoint(
     const forceCenter =
       options.insideCenter !== false && pointInNode(node, point)
     consider('center', 'node', { x: node.x, y: node.y }, node.id, forceCenter)
-    const direction = { x: point.x - node.x, y: point.y - node.y }
-    consider('outline', 'node', nodeBoundaryPoint(node, direction), node.id)
+    if (!isArea) {
+      // area 没有「形状轮廓」，跳过用默认圆算出来的伪轮廓。
+      const direction = { x: point.x - node.x, y: point.y - node.y }
+      consider('outline', 'node', nodeBoundaryPoint(node, direction), node.id)
+    }
   }
 
   const nodeById = new Map(map.nodes.map((node) => [node.id, node]))
@@ -328,7 +327,7 @@ export function snapPoint(
     for (const corner of routeCorners(edge.route)) {
       consider('corner', 'edge', corner, edge.id)
     }
-    const polyline = routePolyline(
+    const polyline = routeSamplePoints(
       endpoints.start,
       edge.route.points,
       endpoints.end,
@@ -348,7 +347,7 @@ export function snapPoint(
     for (const corner of routeCorners(line.route)) {
       consider('corner', 'line', corner, line.id)
     }
-    const polyline = routePolyline(line.from, line.route.points, line.to, line.route)
+    const polyline = routeSamplePoints(line.from, line.route.points, line.to, line.route)
     if (!withinBounds(point, polyline, radius)) continue
     const nearest = nearestOnPolyline(point, polyline)
     if (nearest) consider('edge', 'line', nearest, line.id)

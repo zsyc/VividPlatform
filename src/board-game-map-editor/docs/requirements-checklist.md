@@ -96,3 +96,35 @@ npm run build   # 会写入 sites/tool/board-game-map-editor/
 3. 颜色浮层：选色、双击关闭、浮层内滴管、外部滴管、取消。
 4. 测量：长度、角度端点自由拖、角度整体旋转、右键框选、批量删除。
 5. 新建节点两次，确认默认 50×50 与尺寸记忆。
+
+## 7. schema v3（S1：通用图元层）
+
+契约见 `docs/E1-handoff-v3.md`，字段说明见 `docs/schema-v3.md`。
+
+| ID | 需求 | 实现位置 | 验证 |
+| --- | --- | --- | --- |
+| V01 | `schemaVersion` 升到 4；**只接受当前版本**（v1/v2/v3 一律拒绝）；未知字段丢弃并写进 warnings（导入后以提示条展示，最多 3 条） | `core/io.ts`、`App.vue`（提示出口）、侧栏版本徽标读 `SCHEMA_VERSION` | `io.test.ts`（旧版本被拒绝、未知字段提示） |
+| V02 | `area` 是 `primitive === 'area'` 的 `MapNode`，几何为 `points`（≥3、首尾不重复），与 `shape` / `sides` 互斥 | `types/map.ts`、`core/io.ts`、`core/validation.ts` | `io.test.ts`、`validation.test.ts` |
+| V03 | area 渲染：按 `points` 画填充多边形（`color` / `opacity` / `stroke` / `showStroke`），不画编号文字与手柄 | `components/MapCanvas.vue` | 手工：导入 `docs/schema-v3.md` 的示例 JSON |
+| V04 | area 可点选（point-in-polygon）；吸附可落到 area 顶点；`适应内容` 计入 area 顶点 | `core/geometry.ts`、`core/snap.ts`、`core/fit.ts` | `geometry.test.ts`、`snap.test.ts`、`fit.test.ts` |
+| V05 | 存档只写、只读 `bgme.map.v4`；旧 key 被忽略（不删除、不改写，旧版本不兼容） | `core/storage.ts` | `storage.test.ts` |
+| V06 | 新字段校验：11 个 error code（primitive / points / area / role / status / confidence / source / props / 保留键）与 2 个 warning code（size / rotation） | `core/validation.ts` | `validation.test.ts` 的 `schema v3 semantics` |
+| V07 | `role` / `props` 可挂在 edge / line / measurement 上（透传，不解释） | `types/map.ts`、`core/io.ts` | `io.test.ts` |
+| V08 | 选中 area 时隐藏「形状 / 大小 / 边数」控件并给出说明，避免手滑写入非法 `shape`；普通 spot 控件不受影响 | `components/InspectorPanel.vue` 的 `hasArea` | 手工：分别选中 area 与 spot，对比属性栏 |
+| V09 | area 可整体拖动：平移 `points` 与代表点 `x/y`，一次拖动一步撤销；组缩放暂不作用于 area（避免只改 x/y 的数据漂移） | `App.vue` 的 `buildGroupDragBase` / `applyGroupDelta` / `resizeGroup` | 浏览器实测：拖动后顶点与屏幕位置同步位移、撤销可回退 |
+
+S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内会盖住连线；页面上没有新建 area 的入口，只能导入 JSON；
+属性栏没有 area 专属区块；area 的 `width/height/rotation` 不参与任何计算。
+
+## 8. schema v4（统一文字）
+
+| ID | 需求 | 实现位置 | 验证 |
+| --- | --- | --- | --- |
+| T01 | 几何三类文字（编号 / 名称 / 区域）默认在图形内部**居中堆叠**，只排非空行 | `core/text.ts` 的 `nodeTextPlacements` | `text.test.ts` |
+| T02 | 每类文字可单独设**字号**（4–96，地图坐标，随缩放变化） | `TextStyle.fontSize`、`App.updateTextSize`、`InspectorPanel` | `text.test.ts`、`io.test.ts` |
+| T03 | 选中对象后可在画布上直接**拖动**文字位置；未选中时文字不拦事件 | `MapCanvas.onTextDown` / `text-drag-*` | 浏览器实测：选中后可拖、未选中点得到图形 |
+| T04 | 「复位位置」只清偏移、保留字号 | `App.resetTextPosition` | 手工 |
+| T05 | 线条有一个显示名称（默认空）；**折线每段一个名称**，直线/贝塞尔/正交整条一个 | `core/text.ts` 的 `lineTextPlacements`、`MapLine.label` / `labels` | `text.test.ts`、`io.test.ts` |
+| T06 | 线条文字与几何文字属性一致：字号 + 可拖 + 可复位 | `MapLine.textStyle` / `labels[]` | 浏览器实测 |
+| T07 | 文字位置与字号进 JSON（`node.textStyles` / `line.textStyle` / `line.labels`），导出再导入完全一致 | `core/io.ts` | `io.test.ts` |
+| T08 | 文字字号的合法性与偏移的合法性有独立校验码 | `core/validation.ts` 的 `invalid-text-style` / `invalid-font-size` / `invalid-text-offset` / `invalid-line-label` / `invalid-segment-label` | `validation.test.ts` |

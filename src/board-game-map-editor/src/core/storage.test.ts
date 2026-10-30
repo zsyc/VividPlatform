@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   loadStoredBackground,
+  loadStoredMap,
+  saveStoredMap,
   loadStoredDefaultNodeSize,
   loadStoredDefaultShape,
   saveStoredBackground,
   saveStoredDefaultNodeSize,
   saveStoredDefaultShape,
 } from './storage'
+import { createEmptyMap } from './document'
 import type { BackgroundImage } from '../types/ui'
 
 const SHAPE_KEY = 'bgme.default-shape.v1'
@@ -180,37 +183,55 @@ describe('background storage', () => {
     expect(storage.getItem(BACKGROUND_META_KEY)).toBeNull()
   })
 
-  it('migrates the legacy single-key background', () => {
-    storage.setItem(
-      'bgme.background.v2',
-      JSON.stringify({
-        dataUrl: 'data:image/png;base64,LEGACY',
-        width: 300,
-        height: 200,
-        name: 'old.png',
-        x: 5,
-        y: 6,
-        opacity: 0.5,
-        saturation: 120,
-        rotation: 15,
-      }),
-    )
-    const loaded = loadStoredBackground()
-    expect(loaded).toEqual({
-      dataUrl: 'data:image/png;base64,LEGACY',
-      width: 300,
-      height: 200,
-      name: 'old.png',
-      x: 5,
-      y: 6,
-      opacity: 0.5,
-      saturation: 120,
-      rotation: 15,
+})
+
+describe('map storage keys', () => {
+  const MAP_KEY = 'bgme.map.v4'
+  const LEGACY_MAP_KEY = 'bgme.map.v3'
+
+  function legacyDoc(title: string): string {
+    return JSON.stringify({
+      schemaVersion: 3,
+      title,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      nodes: [{ id: 'a', label: '1', x: 1, y: 2 }],
+      edges: [],
+      lines: [],
+      measurements: [],
     })
-    // 旧 key 用完即删，新 key 就位。
-    expect(storage.getItem('bgme.background.v2')).toBeNull()
-    expect(storage.getItem(BACKGROUND_IMAGE_KEY)).toBe(
-      'data:image/png;base64,LEGACY',
-    )
+  }
+
+  it('writes v4 with schemaVersion 4 and reads it back', () => {
+    const map = createEmptyMap('新图')
+    map.nodes = [{ id: 'a', label: '1', x: 1, y: 2 }]
+    expect(saveStoredMap(map)).toBeNull()
+
+    expect(JSON.parse(storage.getItem(MAP_KEY) ?? '{}').schemaVersion).toBe(4)
+    const loaded = loadStoredMap()
+    expect(loaded.error).toBeUndefined()
+    expect(loaded.map?.title).toBe('新图')
+    expect(loaded.map?.nodes[0]).toMatchObject({ id: 'a', x: 1, y: 2 })
+  })
+
+  it('ignores the legacy save without deleting or rewriting it', () => {
+    const raw = legacyDoc('旧图')
+    storage.setItem(LEGACY_MAP_KEY, raw)
+
+    const loaded = loadStoredMap()
+    expect(loaded.map).toBeNull()
+    expect(loaded.error).toBeUndefined()
+
+    // 旧 key 既不删除也不改写，只是不再读取
+    expect(storage.getItem(LEGACY_MAP_KEY)).toBe(raw)
+    expect(storage.getItem(MAP_KEY)).toBeNull()
+  })
+
+  it('drops a corrupt current save instead of opening it', () => {
+    storage.setItem(MAP_KEY, '{"schemaVersion":3,"nodes":')
+    const loaded = loadStoredMap()
+    expect(loaded.map).toBeNull()
+    expect(loaded.error).toContain('损坏')
+    expect(storage.getItem(MAP_KEY)).toBeNull()
   })
 })

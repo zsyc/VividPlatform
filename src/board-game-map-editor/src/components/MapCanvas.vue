@@ -17,6 +17,7 @@ import type {
   MapMeasurement,
   MapNode,
   MeasurementType,
+  NodeTextKey,
   Point,
   Selection,
   Viewport,
@@ -54,6 +55,11 @@ import {
 } from '../core/geometry'
 import { roundCoord } from '../core/document'
 import { labelColorFor } from '../core/color'
+import {
+  lineTextPlacements,
+  nodeTextPlacements,
+  textOffset,
+} from '../core/text'
 import { pinchViewport } from '../core/gesture'
 import type { BackgroundImage } from '../types/ui'
 import { snapLabel, snapPoint, type SnapKind } from '../core/snap'
@@ -127,6 +133,9 @@ const emit = defineEmits<{
   'edge-rotate-start': [id: string]
   'edge-rotate-move': [id: string, delta: number]
   'edge-rotate-end': []
+  'text-drag-start': [target: 'node' | 'line', id: string, key: NodeTextKey | 'line' | number]
+  'text-drag-move': [target: 'node' | 'line', id: string, key: NodeTextKey | 'line' | number, offsetX: number, offsetY: number]
+  'text-drag-end': []
   'measurement-label-start': [measurementId: string]
   'measurement-label-move': [measurementId: string, offsetX: number, offsetY: number]
   'measurement-label-end': []
@@ -487,6 +496,20 @@ interface LineMoveDrag {
   started: boolean
 }
 
+/** 拖动文字（节点的某类文字 / 线条的某段文字）。 */
+interface TextDrag {
+  kind: 'text'
+  pointerId: number
+  target: 'node' | 'line'
+  id: string
+  textKey: NodeTextKey | 'line' | number
+  start: Point
+  startWorld: Point
+  /** 拖拽开始时的偏移（地图坐标）。 */
+  startOffset: Point
+  started: boolean
+}
+
 /** 拖动测量标注的数值标签。 */
 interface MeasurementLabelDrag {
   kind: 'measurement-label'
@@ -582,6 +605,7 @@ type DragState =
   | LineWidthDrag
   | LineMoveDrag
   | MeasurementLabelDrag
+  | TextDrag
   | MeasurementPointDrag
   | MeasurementRotateDrag
   | RotateDrag
@@ -637,17 +661,29 @@ const nodeViews = computed(() =>
     const width = nodeWidth(node)
     const height = nodeHeight(node)
     const sides = nodeSides(node)
+    const isArea = node.primitive === 'area'
+    // area 的几何是 points（世界坐标），与 width/height/shape/rotation 无关。
+    const areaPoints =
+      isArea && Array.isArray(node.points)
+        ? node.points
+            .map((point) => {
+              const pointScreen = worldToScreen(point, props.viewport)
+              return `${pointScreen.x},${pointScreen.y}`
+            })
+            .join(' ')
+        : ''
     return {
       node,
       x: screen.x,
       y: screen.y,
       shape,
+      isArea,
+      areaPoints,
       w: width * props.viewport.k,
       h: height * props.viewport.k,
       sides,
       rotation: node.rotation ?? 0,
       pathD: shapePathD(shape, width, height, props.viewport.k, sides),
-      labelFill: node.color ? labelColorFor(node.color) : '#0f172a',
       bodyStyle: nodeStyle(node),
     }
   }),
@@ -696,6 +732,8 @@ const selectedResize = computed(() => {
   const id = selectedNodeIds.value[0]
   const node = nodeMap.value.get(id)
   if (!node) return null
+  // area 没有 width/height/rotation 语义，S1 不给它拉伸手柄。
+  if (node.primitive === 'area') return null
   const screen = worldToScreen(node, props.viewport)
   const w = nodeWidth(node) * props.viewport.k
   const h = nodeHeight(node) * props.viewport.k
@@ -829,6 +867,8 @@ const nodeRotationHandles = computed<
   const id = selectedNodeIds.value[0]
   const node = nodeMap.value.get(id)
   if (!node) return null
+  // area 不参与旋转，也就没有旋转标记。
+  if (node.primitive === 'area') return null
   const shape = nodeShape(node)
   const w = nodeWidth(node)
   const h = nodeHeight(node)
@@ -1175,6 +1215,127 @@ const selectedLineId = computed(() =>
   props.selection.lines.length === 1 ? props.selection.lines[0] : null,
 )
 
+/** 文字视图：位置/字号都已换算到屏幕坐标（字号按地图坐标随缩放）。 */
+interface TextViewItem {
+  key: string
+  target: 'node' | 'line'
+  id: string
+  textKey: NodeTextKey | 'line' | number
+  text: string
+  size: number
+  weight: number
+  haloWidth: number
+  x: number
+  y: number
+  fill: string
+  halo: string
+  selected: boolean
+}
+
+function textColors(color: string | undefined): { fill: string; halo: string } {
+  const fill = color ? labelColorFor(color) : '#0f172a'
+  return {
+    fill,
+    halo: fill === '#ffffff' ? 'rgba(15, 23, 42, 0.55)' : 'rgba(255, 255, 255, 0.92)',
+  }
+}
+
+function textWeight(key: NodeTextKey | 'line' | number): number {
+  if (key === 'label') return 700
+  if (key === 'name') return 600
+  if (key === 'region') return 500
+  return 600
+}
+
+const nodeTextView = computed<TextViewItem[]>(() => {
+  const items: TextViewItem[] = []
+  for (const node of props.doc.nodes) {
+    const placements = nodeTextPlacements(node)
+    if (placements.length === 0) continue
+    const colors = textColors(node.color)
+    const selected = selectedNodeSet.value.has(node.id)
+    for (const placement of placements) {
+      const screen = worldToScreen(
+        {
+          x: placement.anchor.x + placement.offset.x,
+          y: placement.anchor.y + placement.offset.y,
+        },
+        props.viewport,
+      )
+      const size = placement.size * props.viewport.k
+      items.push({
+        key: `${node.id}:${placement.key}`,
+        target: 'node',
+        id: node.id,
+        textKey: placement.key,
+        text: placement.text,
+        size,
+        weight: textWeight(placement.key),
+        haloWidth: Math.max(2, size * 0.16),
+        x: screen.x,
+        y: screen.y,
+        fill: colors.fill,
+        halo: colors.halo,
+        selected,
+      })
+    }
+  }
+  return items
+})
+
+const lineTextView = computed<TextViewItem[]>(() => {
+  const items: TextViewItem[] = []
+  for (const line of props.doc.lines) {
+    const placements = lineTextPlacements(line)
+    if (placements.length === 0) continue
+    const colors = textColors(line.color)
+    const selected = selectedLineSet.value.has(line.id)
+    for (const placement of placements) {
+      const screen = worldToScreen(
+        {
+          x: placement.anchor.x + placement.offset.x,
+          y: placement.anchor.y + placement.offset.y,
+        },
+        props.viewport,
+      )
+      const size = placement.size * props.viewport.k
+      items.push({
+        key: `${line.id}:${placement.key}`,
+        target: 'line',
+        id: line.id,
+        textKey: placement.key,
+        text: placement.text,
+        size,
+        weight: textWeight(placement.key),
+        haloWidth: Math.max(2, size * 0.16),
+        x: screen.x,
+        y: screen.y,
+        fill: colors.fill,
+        halo: colors.halo,
+        selected,
+      })
+    }
+  }
+  return items
+})
+
+/** 文字当前的偏移（拖拽起点用）。 */
+function currentTextOffset(
+  target: 'node' | 'line',
+  id: string,
+  textKey: NodeTextKey | 'line' | number,
+): Point {
+  if (target === 'node') {
+    const node = nodeMap.value.get(id)
+    const style = node?.textStyles?.[textKey as NodeTextKey]
+    return textOffset(style?.offset)
+  }
+  const line = props.doc.lines.find((item) => item.id === id)
+  if (!line) return { x: 0, y: 0 }
+  if (textKey === 'line') return textOffset(line.textStyle?.offset)
+  return textOffset(line.labels?.[textKey as number]?.offset)
+}
+
 /**
  * 选中线条/连线时，沿路径本身描一圈虚线高亮（而不是框一个包围盒）。
  * 包围盒对曲线来说又大又空，贴着线的轮廓更清楚也更省视觉噪音。
@@ -1456,6 +1617,32 @@ function onSvgPointerDown(event: PointerEvent): void {
     event.preventDefault()
     startPan(event)
   }
+}
+
+/** 文字只有在其对象被选中时才接收指针事件，避免挡住图形本体。 */
+function onTextDown(
+  event: PointerEvent,
+  target: 'node' | 'line',
+  id: string,
+  textKey: NodeTextKey | 'line' | number,
+): void {
+  if (event.button !== 0) return
+  if (target === 'node' && !selectedNodeSet.value.has(id)) return
+  if (target === 'line' && !selectedLineSet.value.has(id)) return
+  event.stopPropagation()
+  event.preventDefault()
+  drag.value = {
+    kind: 'text',
+    pointerId: event.pointerId,
+    target,
+    id,
+    textKey,
+    start: clientToScreen(event),
+    startWorld: clientToWorld(event),
+    startOffset: currentTextOffset(target, id, textKey),
+    started: false,
+  }
+  capture(event.pointerId)
 }
 
 function onNodeDown(event: PointerEvent, node: MapNode): void {
@@ -2132,6 +2319,24 @@ function applyPointerMove(move: PointerSnapshot): void {
     return
   }
 
+  if (current.kind === 'text') {
+    if (!current.started) {
+      if (distance(screen, current.start) <= 2) return
+      current.started = true
+      emit('text-drag-start', current.target, current.id, current.textKey)
+    }
+    const world = screenToWorld(screen, props.viewport)
+    emit(
+      'text-drag-move',
+      current.target,
+      current.id,
+      current.textKey,
+      roundCoord(current.startOffset.x + world.x - current.startWorld.x),
+      roundCoord(current.startOffset.y + world.y - current.startWorld.y),
+    )
+    return
+  }
+
   if (current.kind !== 'control') return
 
   if (!current.started) {
@@ -2243,6 +2448,10 @@ function completeDrag(current: DragState, cancelled: boolean): void {
   }
   if (current.kind === 'line-move') {
     if (current.started) emit('line-move-end')
+    return
+  }
+  if (current.kind === 'text') {
+    if (current.started) emit('text-drag-end')
     return
   }
   if (current.kind === 'measurement-label') {
@@ -2635,6 +2844,28 @@ defineExpose({ fitView, zoomBy })
         </g>
       </g>
 
+      <!-- 线条文字：折线每段一个，其他路线整条一个 -->
+      <g class="line-texts">
+        <text
+          v-for="item in lineTextView"
+          :key="item.key"
+          class="map-text"
+          :class="{ selected: item.selected }"
+          :x="item.x"
+          :y="item.y"
+          text-anchor="middle"
+          dominant-baseline="central"
+          :font-size="item.size"
+          :font-weight="item.weight"
+          :stroke-width="item.haloWidth"
+          :fill="item.fill"
+          :stroke="item.halo"
+          @pointerdown="onTextDown($event, item.target, item.id, item.textKey)"
+        >
+          {{ item.text }}
+        </text>
+      </g>
+
       <g class="nodes">
         <g
           v-for="view in nodeViews"
@@ -2645,7 +2876,11 @@ defineExpose({ fitView, zoomBy })
             'connect-source': view.node.id === connectStartId,
             hovered: view.node.id === hoveredNodeId,
           }"
-          :transform="`translate(${view.x} ${view.y}) rotate(${view.rotation})`"
+          :transform="
+            view.isArea
+              ? undefined
+              : `translate(${view.x} ${view.y}) rotate(${view.rotation})`
+          "
           @pointerdown="onNodeDown($event, view.node)"
           @pointerenter="hoveredNodeId = view.node.id"
           @pointerleave="hoveredNodeId = null"
@@ -2656,8 +2891,9 @@ defineExpose({ fitView, zoomBy })
           </title>
           <rect
             v-if="
-              selectedNodeSet.has(view.node.id) ||
-              view.node.id === connectStartId
+              !view.isArea &&
+              (selectedNodeSet.has(view.node.id) ||
+                view.node.id === connectStartId)
             "
             class="node-selection-ring"
             :x="-(view.w / 2) - 7"
@@ -2665,8 +2901,14 @@ defineExpose({ fitView, zoomBy })
             :width="view.w + 14"
             :height="view.h + 14"
           />
+          <polygon
+            v-if="view.isArea"
+            class="node-body"
+            :points="view.areaPoints"
+            :style="view.bodyStyle"
+          />
           <circle
-            v-if="view.shape === 'circle'"
+            v-else-if="view.shape === 'circle'"
             class="node-body"
             :r="view.w / 2"
             :style="view.bodyStyle"
@@ -2693,32 +2935,29 @@ defineExpose({ fitView, zoomBy })
             :d="view.pathD ?? ''"
             :style="view.bodyStyle"
           />
-          <text
-            class="node-label"
-            text-anchor="middle"
-            dominant-baseline="central"
-            :fill="view.labelFill"
-            :font-size="(view.node.label || '?').length > 4 ? 9 : 12"
-          >
-            {{ view.node.label || '?' }}
-          </text>
-          <text
-            v-if="view.node.name"
-            class="node-name"
-            text-anchor="middle"
-            :y="view.h / 2 + 17"
-          >
-            {{ view.node.name.length > 18 ? `${view.node.name.slice(0, 18)}…` : view.node.name }}
-          </text>
-          <text
-            v-if="view.node.region"
-            class="node-region"
-            text-anchor="middle"
-            :y="view.h / 2 + 30"
-          >
-            {{ view.node.region.length > 24 ? `${view.node.region.slice(0, 24)}…` : view.node.region }}
-          </text>
         </g>
+      </g>
+
+      <!-- 节点文字：独立图层（不随节点旋转），字号按地图坐标随缩放变化 -->
+      <g class="node-texts">
+        <text
+          v-for="item in nodeTextView"
+          :key="item.key"
+          class="map-text"
+          :class="{ selected: item.selected }"
+          :x="item.x"
+          :y="item.y"
+          text-anchor="middle"
+          dominant-baseline="central"
+          :font-size="item.size"
+          :font-weight="item.weight"
+          :stroke-width="item.haloWidth"
+          :fill="item.fill"
+          :stroke="item.halo"
+          @pointerdown="onTextDown($event, item.target, item.id, item.textKey)"
+        >
+          {{ item.text }}
+        </text>
       </g>
 
       <g v-if="selectedPathOutlines.length" class="selection-overlay paths">
@@ -3536,30 +3775,17 @@ defineExpose({ fitView, zoomBy })
   stroke: var(--warning);
 }
 
-.node-label {
-  fill: #0f172a;
-  font-weight: 700;
+/* 地图文字（节点三类 + 线条分段）：未选中时不拦事件，选中后可拖。 */
+.map-text {
+  paint-order: stroke;
+  stroke-linejoin: round;
   pointer-events: none;
+  user-select: none;
 }
 
-.node-name {
-  fill: #334155;
-  font-size: 11px;
-  font-weight: 600;
-  paint-order: stroke;
-  stroke: rgba(255, 255, 255, 0.92);
-  stroke-width: 3px;
-  pointer-events: none;
-}
-
-.node-region {
-  fill: #64748b;
-  font-size: 9px;
-  font-weight: 500;
-  paint-order: stroke;
-  stroke: rgba(255, 255, 255, 0.92);
-  stroke-width: 3px;
-  pointer-events: none;
+.map-text.selected {
+  pointer-events: auto;
+  cursor: move;
 }
 
 .control-guide {

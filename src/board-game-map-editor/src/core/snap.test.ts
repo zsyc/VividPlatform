@@ -383,3 +383,72 @@ describe('snapPoint boundaries', () => {
     expect(snapLabel(onNode!)).toBe('轮廓')
   })
 })
+
+describe('area nodes', () => {
+  const area: MapNode = {
+    id: 'area-1',
+    label: 'A',
+    // x/y 取质心：仅作为「中心」吸附候选，几何以 points 为准。
+    x: 50,
+    y: 50,
+    primitive: 'area',
+    points: [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+      { x: 0, y: 100 },
+    ],
+  }
+
+  it('pointInNode uses point-in-polygon', () => {
+    expect(pointInNode(area, { x: 50, y: 50 })).toBe(true)
+    expect(pointInNode(area, { x: 150, y: 50 })).toBe(false)
+    expect(pointInNode(area, { x: 60, y: 120 })).toBe(false)
+  })
+
+  it('nodeVertices returns the area corners', () => {
+    expect(nodeVertices(area)).toEqual(area.points)
+    expect(nodeVertices({ ...area, points: undefined })).toEqual([])
+  })
+
+  it('snaps to an area corner even outside the default node box', () => {
+    const result = snapPoint(mapOf({ nodes: [area] }), { x: 98, y: 2 }, {
+      radius: 6,
+    })
+    expect(result?.kind).toBe('vertex')
+    expect(result?.point).toEqual({ x: 100, y: 0 })
+  })
+
+  it('snaps to the area center when the pointer is inside', () => {
+    const result = snapPoint(mapOf({ nodes: [area] }), { x: 60, y: 70 }, {
+      radius: 4,
+    })
+    expect(result?.kind).toBe('center')
+    expect(result?.point).toEqual({ x: 50, y: 50 })
+  })
+
+  it('does not invent an outline for an area', () => {
+    const result = snapPoint(mapOf({ nodes: [area] }), { x: 102, y: 50 }, {
+      radius: 4,
+    })
+    expect(result).toBeNull()
+  })
+
+  it('works on a concave area', () => {
+    const lShape: MapNode = {
+      ...area,
+      x: 20,
+      y: 20,
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 40 },
+        { x: 40, y: 40 },
+        { x: 40, y: 100 },
+        { x: 0, y: 100 },
+      ],
+    }
+    expect(pointInNode(lShape, { x: 20, y: 80 })).toBe(true)
+    expect(pointInNode(lShape, { x: 80, y: 80 })).toBe(false)
+  })
+})

@@ -396,3 +396,274 @@ describe('safeFilename', () => {
     expect(safeFilename('   ')).toBe('board-game-map.json')
   })
 })
+
+describe('schema v3 migration and primitives', () => {
+  const areaPoints = [
+    { x: 0, y: 0 },
+    { x: 120, y: 0 },
+    { x: 120, y: 90 },
+    { x: 20, y: 110 },
+  ]
+
+  it('rejects older schema versions (v2 / v3 were never released)', () => {
+    for (const version of [1, 2, 3]) {
+      const raw = JSON.parse(serializeMap(sampleMap())) as Record<string, any>
+      raw.schemaVersion = version
+
+      const result = parseMapJson(JSON.stringify(raw))
+      expect(result.ok).toBe(false)
+      if (result.ok) continue
+      expect(result.errors.join('\n')).toContain('schemaVersion')
+    }
+  })
+
+  it('lists dropped unknown fields instead of dropping them silently', () => {
+    const raw = JSON.parse(serializeMap(sampleMap())) as Record<string, any>
+    raw.rootExtra = true
+    raw.nodes[0].legacyNote = '旧字段'
+
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    // 未知字段被丢弃，但要在 warnings 里点名
+    expect(result.map.nodes[0]).not.toHaveProperty('legacyNote')
+    const warningText = result.warnings.join('\n')
+    expect(warningText).toContain('legacyNote')
+    expect(warningText).toContain('rootExtra')
+  })
+
+  it('round-trips an area primitive with points and semantics', () => {
+    const map = sampleMap()
+    map.nodes.push({
+      id: 'area-1',
+      label: 'A',
+      x: 60,
+      y: 60,
+      primitive: 'area',
+      points: areaPoints,
+      role: 'block-space',
+      groupId: 'group-1',
+      props: { capacity: 3, hidden: true, name: '港湾' },
+      status: 'candidate',
+      confidence: 0.82,
+      source: { imageId: 'img-1', pixelPoints: [{ x: 5, y: 6 }], method: 'cv' },
+      color: '#22c55e',
+    })
+
+    const result = parseMapJson(serializeMap(map))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    const area = result.map.nodes.find((item) => item.id === 'area-1')
+    expect(area?.primitive).toBe('area')
+    expect(area?.points).toEqual(areaPoints)
+    expect(area?.role).toBe('block-space')
+    expect(area?.groupId).toBe('group-1')
+    expect(area?.props).toEqual({ capacity: 3, hidden: true, name: '港湾' })
+    expect(area?.status).toBe('candidate')
+    expect(area?.confidence).toBe(0.82)
+    expect(area?.source).toEqual({
+      imageId: 'img-1',
+      pixelPoints: [{ x: 5, y: 6 }],
+      method: 'cv',
+    })
+    expect(result.warnings).toEqual([])
+  })
+
+  it('keeps role and props on edges, lines and measurements', () => {
+    const map = sampleMap()
+    map.edges[0].role = 'route'
+    map.edges[0].props = { cost: 2 }
+    map.lines = [
+      {
+        id: 'line-1',
+        from: { x: 0, y: 0 },
+        to: { x: 10, y: 10 },
+        route: { type: 'straight', points: [] },
+        role: 'wall',
+        props: { thickness: 3 },
+      },
+    ]
+    map.measurements = [
+      {
+        id: 'm-1',
+        type: 'length',
+        points: [
+          { x: 0, y: 0 },
+          { x: 10, y: 0 },
+        ],
+        labelOffset: { x: 0, y: 0 },
+        role: 'note',
+        props: { dashed: true },
+      },
+    ]
+
+    const result = parseMapJson(serializeMap(map))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.map.edges[0]).toMatchObject({
+      role: 'route',
+      props: { cost: 2 },
+    })
+    expect(result.map.lines?.[0]).toMatchObject({
+      role: 'wall',
+      props: { thickness: 3 },
+    })
+    expect(result.map.measurements?.[0]).toMatchObject({
+      role: 'note',
+      props: { dashed: true },
+    })
+  })
+
+  it('rejects an area without three points', () => {
+    const map = sampleMap()
+    map.nodes.push({
+      id: 'area-1',
+      label: 'A',
+      x: 0,
+      y: 0,
+      primitive: 'area',
+      points: [{ x: 0, y: 0 }],
+    })
+    const result = parseMapJson(serializeMap(map))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.errors.join('\n')).toContain('area')
+  })
+
+  it('rejects points on a non-area node', () => {
+    const raw = JSON.parse(serializeMap(sampleMap())) as Record<string, any>
+    raw.nodes[0].points = areaPoints
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.errors.join('\n')).toContain('points')
+  })
+
+  it('rejects an area that also sets shape', () => {
+    const raw = JSON.parse(serializeMap(sampleMap())) as Record<string, any>
+    raw.nodes[0] = {
+      ...raw.nodes[0],
+      primitive: 'area',
+      points: areaPoints,
+      shape: 'rect',
+    }
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.errors.join('\n')).toContain('shape')
+  })
+
+  it('rejects malformed semantics', () => {
+    const cases: Array<Record<string, unknown>> = [
+      { role: 'Bad Role' },
+      { status: 'done' },
+      { confidence: 2 },
+      { props: { value: null } },
+      { props: JSON.parse('{"__proto__": 1}') },
+      { source: { imageId: 5 } },
+      { source: { method: 'magic' } },
+    ]
+    for (const patch of cases) {
+      const raw = JSON.parse(serializeMap(sampleMap())) as Record<string, any>
+      raw.nodes[0] = { ...raw.nodes[0], ...patch }
+      const result = parseMapJson(JSON.stringify(raw))
+      expect(result.ok).toBe(false)
+    }
+  })
+})
+
+describe('text styles', () => {
+  it('round-trips node text styles and line labels', () => {
+    const map = sampleMap()
+    map.nodes[0] = {
+      ...map.nodes[0],
+      textStyles: {
+        label: { fontSize: 20, offset: { x: 3, y: -4 } },
+        name: { fontSize: 8 },
+      },
+    }
+    map.lines = [
+      {
+        id: 'line-poly',
+        from: { x: 0, y: 0 },
+        to: { x: 100, y: 0 },
+        route: { type: 'polyline', points: [{ x: 50, y: 0 }] },
+        labels: [
+          { text: '甲', fontSize: 10, offset: { x: 1, y: 2 } },
+          { text: '乙' },
+        ],
+      },
+      {
+        id: 'line-straight',
+        from: { x: 0, y: 50 },
+        to: { x: 100, y: 50 },
+        route: { type: 'straight', points: [] },
+        label: '主路',
+        textStyle: { fontSize: 14, offset: { x: -2, y: 3 } },
+      },
+    ]
+
+    const result = parseMapJson(serializeMap(map))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+
+    expect(result.map.nodes[0].textStyles).toEqual({
+      label: { fontSize: 20, offset: { x: 3, y: -4 } },
+      name: { fontSize: 8 },
+    })
+    expect(result.map.lines?.[0].labels).toEqual([
+      { text: '甲', fontSize: 10, offset: { x: 1, y: 2 } },
+      { text: '乙' },
+    ])
+    expect(result.map.lines?.[1]).toMatchObject({
+      label: '主路',
+      textStyle: { fontSize: 14, offset: { x: -2, y: 3 } },
+    })
+    expect(result.warnings).toEqual([])
+  })
+
+  it('omits empty text style objects on export', () => {
+    const map = sampleMap()
+    map.nodes[0] = { ...map.nodes[0], textStyles: { label: {} } }
+    const raw = JSON.parse(serializeMap(map)) as Record<string, any>
+    expect(raw.nodes[0].textStyles).toBeUndefined()
+  })
+
+  it('rejects unusable text styles', () => {
+    const cases: Array<Record<string, unknown>> = [
+      { textStyles: { label: { fontSize: 999 } } },
+      { textStyles: { label: { fontSize: 0 } } },
+      { textStyles: { label: { offset: { x: 'a', y: 0 } } } },
+      { textStyles: { unknownKind: {} } },
+    ]
+    for (const patch of cases) {
+      const raw = JSON.parse(serializeMap(sampleMap())) as Record<string, any>
+      raw.nodes[0] = { ...raw.nodes[0], ...patch }
+      expect(parseMapJson(JSON.stringify(raw)).ok).toBe(false)
+    }
+  })
+
+  it('rejects unusable line labels', () => {
+    const cases: Array<Record<string, unknown>> = [
+      { label: 42 },
+      { labels: [{ text: 42 }] },
+      { labels: [{ fontSize: 5 }] },
+      { labels: [{ text: 'a', unknownKey: 1 }] },
+    ]
+    for (const patch of cases) {
+      const raw = JSON.parse(serializeMap(sampleMap())) as Record<string, any>
+      raw.lines = [
+        {
+          id: 'l1',
+          from: { x: 0, y: 0 },
+          to: { x: 10, y: 0 },
+          route: { type: 'straight', points: [] },
+          ...patch,
+        },
+      ]
+      expect(parseMapJson(JSON.stringify(raw)).ok).toBe(false)
+    }
+  })
+})
