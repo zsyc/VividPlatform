@@ -51,7 +51,7 @@ fi
 if [ -n "${DEPLOYMENTS_JSON_FILE:-}" ]; then
   [ -f "$DEPLOYMENTS_JSON_FILE" ] || { echo "找不到 DEPLOYMENTS_JSON_FILE：$DEPLOYMENTS_JSON_FILE" >&2; exit 1; }
   json="$(cat "$DEPLOYMENTS_JSON_FILE")"
-  echo "（离线模式：使用 $DEPLOYMENTS_JSON_FILE）" >&2
+  echo "（离线模式：使用 ${DEPLOYMENTS_JSON_FILE}）" >&2
 else
   : "${CLOUDFLARE_API_TOKEN:?需要环境变量 CLOUDFLARE_API_TOKEN（这条命令要碰线上，必须显式提供）}"
   : "${CLOUDFLARE_ACCOUNT_ID:?需要环境变量 CLOUDFLARE_ACCOUNT_ID}"

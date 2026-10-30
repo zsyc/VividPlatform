@@ -48,7 +48,7 @@ while IFS= read -r name; do
 done < <(ls -A "$ROOT")
 
 echo "== sites/ 类别白名单 =="
-echo "  允许：$ALLOWED_CATEGORIES（单数）"
+echo "  允许：${ALLOWED_CATEGORIES}（单数）"
 if [ -d "$ROOT/sites" ]; then
   while IFS= read -r cat; do
     [ -z "$cat" ] && continue
@@ -56,7 +56,7 @@ if [ -d "$ROOT/sites" ]; then
       *" $cat "*) ;;
       *) err "非法类别目录：sites/$cat/ —— 只允许 $ALLOWED_CATEGORIES" ;;
     esac
-  done < <(find "$ROOT/sites" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+  done < <(find "$ROOT/sites" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort)
 fi
 
 echo "== src/ 是站点源码（不是平台脚本）=="

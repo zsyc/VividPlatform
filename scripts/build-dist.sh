@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
 done
 
 SITES_DIR="$REPO_ROOT/sites"
-[ -d "$SITES_DIR" ] || { echo "错误：找不到 sites/ 目录（$SITES_DIR）" >&2; exit 1; }
+[ -d "$SITES_DIR" ] || { echo "错误：找不到 sites/ 目录（${SITES_DIR}）" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "错误：需要 python3 来生成 index.html / _meta.json" >&2; exit 1; }
 
 if [ -n "$TAG_ARG" ]; then
@@ -72,7 +72,7 @@ for type_dir in "$SITES_DIR"/*/; do
     fi
     printf '%s\t%s\t%s\t%s\n' "$type_name" "$name" "$title" "$rel" >> "$TSV"
     site_count=$((site_count + 1))
-    echo "  + $rel  （$title）"
+    echo "  + $rel  （${title}）"
   done
 done
 shopt -u nullglob

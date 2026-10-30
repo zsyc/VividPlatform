@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest'
+import { createEmptyMap } from './document'
+import { boxSelect, resolveEmptyClick } from './boxselect'
+import type { BoardMap } from '../types/map'
+
+function sampleDoc(): BoardMap {
+  const map = createEmptyMap('框选测试')
+  map.nodes = [
+    { id: 'n1', label: '1', x: 10, y: 10 },
+    { id: 'n2', label: '2', x: 30, y: 10 },
+    { id: 'n3', label: '3', x: 100, y: 100 },
+  ]
+  map.edges = [
+    {
+      id: 'e1',
+      from: 'n1',
+      to: 'n2',
+      route: { type: 'straight', points: [] },
+    },
+  ]
+  map.lines = [
+    {
+      id: 'l1',
+      from: { x: 15, y: 5 },
+      to: { x: 25, y: 15 },
+      route: { type: 'straight', points: [] },
+    },
+  ]
+  map.measurements = [
+    {
+      id: 'm1',
+      type: 'length',
+      points: [
+        { x: 20, y: 5 },
+        { x: 20, y: 20 },
+      ],
+      labelOffset: { x: 0, y: 0 },
+    },
+  ]
+  return map
+}
+
+describe('boxSelect', () => {
+  it('selects nodes, lines and edges inside the box', () => {
+    const result = boxSelect(sampleDoc(), { minX: 0, minY: 0, maxX: 40, maxY: 40 })
+    expect(result.nodes).toEqual(['n1', 'n2'])
+    expect(result.lines).toEqual(['l1'])
+    // e1 的两个端点 n1、n2 都在框内
+    expect(result.edges).toEqual(['e1'])
+  })
+
+  it('does not select a node outside the box', () => {
+    const result = boxSelect(sampleDoc(), { minX: 0, minY: 0, maxX: 40, maxY: 40 })
+    expect(result.nodes).not.toContain('n3')
+  })
+
+  it('selects a line when only one endpoint is inside', () => {
+    const map = sampleDoc()
+    map.lines = [
+      {
+        id: 'l-outer',
+        from: { x: 10, y: 10 },
+        to: { x: 500, y: 500 },
+        route: { type: 'straight', points: [] },
+      },
+    ]
+    const result = boxSelect(map, { minX: 0, minY: 0, maxX: 40, maxY: 40 })
+    expect(result.lines).toEqual(['l-outer'])
+  })
+
+  it('selects a line that crosses the box even when both endpoints are outside', () => {
+    const map = sampleDoc()
+    map.lines = [
+      {
+        id: 'l-cross',
+        from: { x: -100, y: 20 },
+        to: { x: 200, y: 20 },
+        route: { type: 'straight', points: [] },
+      },
+    ]
+    const result = boxSelect(map, { minX: 0, minY: 0, maxX: 40, maxY: 40 })
+    expect(result.lines).toEqual(['l-cross'])
+  })
+
+  it('returns empty arrays for an empty box', () => {
+    expect(boxSelect(sampleDoc(), { minX: 999, minY: 999, maxX: 1000, maxY: 1000 })).toEqual({
+      nodes: [],
+      lines: [],
+      edges: [],
+      measurements: [],
+    })
+  })
+
+  it('selects measurements only in measurement mode', () => {
+    const result = boxSelect(
+      sampleDoc(),
+      { minX: 0, minY: 0, maxX: 40, maxY: 40 },
+      { mode: 'measurements' },
+    )
+    expect(result.measurements).toEqual(['m1'])
+    expect(result.nodes).toEqual([])
+    expect(result.lines).toEqual([])
+    expect(result.edges).toEqual([])
+  })
+})
+
+describe('resolveEmptyClick', () => {
+  it('creates whenever edit mode is on, even with a selection', () => {
+    expect(resolveEmptyClick(true, false)).toBe('create')
+    expect(resolveEmptyClick(true, true)).toBe('create')
+  })
+
+  it('deselects when edit mode is off and something is selected', () => {
+    expect(resolveEmptyClick(false, true)).toBe('deselect')
+  })
+
+  it('does nothing when edit mode is off and nothing is selected', () => {
+    expect(resolveEmptyClick(false, false)).toBe('none')
+  })
+})

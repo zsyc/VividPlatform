@@ -231,6 +231,8 @@ DEPLOYMENTS_JSON_FILE=/tmp/deployments.json DRY_RUN=1 bash scripts/rollback-work
   直接在 `main` 上开发新功能是错的（除非用户在当场明确要求）。
 - **未经明确同意，不要 `git commit`、`git push`、不要打 Tag。**
   默认流程：改文件 → 本地跑 build+validate → 汇报「待提交文件清单 + 摘要」→ 停下等确认。
+- **用户说「提交」= 提交并推送**：`git commit` 后立即 `git push` 到当前分支的远端；
+  只 commit 不 push 视为没做完。说「发布」才打 Tag。
 - **新项目开工前先报「类别 + 目录路径 + 最终 URL」**，等确认后再写内容。
 - 打 Tag 只在用户明确说"发布"之后。
 - 事实自己查（仓库、域名、文件内容），只有**决策**交给用户。
