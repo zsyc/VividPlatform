@@ -32,6 +32,27 @@ npm run dev
 
 `npm ci` 会严格按照已提交的 `package-lock.json` 安装依赖，适合新电脑和 CI；日常增加依赖时才使用 `npm install`。
 
+### 热更新失效时（切分支 / 合并之后）
+
+症状：终端里 Vite 进程还活着，`http://localhost:5173/` 也返回 200，但页面白屏并在控制台/终端报：
+
+```
+Failed to parse source for import analysis because the content contains invalid JS syntax.
+Install @vitejs/plugin-vue to handle .vue files.
+```
+
+原因：`git switch` / `git merge` 会一次性重写 `vite.config.ts`、`tsconfig*.json` 和全部源码。
+Vite 检测到配置变化后自行重启，但没有重新挂上 Vue 插件，而旧的依赖预构建缓存（`node_modules/.vite`）
+仍是按旧配置生成的 —— 于是它把 `.vue` 当普通 JS 解析。
+
+处理：
+
+```bash
+npm run dev:reset   # 清掉 node_modules/.vite 与 .vite 后重新启动
+```
+
+然后浏览器**硬刷新**（`⌘⇧R` / `Ctrl+Shift+R`），旧标签页里残留的是坏掉的 HMR 客户端状态。
+
 ### 局域网访问
 
 ```bash

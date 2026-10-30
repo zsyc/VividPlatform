@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:reset": "node -e \"const fs=require('node:fs');for (const p of ['node_modules/.vite','.vite']) fs.rmSync(p,{recursive:true,force:true})\" && npm run dev",
     "build": "vue-tsc -b && vite build",
     "typecheck": "vue-tsc -b",
     "test": "vitest run",
