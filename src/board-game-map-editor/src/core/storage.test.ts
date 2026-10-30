@@ -3,6 +3,7 @@ import {
   loadStoredBackground,
   loadStoredMap,
   saveStoredMap,
+  startupNotices,
   loadStoredDefaultNodeSize,
   loadStoredDefaultShape,
   saveStoredBackground,
@@ -227,11 +228,64 @@ describe('map storage keys', () => {
     expect(storage.getItem(MAP_KEY)).toBeNull()
   })
 
-  it('drops a corrupt current save instead of opening it', () => {
-    storage.setItem(MAP_KEY, '{"schemaVersion":3,"nodes":')
+  it('keeps a corrupt save untouched and opens a blank map', () => {
+    const corrupt = '{"schemaVersion":4,"nodes":'
+    storage.setItem(MAP_KEY, corrupt)
+
     const loaded = loadStoredMap()
     expect(loaded.map).toBeNull()
     expect(loaded.error).toContain('损坏')
-    expect(storage.getItem(MAP_KEY)).toBeNull()
+    // 关键：损坏的原始存档既不删除，也不被改写
+    expect(storage.getItem(MAP_KEY)).toBe(corrupt)
+  })
+
+  it('does not touch the corrupt payload across repeated loads', () => {
+    const corrupt = 'null'
+    storage.setItem(MAP_KEY, corrupt)
+
+    loadStoredMap()
+    loadStoredMap()
+    loadStoredMap()
+
+    expect(storage.getItem(MAP_KEY)).toBe(corrupt)
+  })
+
+  it('never overwrites a corrupt save just by loading', () => {
+    const corrupt = '{"schemaVersion":4,"nodes":[{"id":1}]}'
+    storage.setItem(MAP_KEY, corrupt)
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      loadStoredMap()
+    }
+
+    expect(storage.getItem(MAP_KEY)).toBe(corrupt)
+    expect(JSON.parse(corrupt)).toBeTypeOf('object')
+  })
+})
+
+describe('startup notices', () => {
+  it('reports nothing for an empty load', () => {
+    expect(startupNotices({ map: null })).toEqual([])
+  })
+
+  it('reports exactly one warning for a failed load', () => {
+    const notices = startupNotices({ map: null, error: '存档坏了' })
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toEqual({ tone: 'warning', text: '存档坏了' })
+  })
+
+  it('reports exactly one info for a restored map', () => {
+    const notices = startupNotices({ map: createEmptyMap() })
+    expect(notices).toHaveLength(1)
+    expect(notices[0].tone).toBe('info')
+  })
+
+  it('prefers the error and never stacks two notices', () => {
+    const notices = startupNotices({
+      map: createEmptyMap(),
+      error: '存档坏了',
+    })
+    expect(notices).toHaveLength(1)
+    expect(notices[0].tone).toBe('warning')
   })
 })

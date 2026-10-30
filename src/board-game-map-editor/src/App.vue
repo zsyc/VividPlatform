@@ -98,6 +98,7 @@ import {
   saveStoredDefaultNodeSize,
   saveStoredDefaultShape,
   saveStoredMap,
+  startupNotices,
   saveStoredViewport,
 } from './core/storage'
 
@@ -270,7 +271,30 @@ const saveLabel = computed(() => {
   return '等待编辑'
 })
 
+/** 启动提示：一次加载只弹一条（错误优先于「已恢复」）。 */
+function showStartupNotice(): void {
+  if (startupNoticeShown) return
+  startupNoticeShown = true
+  const [notice] = startupNotices(storedResult)
+  if (notice) addToast(notice.text, notice.tone)
+}
+
+/** 上一次 toast 的指纹：用于把「同一句话被重复上报」合并成一条。 */
+let lastToast: { text: string; tone: ToastTone; at: number } | null = null
+/** 启动提示只发一次（重复挂载 / 热更新重跑 setup 时不再叠加）。 */
+let startupNoticeShown = false
+
 function addToast(text: string, tone: ToastTone = 'info'): void {
+  const now = Date.now()
+  if (
+    lastToast &&
+    lastToast.text === text &&
+    lastToast.tone === tone &&
+    now - lastToast.at < 1200
+  ) {
+    return
+  }
+  lastToast = { text, tone, at: now }
   const id = (toastSequence += 1)
   toasts.value.push({ id, text, tone })
   const timer = window.setTimeout(
@@ -2183,8 +2207,7 @@ onMounted(() => {
   window.addEventListener('blur', resetModifiers)
   window.addEventListener('beforeunload', flushSave)
   window.addEventListener('click', closeImportMenu)
-  if (storedResult.error) addToast(storedResult.error, 'warning')
-  else if (storedResult.map) addToast('已恢复上次自动保存的地图', 'info')
+  showStartupNotice()
 
   window.setTimeout(() => {
     if (!restoredViewport) canvasRef.value?.fitView()

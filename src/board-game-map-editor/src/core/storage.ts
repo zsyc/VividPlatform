@@ -67,6 +67,8 @@ function readMapRaw(
 /**
  * 只读当前存档 key。旧版本从未发布使用，不做回读兼容
  * （旧 key `bgme.map.v3` / `bgme.map.v2` 即使存在也会被忽略，且不会被删除/改写）。
+ *
+ * 注意：解析失败时**不删除**损坏的存档，保留原始字符串，便于用户手动找回。
  */
 export function loadStoredMap(): LoadedMap {
   const storage = getStorage()
@@ -78,17 +80,30 @@ export function loadStoredMap(): LoadedMap {
 
   const parsed = parseMapJson(current.raw)
   if (!parsed.ok) {
-    try {
-      storage.removeItem(MAP_KEY)
-    } catch {
-      // 存储不可用时忽略清理失败；下面依然打开空白地图。
-    }
+    // 保留原始存档：既删除、也不覆盖，打开空白地图并让上层提示一次。
     return {
       map: null,
-      error: '本地自动保存的数据已损坏或不兼容，已打开空白地图。',
+      error:
+        '本地自动保存的数据已损坏或不兼容，已打开空白地图；原始存档已保留，未被删除。',
     }
   }
   return { map: parsed.map }
+}
+
+/** 启动提示：一次加载最多产生一条。 */
+export interface StartupNotice {
+  tone: 'warning' | 'info'
+  text: string
+}
+
+/**
+ * 把加载结果转成「最多一条」的启动提示：
+ * 有错误就只提示错误（优先于「已恢复」），读到了地图就提示恢复成功，其余情况静默。
+ */
+export function startupNotices(result: LoadedMap): StartupNotice[] {
+  if (result.error) return [{ tone: 'warning', text: result.error }]
+  if (result.map) return [{ tone: 'info', text: '已恢复上次自动保存的地图' }]
+  return []
 }
 
 /** 返回 null 表示保存成功，否则返回给用户看的错误。 */
