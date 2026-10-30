@@ -261,7 +261,7 @@ describe('nodeBounds', () => {
         { id: 'a', label: '1', x: -5, y: 10 },
         { id: 'b', label: '2', x: 15, y: -20 },
       ]),
-    ).toEqual({ minX: -25, minY: -40, maxX: 35, maxY: 30 })
+    ).toEqual({ minX: -55, minY: -70, maxX: 65, maxY: 60 })
   })
 
   it('accounts for custom node sizes', () => {
@@ -285,10 +285,10 @@ describe('nodeSides', () => {
 })
 
 describe('node shape size helpers', () => {
-  it('defaults to circle / 40×40', () => {
+  it('defaults to circle / 100×100', () => {
     expect(nodeShape({})).toBe('circle')
-    expect(nodeWidth({})).toBe(40)
-    expect(nodeHeight({})).toBe(40)
+    expect(nodeWidth({})).toBe(100)
+    expect(nodeHeight({})).toBe(100)
   })
 
   it('honors explicit shape and size', () => {

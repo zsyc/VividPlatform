@@ -64,7 +64,7 @@ describe('mapContentBounds', () => {
       x: -1000,
       y: -1000,
     })
-    expect(bounds).toEqual({ minX: -20, minY: -20, maxX: 20, maxY: 20 })
+    expect(bounds).toEqual({ minX: -50, minY: -50, maxX: 50, maxY: 50 })
   })
 
   it('falls back to the background when the map is empty', () => {

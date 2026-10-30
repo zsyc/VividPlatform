@@ -56,6 +56,8 @@ import {
   withoutSelection,
 } from './core/document'
 import {
+  DEFAULT_NODE_HEIGHT,
+  DEFAULT_NODE_WIDTH,
   MIN_NODE_SIZE,
   clamp,
   convertRoute,
@@ -77,10 +79,12 @@ import { parseMapJson, safeFilename, serializeMap } from './core/io'
 import { exportZip } from './core/archive'
 import {
   loadStoredBackground,
+  loadStoredDefaultNodeSize,
   loadStoredDefaultShape,
   loadStoredMap,
   loadStoredViewport,
   saveStoredBackground,
+  saveStoredDefaultNodeSize,
   saveStoredDefaultShape,
   saveStoredMap,
   saveStoredViewport,
@@ -116,6 +120,13 @@ const viewport = ref<Viewport>({ x: 0, y: 0, k: 1 })
 const sidebarTab = ref<'inspector' | 'validation' | 'measure'>('inspector')
 /** 新建节点默认形状：记忆上一次使用过的形状。 */
 const defaultShape = ref<NodeShape>(loadStoredDefaultShape() ?? 'circle')
+/** 新建节点默认尺寸：记忆上一次手动调整过的宽高。 */
+const defaultNodeSize = ref(
+  loadStoredDefaultNodeSize() ?? {
+    width: DEFAULT_NODE_WIDTH,
+    height: DEFAULT_NODE_HEIGHT,
+  },
+)
 /** 编辑模式开/关：关时空白点击不新建节点。 */
 const createOnEmpty = ref(true)
 /** 测量类型（先选择再测量）。 */
@@ -163,6 +174,9 @@ let groupDragBase: {
   nodes: Map<string, Point>
   lines: Map<string, { from: Point; to: Point; points: Point[] }>
 } | null = null
+/** 本次缩放结束时要记住的新节点尺寸（避免 pointermove 每帧写 localStorage）。 */
+let pendingNodeSize: { width: number; height: number } | null = null
+let groupResizeSource: BoardMap | null = null
 
 const storedResult = loadStoredMap()
 const restoredViewport = loadStoredViewport()
@@ -392,7 +406,9 @@ function setMode(next: EditorMode): void {
   connectStartId.value = null
   if (next !== 'measure') measurePending.value = []
   if (next !== 'select') backgroundSelected.value = false
-  if (next === 'connect') selection.value = emptySelection()
+  if (next === 'connect' || next === 'measure') {
+    selection.value = emptySelection()
+  }
 }
 
 /** 编辑按钮：非编辑模式时回到编辑，编辑模式时切换「空白点击是否新建」。 */
@@ -494,11 +510,11 @@ function onMeasurementPointStart(id: string): void {
   selection.value = selectSingle('measurement', id)
 }
 
-/** 拖动测量端点：free 直接改点；rotate 已由画布算好新点；vertex 整体平移。 */
+/** 拖动测量端点：free 直接改点；vertex 整体平移。 */
 function moveMeasurementPoint(
   id: string,
   index: number,
-  mode: 'free' | 'rotate' | 'vertex',
+  mode: 'free' | 'vertex',
   x: number,
   y: number,
 ): void {
@@ -517,6 +533,27 @@ function moveMeasurementPoint(
   }
 }
 
+function onMeasurementRotateStart(id: string): void {
+  dragBefore = cloneMap(doc.value)
+  const measurement = findMeasurement(doc.value, id)
+  if (!measurement || measurement.type !== 'angle') return
+  selection.value = selectSingle('measurement', id)
+  measurementRotateBase = {
+    id,
+    points: measurement.points.map((point) => ({ ...point })),
+    pivot: { ...measurement.points[1] },
+  }
+}
+
+function rotateMeasurement(id: string, delta: number): void {
+  const base = measurementRotateBase
+  const measurement = findMeasurement(doc.value, id)
+  if (!base || !measurement || base.id !== id) return
+  measurement.points = base.points.map((point) =>
+    rotatePoint(point, base.pivot, delta),
+  )
+}
+
 function selectNode(id: string): void {
   if (!findNode(doc.value, id)) return
   lineDraftStart.value = null
@@ -532,22 +569,26 @@ function toggleNode(id: string): void {
   selection.value = toggleNodeSelection(selection.value, id)
 }
 
-/** 框选混合选择：节点 + 线条 + 端点都在框内的连线，一并选中（测量不参与框选）。 */
+/** 框选混合选择：节点 + 线条 + 端点都在框内的连线，一并选中；测量模式只传测量。 */
 function selectMixed(
   nodes: string[],
   lines: string[],
   edges: string[],
+  measurements: string[],
   additive: boolean,
 ): void {
   const validNodes = nodes.filter((id) => findNode(doc.value, id))
   const validLines = lines.filter((id) => findLine(doc.value, id))
   const validEdges = edges.filter((id) => findEdge(doc.value, id))
+  const validMeasurements = measurements.filter((id) =>
+    findMeasurement(doc.value, id),
+  )
   selection.value = mergeMixed(
     selection.value,
     validNodes,
     validLines,
     validEdges,
-    [],
+    validMeasurements,
     additive,
   )
 }
@@ -633,6 +674,8 @@ function addNodeAt(x: number, y: number): void {
     x,
     y,
     shape: defaultShape.value,
+    width: roundCoord(defaultNodeSize.value.width),
+    height: roundCoord(defaultNodeSize.value.height),
   }
   backgroundSelected.value = false
   transact(() => {
@@ -930,6 +973,17 @@ function setNodeSize(id: string, width: number, height: number): void {
     node.width = roundCoord(w)
     node.height = roundCoord(h)
   })
+  rememberNodeSize(w, h)
+}
+
+/** 记住最近一次手动调整的节点尺寸，供下一次新建节点使用。 */
+function rememberNodeSize(width: number, height: number): void {
+  const size = {
+    width: roundCoord(Math.max(MIN_NODE_SIZE, width)),
+    height: roundCoord(Math.max(MIN_NODE_SIZE, height)),
+  }
+  defaultNodeSize.value = size
+  saveStoredDefaultNodeSize(size)
 }
 
 function setNodeSides(id: string, sides: number): void {
@@ -1063,11 +1117,10 @@ function resizeNode(
   node.y = roundCoord(y)
   node.width = roundCoord(Math.max(MIN_NODE_SIZE, width))
   node.height = roundCoord(Math.max(MIN_NODE_SIZE, height))
+  pendingNodeSize = { width: node.width, height: node.height }
 }
 
 /** 多节点组缩放：每次移动都从起始快照重新计算，避免误差累积。 */
-let groupResizeSource: BoardMap | null = null
-
 function onGroupResizeStart(): void {
   dragBefore = cloneMap(doc.value)
   groupResizeSource = cloneMap(doc.value)
@@ -1110,7 +1163,13 @@ function endDrag(): void {
   groupDragBase = null
   groupResizeSource = null
   lineRotateBase = null
+  edgeRotateBase = null
+  measurementRotateBase = null
   commitGroup(before)
+  if (pendingNodeSize) {
+    rememberNodeSize(pendingNodeSize.width, pendingNodeSize.height)
+    pendingNodeSize = null
+  }
 }
 
 function onControlDragStart(edgeId: string): void {
@@ -1527,9 +1586,15 @@ function rotateBackground(rotation: number): void {
   backgroundImage.value.rotation = rotation
 }
 
-// ---- 旋转（节点 / 线条） ----
+// ---- 旋转（节点 / 线条 / 连线） ----
 let lineRotateBase:
   | { id: string; from: Point; to: Point; points: Point[]; center: Point }
+  | null = null
+let edgeRotateBase:
+  | { id: string; points: Point[]; center: Point }
+  | null = null
+let measurementRotateBase:
+  | { id: string; points: Point[]; pivot: Point }
   | null = null
 
 function onNodeRotateStart(id: string): void {
@@ -1571,6 +1636,40 @@ function rotateLine(id: string, delta: number): void {
   line.route.points = base.points.map((point) =>
     rotatePoint(point, base.center, delta),
   )
+}
+
+function onEdgeRotateStart(id: string): void {
+  const edge = findEdge(doc.value, id)
+  if (!edge || edge.route.points.length === 0) return
+  dragBefore = cloneMap(doc.value)
+  selection.value = selectSingle('edge', id)
+  const from = findNode(doc.value, edge.from)
+  const to = findNode(doc.value, edge.to)
+  const points = edge.route.points.map((point) => ({ ...point }))
+  const all = [...points]
+  if (from) all.push({ x: from.x, y: from.y })
+  if (to) all.push({ x: to.x, y: to.y })
+  const center = boundsCenter(all)
+  edgeRotateBase = { id, points, center }
+}
+
+/** 连线只有路线控制点可旋转；端点始终跟随节点。 */
+function rotateEdge(id: string, delta: number): void {
+  const base = edgeRotateBase
+  const edge = findEdge(doc.value, id)
+  if (!base || !edge || base.id !== id) return
+  edge.route.points = base.points.map((point) =>
+    rotatePoint(point, base.center, delta),
+  )
+}
+
+function boundsCenter(points: Point[]): Point {
+  const xs = points.map((point) => point.x)
+  const ys = points.map((point) => point.y)
+  return {
+    x: (Math.min(...xs) + Math.max(...xs)) / 2,
+    y: (Math.min(...ys) + Math.max(...ys)) / 2,
+  }
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -1676,6 +1775,7 @@ function onKeyDown(event: KeyboardEvent): void {
   if (key === 'v') setMode('select')
   else if (key === 'c') setMode('connect')
   else if (key === 'l') setMode('line')
+  else if (key === 'm') openMeasureTab()
 }
 
 onMounted(() => {
@@ -1774,6 +1874,16 @@ onBeforeUnmount(() => {
           @click="setMode('connect')"
         >
           <span class="mode-key">C</span>连接
+        </button>
+        <button
+          type="button"
+          class="mode-button"
+          :class="{ active: mode === 'measure' }"
+          :aria-pressed="mode === 'measure'"
+          title="测量长度 / 角度（M），同时打开右侧测量面板"
+          @click="openMeasureTab"
+        >
+          <span class="mode-key">M</span>测量
         </button>
       </nav>
 
@@ -1884,6 +1994,9 @@ onBeforeUnmount(() => {
           @measurement-point-start="onMeasurementPointStart"
           @measurement-point-move="moveMeasurementPoint"
           @measurement-point-end="endDrag"
+          @measurement-rotate-start="onMeasurementRotateStart"
+          @measurement-rotate-move="rotateMeasurement"
+          @measurement-rotate-end="endDrag"
           @line-move-start="onLineMoveStart"
           @line-move="moveLine"
           @line-move-end="endDrag"
@@ -1901,6 +2014,9 @@ onBeforeUnmount(() => {
           @line-rotate-start="onLineRotateStart"
           @line-rotate-move="rotateLine"
           @line-rotate-end="endDrag"
+          @edge-rotate-start="onEdgeRotateStart"
+          @edge-rotate-move="rotateEdge"
+          @edge-rotate-end="endDrag"
           @node-drag-start="onNodeDragStart"
           @node-drag-move="moveNode"
           @node-drag-end="endDrag"
@@ -2113,6 +2229,7 @@ onBeforeUnmount(() => {
             :type="measureType"
             :pending="measurePending"
             :can-delete="canDeleteMeasurement"
+            :selected-count="selection.measurements.length"
             @set-type="setMeasureType"
             @clear-pending="clearMeasurePending"
             @delete-selected="deleteSelectedMeasurement"

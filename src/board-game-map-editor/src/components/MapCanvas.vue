@@ -84,7 +84,7 @@ const emit = defineEmits<{
   'update:viewport': [viewport: Viewport]
   'select-node': [id: string]
   'toggle-node': [id: string]
-  'select-mixed': [nodes: string[], lines: string[], edges: string[], additive: boolean]
+  'select-mixed': [nodes: string[], lines: string[], edges: string[], measurements: string[], additive: boolean]
   'select-edge': [id: string]
   'select-line': [id: string]
   'select-measurement': [id: string]
@@ -107,12 +107,18 @@ const emit = defineEmits<{
   'line-rotate-start': [id: string]
   'line-rotate-move': [id: string, delta: number]
   'line-rotate-end': []
+  'edge-rotate-start': [id: string]
+  'edge-rotate-move': [id: string, delta: number]
+  'edge-rotate-end': []
   'measurement-label-start': [measurementId: string]
   'measurement-label-move': [measurementId: string, offsetX: number, offsetY: number]
   'measurement-label-end': []
   'measurement-point-start': [measurementId: string]
-  'measurement-point-move': [measurementId: string, index: number, mode: 'free' | 'rotate' | 'vertex', x: number, y: number]
+  'measurement-point-move': [measurementId: string, index: number, mode: 'free' | 'vertex', x: number, y: number]
   'measurement-point-end': []
+  'measurement-rotate-start': [measurementId: string]
+  'measurement-rotate-move': [measurementId: string, delta: number]
+  'measurement-rotate-end': []
   'line-drag-start': [lineId: string]
   'line-endpoint-move': [lineId: string, end: 'from' | 'to', x: number, y: number]
   'line-width-move': [lineId: string, width: number]
@@ -379,19 +385,26 @@ interface MeasurementLabelDrag {
   started: boolean
 }
 
-/** 拖动测量标注的端点：长度自由、角度绕顶点旋转、顶点整体平移。 */
+/** 拖动测量标注的端点：长度自由、角度端点自由、顶点整体平移。 */
 interface MeasurementPointDrag {
   kind: 'measurement-point'
   pointerId: number
   measurementId: string
   index: number
-  mode: 'free' | 'rotate' | 'vertex'
+  mode: 'free' | 'vertex'
   start: Point
   offset: Point
-  /** rotate 模式：绕该点旋转（角度测量的顶点）。 */
-  pivot: Point
+  started: boolean
+}
+
+/** 旋转整个角度测量：绕顶点转动两条射线。 */
+interface MeasurementRotateDrag {
+  kind: 'measurement-rotate'
+  pointerId: number
+  measurementId: string
+  center: Point
+  start: Point
   startAngle: number
-  startDist: number
   started: boolean
 }
 
@@ -399,7 +412,7 @@ interface MeasurementPointDrag {
 interface RotateDrag {
   kind: 'rotate'
   pointerId: number
-  target: 'node' | 'line' | 'background'
+  target: 'node' | 'line' | 'edge' | 'background'
   id?: string
   /** 旋转中心（世界坐标）。 */
   center: Point
@@ -446,6 +459,7 @@ type DragState =
   | LineMoveDrag
   | MeasurementLabelDrag
   | MeasurementPointDrag
+  | MeasurementRotateDrag
   | RotateDrag
   | BackgroundResizeDrag
   | GroupResizeDrag
@@ -520,12 +534,17 @@ const selectedEdgeId = computed(() =>
   props.selection.edges.length === 1 ? props.selection.edges[0] : null,
 )
 
+/** 编辑态 = 选择模式或线条模式；两者共享同一套选中框、缩放与旋转手柄。 */
+const editActive = computed(
+  () => props.mode === 'select' || props.mode === 'line',
+)
+
 const selectedEdgeView = computed(() =>
   edgeViews.value.find((view) => view.edge.id === selectedEdgeId.value),
 )
 
 const showHandles = computed(() =>
-  props.mode === 'select' &&
+  editActive.value &&
   selectedEdgeView.value &&
   selectedEdgeView.value.edge.from !== selectedEdgeView.value.edge.to
     ? selectedEdgeView.value
@@ -534,7 +553,7 @@ const showHandles = computed(() =>
 
 /** 选中节点在画布上的包围盒与 8 个拉伸手柄位置（屏幕坐标）。仅单选时显示。 */
 const selectedResize = computed(() => {
-  if (props.mode !== 'select' || selectedNodeIds.value.length !== 1) return null
+  if (!editActive.value || selectedNodeIds.value.length !== 1) return null
   const id = selectedNodeIds.value[0]
   const node = nodeMap.value.get(id)
   if (!node) return null
@@ -562,7 +581,7 @@ const selectedGroupResize = computed<{
   minScale: number
   handles: { key: ResizeHandleKey; x: number; y: number }[]
 } | null>(() => {
-  if (props.mode !== 'select' || selectedNodeIds.value.length < 2) return null
+  if (!editActive.value || selectedNodeIds.value.length < 2) return null
   const nodes = props.doc.nodes.filter((node) =>
     selectedNodeIds.value.includes(node.id),
   )
@@ -660,7 +679,7 @@ const marqueeRect = computed(() => {
 const nodeRotationHandles = computed<
   { id: string; x: number; y: number; center: Point; rotation: number }[] | null
 >(() => {
-  if (props.mode !== 'select' || selectedNodeIds.value.length !== 1) return null
+  if (!editActive.value || selectedNodeIds.value.length !== 1) return null
   const id = selectedNodeIds.value[0]
   const node = nodeMap.value.get(id)
   if (!node) return null
@@ -705,7 +724,7 @@ const nodeRotationHandles = computed<
 const lineRotationHandles = computed<
   { id: string; x: number; y: number; center: Point }[] | null
 >(() => {
-  if (props.mode !== 'select' || !selectedLineId.value) return null
+  if (!editActive.value || !selectedLineId.value) return null
   const line = props.doc.lines.find((item) => item.id === selectedLineId.value)
   if (!line) return null
   const start = worldToScreen(line.from, props.viewport)
@@ -721,6 +740,36 @@ const lineRotationHandles = computed<
     { id: line.id, x: start.x - (dx / len) * 18, y: start.y - (dy / len) * 18, center },
     { id: line.id, x: end.x + (dx / len) * 18, y: end.y + (dy / len) * 18, center },
   ]
+})
+
+/** 选中连线的旋转标记（路线控制点绕包围盒中心旋转；直线没有控制点时不显示）。 */
+const edgeRotationHandles = computed<
+  { id: string; x: number; y: number; center: Point }[] | null
+>(() => {
+  if (!editActive.value || !selectedEdgeView.value) return null
+  const view = selectedEdgeView.value
+  if (view.edge.route.points.length === 0) return null
+  const points = [view.start, ...view.controls, view.end]
+  const minX = Math.min(...points.map((point) => point.x))
+  const maxX = Math.max(...points.map((point) => point.x))
+  const minY = Math.min(...points.map((point) => point.y))
+  const maxY = Math.max(...points.map((point) => point.y))
+  const centerScreen = {
+    x: (minX + maxX) / 2,
+    y: (minY + maxY) / 2,
+  }
+  const center = screenToWorld(centerScreen, props.viewport)
+  const horizontal = maxX - minX >= maxY - minY
+  const marks = horizontal
+    ? [
+        { x: minX - 18, y: centerScreen.y },
+        { x: maxX + 18, y: centerScreen.y },
+      ]
+    : [
+        { x: centerScreen.x, y: minY - 18 },
+        { x: centerScreen.x, y: maxY + 18 },
+      ]
+  return marks.map((mark) => ({ id: view.edge.id, ...mark, center }))
 })
 
 /** 底图选中后的 8 个缩放手柄 + 4 个旋转标记。 */
@@ -771,7 +820,34 @@ const backgroundHandles = computed<{
   return { resize, rotation: rotationHandles }
 })
 
-/** 选中测量的端点手柄（屏幕坐标），用于延长/旋转。 */
+/** 选中角度测量的整体旋转手柄（沿角平分线外侧，避免与数值标签重叠）。 */
+const measurementRotationHandle = computed<{
+  measurement: MapMeasurement
+  x: number
+  y: number
+  center: Point
+} | null>(() => {
+  if (props.mode !== 'select' || !selectedMeasurementId.value) return null
+  const view = measurementViews.value.find(
+    (item) => item.measurement.id === selectedMeasurementId.value,
+  )
+  if (!view || view.type !== 'angle') return null
+  const vertex = view.measurement.points[1]
+  const label = measurementDefaultLabel('angle', view.measurement.points)
+  const marker = {
+    x: vertex.x + (label.x - vertex.x) * 2.2,
+    y: vertex.y + (label.y - vertex.y) * 2.2,
+  }
+  const screen = worldToScreen(marker, props.viewport)
+  return {
+    measurement: view.measurement,
+    x: screen.x,
+    y: screen.y,
+    center: vertex,
+  }
+})
+
+/** 选中测量的端点手柄（屏幕坐标）。角度端点可自由拖动，顶点拖动整体平移。 */
 const measurementHandles = computed<{
   measurement: MapMeasurement
   points: { index: number; x: number; y: number }[]
@@ -932,7 +1008,7 @@ const selectedPathBoxes = computed<
     props.selection.nodes.length +
     props.selection.lines.length +
     props.selection.edges.length
-  if (totalSelected < 2) return []
+  if (totalSelected < 1) return []
   const boxes: {
     key: string
     x: number
@@ -971,6 +1047,9 @@ const selectedMeasurementId = computed(() =>
   props.selection.measurements.length > 0
     ? props.selection.measurements[0]
     : null,
+)
+const selectedMeasurementIds = computed<string[]>(
+  () => props.selection.measurements,
 )
 
 const selectedLineView = computed(() =>
@@ -1230,7 +1309,7 @@ function onNodeDown(event: PointerEvent, node: MapNode): void {
 function onEdgeDown(event: PointerEvent, edge: MapEdge): void {
   if (event.button !== 0) return
   event.stopPropagation()
-  if (props.mode !== 'select') return
+  if (!editActive.value) return
   emit('select-edge', edge.id)
 }
 
@@ -1346,12 +1425,9 @@ function onMeasurementPointDown(
   event.stopPropagation()
   event.preventDefault()
   if (props.mode !== 'select') return
-  const type = measurement.type
-  const mode: 'free' | 'rotate' | 'vertex' =
-    type === 'length' ? 'free' : index === 1 ? 'vertex' : 'rotate'
+  const mode: 'free' | 'vertex' =
+    measurement.type === 'angle' && index === 1 ? 'vertex' : 'free'
   const point = measurement.points[index]
-  const pivot =
-    mode === 'rotate' ? { ...measurement.points[1] } : { x: 0, y: 0 }
   const startWorld = clientToWorld(event)
   drag.value = {
     kind: 'measurement-point',
@@ -1361,20 +1437,41 @@ function onMeasurementPointDown(
     mode,
     start: clientToScreen(event),
     offset: { x: startWorld.x - point.x, y: startWorld.y - point.y },
-    pivot,
-    startAngle: mode === 'rotate'
-      ? Math.atan2(startWorld.y - pivot.y, startWorld.x - pivot.x)
-      : 0,
-    startDist: mode === 'rotate' ? distance(point, pivot) : 0,
     started: false,
   }
   capture(event.pointerId)
 }
 
-/** 开始绕 center 旋转（节点 / 线条 / 底图）。 */
+/** 绕顶点旋转整个角度测量。 */
+function onMeasurementRotateDown(
+  event: PointerEvent,
+  measurement: MapMeasurement,
+): void {
+  if (event.button !== 0) return
+  event.stopPropagation()
+  event.preventDefault()
+  if (props.mode !== 'select' || measurement.type !== 'angle') return
+  const center = measurement.points[1]
+  const startWorld = clientToWorld(event)
+  drag.value = {
+    kind: 'measurement-rotate',
+    pointerId: event.pointerId,
+    measurementId: measurement.id,
+    center: { ...center },
+    start: clientToScreen(event),
+    startAngle: Math.atan2(
+      startWorld.y - center.y,
+      startWorld.x - center.x,
+    ),
+    started: false,
+  }
+  capture(event.pointerId)
+}
+
+/** 开始绕 center 旋转（节点 / 线条 / 连线 / 底图）。 */
 function onRotateDown(
   event: PointerEvent,
-  target: 'node' | 'line' | 'background',
+  target: 'node' | 'line' | 'edge' | 'background',
   id: string | undefined,
   center: Point,
   baseRotation: number,
@@ -1382,7 +1479,7 @@ function onRotateDown(
   if (event.button !== 0) return
   event.stopPropagation()
   event.preventDefault()
-  if (props.mode !== 'select') return
+  if (!editActive.value) return
   const startWorld = clientToWorld(event)
   drag.value = {
     kind: 'rotate',
@@ -1433,7 +1530,7 @@ function onGroupResizeDown(
   if (event.button !== 0 || !selectedGroupResize.value) return
   event.stopPropagation()
   event.preventDefault()
-  if (props.mode !== 'select') return
+  if (!editActive.value) return
   drag.value = {
     kind: 'group-resize',
     pointerId: event.pointerId,
@@ -1635,29 +1732,33 @@ function onPointerMove(event: PointerEvent): void {
       emit('measurement-point-start', current.measurementId)
     }
     const world = screenToWorld(screen, props.viewport)
-    if (current.mode === 'rotate') {
-      const angle = Math.atan2(
-        world.y - current.pivot.y,
-        world.x - current.pivot.x,
-      )
-      emit(
-        'measurement-point-move',
-        current.measurementId,
-        current.index,
-        'rotate',
-        roundCoord(current.pivot.x + current.startDist * Math.cos(angle)),
-        roundCoord(current.pivot.y + current.startDist * Math.sin(angle)),
-      )
-    } else {
-      emit(
-        'measurement-point-move',
-        current.measurementId,
-        current.index,
-        current.mode,
-        roundCoord(world.x - current.offset.x),
-        roundCoord(world.y - current.offset.y),
-      )
+    emit(
+      'measurement-point-move',
+      current.measurementId,
+      current.index,
+      current.mode,
+      roundCoord(world.x - current.offset.x),
+      roundCoord(world.y - current.offset.y),
+    )
+    return
+  }
+
+  if (current.kind === 'measurement-rotate') {
+    if (!current.started) {
+      if (distance(screen, current.start) <= 2) return
+      current.started = true
+      emit('measurement-rotate-start', current.measurementId)
     }
+    const world = screenToWorld(screen, props.viewport)
+    const angle = Math.atan2(
+      world.y - current.center.y,
+      world.x - current.center.x,
+    )
+    emit(
+      'measurement-rotate-move',
+      current.measurementId,
+      roundCoord(((angle - current.startAngle) * 180) / Math.PI),
+    )
     return
   }
 
@@ -1667,6 +1768,7 @@ function onPointerMove(event: PointerEvent): void {
       current.started = true
       if (current.target === 'node') emit('node-rotate-start', current.id ?? '')
       else if (current.target === 'line') emit('line-rotate-start', current.id ?? '')
+      else if (current.target === 'edge') emit('edge-rotate-start', current.id ?? '')
       else emit('background-rotate-start')
     }
     const world = screenToWorld(screen, props.viewport)
@@ -1677,6 +1779,8 @@ function onPointerMove(event: PointerEvent): void {
       emit('node-rotate-move', current.id ?? '', roundCoord(rotation))
     } else if (current.target === 'line') {
       emit('line-rotate-move', current.id ?? '', roundCoord(delta))
+    } else if (current.target === 'edge') {
+      emit('edge-rotate-move', current.id ?? '', roundCoord(delta))
     } else {
       emit('background-rotate-move', roundCoord(rotation))
     }
@@ -1787,13 +1891,14 @@ function completeDrag(current: DragState, cancelled: boolean): void {
         maxX: Math.max(a.x, b.x),
         minY: Math.min(a.y, b.y),
         maxY: Math.max(a.y, b.y),
-      })
-      // 框里有什么就选中什么（节点 + 线条 + 连线混合）。
+      }, { mode: props.mode === 'measure' ? 'measurements' : 'objects' })
+      // 框里有什么就选中什么；测量模式只选测量标注。
       emit(
         'select-mixed',
         result.nodes,
         result.lines,
         result.edges,
+        result.measurements,
         current.additive,
       )
     }
@@ -1827,10 +1932,15 @@ function completeDrag(current: DragState, cancelled: boolean): void {
     if (current.started) emit('measurement-point-end')
     return
   }
+  if (current.kind === 'measurement-rotate') {
+    if (current.started) emit('measurement-rotate-end')
+    return
+  }
   if (current.kind === 'rotate') {
     if (current.started) {
       if (current.target === 'node') emit('node-rotate-end')
       else if (current.target === 'line') emit('line-rotate-end')
+      else if (current.target === 'edge') emit('edge-rotate-end')
       else emit('background-rotate-end')
     }
     return
@@ -2434,10 +2544,10 @@ defineExpose({ fitView, zoomBy })
           rx="2"
           :title="
             measurementHandles.measurement.type === 'length'
-              ? '拖动延长 / 缩短'
+              ? '拖动自由调整长度'
               : handle.index === 1
-                ? '拖动移动顶点'
-                : '拖动绕顶点旋转'
+                ? '拖动移动整个角度'
+                : '拖动自由调整端点'
           "
           @pointerdown="
             onMeasurementPointDown(
@@ -2447,6 +2557,24 @@ defineExpose({ fitView, zoomBy })
             )
           "
         />
+      </g>
+
+      <g v-if="measurementRotationHandle" class="rotate-handles">
+        <g
+          class="rotate-marker"
+          :transform="`translate(${measurementRotationHandle.x} ${measurementRotationHandle.y})`"
+          @pointerdown="
+            onMeasurementRotateDown(
+              $event,
+              measurementRotationHandle.measurement,
+            )
+          "
+        >
+          <title>拖动旋转整个角度</title>
+          <circle class="rotate-marker-hit" r="11" />
+          <circle class="rotate-marker-dot" r="6" />
+          <path class="rotate-marker-icon" d="M -3 -2 A 3.5 3.5 0 1 1 3 2" />
+        </g>
       </g>
 
       <g v-if="nodeRotationHandles" class="rotate-handles">
@@ -2475,6 +2603,23 @@ defineExpose({ fitView, zoomBy })
             onRotateDown($event, 'line', handle.id, handle.center, 0)
           "
         >
+          <circle class="rotate-marker-hit" r="11" />
+          <circle class="rotate-marker-dot" r="6" />
+          <path class="rotate-marker-icon" d="M -3 -2 A 3.5 3.5 0 1 1 3 2" />
+        </g>
+      </g>
+
+      <g v-if="edgeRotationHandles" class="rotate-handles">
+        <g
+          v-for="(handle, index) in edgeRotationHandles"
+          :key="`erot-${index}`"
+          class="rotate-marker"
+          :transform="`translate(${handle.x} ${handle.y})`"
+          @pointerdown="
+            onRotateDown($event, 'edge', handle.id, handle.center, 0)
+          "
+        >
+          <title>拖动旋转连线路线</title>
           <circle class="rotate-marker-hit" r="11" />
           <circle class="rotate-marker-dot" r="6" />
           <path class="rotate-marker-icon" d="M -3 -2 A 3.5 3.5 0 1 1 3 2" />
@@ -2626,7 +2771,7 @@ defineExpose({ fitView, zoomBy })
           v-for="view in measurementViews"
           :key="view.measurement.id"
           class="measurement"
-          :class="{ selected: view.measurement.id === selectedMeasurementId }"
+          :class="{ selected: selectedMeasurementIds.includes(view.measurement.id) }"
         >
           <template v-if="view.type === 'length'">
             <line

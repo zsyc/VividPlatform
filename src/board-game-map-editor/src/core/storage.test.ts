@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   loadStoredBackground,
+  loadStoredDefaultNodeSize,
   loadStoredDefaultShape,
   saveStoredBackground,
+  saveStoredDefaultNodeSize,
   saveStoredDefaultShape,
 } from './storage'
 import type { BackgroundImage } from '../types/ui'
 
 const SHAPE_KEY = 'bgme.default-shape.v1'
+const NODE_SIZE_KEY = 'bgme.default-node-size.v1'
 const BACKGROUND_KEY = 'bgme.background.v2'
 
 function createLocalStorageMock(): Storage {
@@ -57,6 +60,21 @@ describe('default shape memory', () => {
   it('ignores an invalid stored shape', () => {
     storage.setItem(SHAPE_KEY, 'hexagon')
     expect(loadStoredDefaultShape()).toBeNull()
+  })
+})
+
+describe('default node size memory', () => {
+  it('round-trips a saved node size', () => {
+    expect(loadStoredDefaultNodeSize()).toBeNull()
+    saveStoredDefaultNodeSize({ width: 120, height: 80 })
+    expect(loadStoredDefaultNodeSize()).toEqual({ width: 120, height: 80 })
+  })
+
+  it('ignores invalid sizes', () => {
+    storage.setItem(NODE_SIZE_KEY, '{"width":0,"height":40}')
+    expect(loadStoredDefaultNodeSize()).toBeNull()
+    storage.setItem(NODE_SIZE_KEY, '{"width":40,"height":"big"}')
+    expect(loadStoredDefaultNodeSize()).toBeNull()
   })
 })
 

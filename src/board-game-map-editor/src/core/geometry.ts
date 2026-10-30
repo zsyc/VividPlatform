@@ -11,9 +11,9 @@ import type {
 export const MIN_ZOOM = 0.15
 export const MAX_ZOOM = 4
 
-/** 节点默认外接矩形尺寸（地图坐标）。与旧版固定半径 20 的圆形保持一致。 */
-export const DEFAULT_NODE_WIDTH = 40
-export const DEFAULT_NODE_HEIGHT = 40
+/** 节点默认外接矩形尺寸（地图坐标）。新节点默认比早期版本更醒目一些。 */
+export const DEFAULT_NODE_WIDTH = 100
+export const DEFAULT_NODE_HEIGHT = 100
 /** 拉伸手柄允许的最小边长（地图坐标）。 */
 export const MIN_NODE_SIZE = 12
 export const MIN_POLYGON_SIDES = 3
@@ -71,6 +71,22 @@ export function lineAngleDeg(a: Point, b: Point): number {
 }
 
 /**
+ * 角度测量的内角平分线方向（从顶点指向内角一侧的单位向量）。
+ * points = [a, vertex, c]；退化时退回第一条边的反方向。
+ */
+export function angleBisectorDirection(points: Point[]): Point {
+  if (points.length < 3) return { x: 0, y: 1 }
+  const [a, b, c] = points
+  const v1 = normalizeLocal(a, b)
+  const v2 = normalizeLocal(c, b)
+  const bx = v1.x + v2.x
+  const by = v1.y + v2.y
+  const length = Math.hypot(bx, by)
+  if (length > 0.0001) return { x: bx / length, y: by / length }
+  return { x: -v1.x, y: -v1.y }
+}
+
+/**
  * 测量标签的默认位置（世界坐标）：
  * length = 线段中点沿中垂线偏移 16；angle = 顶点沿内角平分线方向偏移 22。
  * 实际渲染位置 = 默认位置 + labelOffset。
@@ -91,17 +107,12 @@ export function measurementDefaultLabel(
     return { x: mid.x + nx * 16, y: mid.y + ny * 16 }
   }
   if (type === 'angle' && points.length >= 3) {
-    const a = points[0]
-    const b = points[1]
-    const c = points[2]
-    const v1 = normalizeLocal(a, b)
-    const v2 = normalizeLocal(c, b)
-    const bx = v1.x + v2.x
-    const by = v1.y + v2.y
-    const bl = Math.hypot(bx, by)
-    const ux = bl > 0.0001 ? bx / bl : v1.x
-    const uy = bl > 0.0001 ? by / bl : v1.y
-    return { x: b.x + ux * 22, y: b.y + uy * 22 }
+    const vertex = points[1]
+    const direction = angleBisectorDirection(points)
+    return {
+      x: vertex.x + direction.x * 22,
+      y: vertex.y + direction.y * 22,
+    }
   }
   return { x: 0, y: 0 }
 }

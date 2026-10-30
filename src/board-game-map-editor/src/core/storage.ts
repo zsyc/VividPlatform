@@ -7,7 +7,14 @@ import type { BackgroundImage } from '../types/ui'
 const MAP_KEY = 'bgme.map.v2'
 const VIEWPORT_KEY = 'bgme.viewport.v1'
 const DEFAULT_SHAPE_KEY = 'bgme.default-shape.v1'
+const DEFAULT_NODE_SIZE_KEY = 'bgme.default-node-size.v1'
 const BACKGROUND_KEY = 'bgme.background.v2'
+
+/** 新建节点时使用的上次尺寸（地图坐标）。 */
+export interface NodeSize {
+  width: number
+  height: number
+}
 
 export interface LoadedMap {
   map: BoardMap | null
@@ -121,6 +128,43 @@ export function saveStoredDefaultShape(shape: NodeShape): void {
   if (!storage) return
   try {
     storage.setItem(DEFAULT_SHAPE_KEY, shape)
+  } catch {
+    // 记忆失败不影响编辑，静默忽略。
+  }
+}
+
+/** 新建节点默认尺寸：记住上一次手动调整过的宽高；无效时返回 null。 */
+export function loadStoredDefaultNodeSize(): NodeSize | null {
+  const storage = getStorage()
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(DEFAULT_NODE_SIZE_KEY)
+    if (!raw) return null
+    const value = JSON.parse(raw) as Record<string, unknown>
+    if (
+      typeof value.width !== 'number' ||
+      !Number.isFinite(value.width) ||
+      value.width <= 0 ||
+      typeof value.height !== 'number' ||
+      !Number.isFinite(value.height) ||
+      value.height <= 0
+    ) {
+      return null
+    }
+    return { width: value.width, height: value.height }
+  } catch {
+    return null
+  }
+}
+
+export function saveStoredDefaultNodeSize(size: NodeSize): void {
+  const storage = getStorage()
+  if (!storage) return
+  try {
+    storage.setItem(
+      DEFAULT_NODE_SIZE_KEY,
+      JSON.stringify({ width: size.width, height: size.height }),
+    )
   } catch {
     // 记忆失败不影响编辑，静默忽略。
   }

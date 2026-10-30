@@ -12,21 +12,19 @@ import type {
   RouteType,
   Selection,
 } from '../types/map'
-import {
-  ARROW_STYLES,
-  DASH_STYLES,
-  LINE_CAPS,
-  NODE_SHAPES,
-  ROUTE_TYPES,
-} from '../types/map'
+import { DASH_STYLES, NODE_SHAPES, ROUTE_TYPES } from '../types/map'
 import { nodeLabel } from '../core/document'
 import {
+  DEFAULT_NODE_HEIGHT,
+  DEFAULT_NODE_WIDTH,
   MAX_CORNER_RADIUS,
   nodeHeight,
   nodeShape,
   nodeSides,
   nodeWidth,
 } from '../core/geometry'
+import ColorPicker from './ColorPicker.vue'
+import LineCapPicker from './LineCapPicker.vue'
 
 const props = defineProps<{
   doc: BoardMap
@@ -146,10 +144,10 @@ const selectedShape = computed(() =>
   primaryNode.value ? nodeShape(primaryNode.value) : 'circle',
 )
 const selectedWidth = computed(() =>
-  primaryNode.value ? nodeWidth(primaryNode.value) : 40,
+  primaryNode.value ? nodeWidth(primaryNode.value) : DEFAULT_NODE_WIDTH,
 )
 const selectedHeight = computed(() =>
-  primaryNode.value ? nodeHeight(primaryNode.value) : 40,
+  primaryNode.value ? nodeHeight(primaryNode.value) : DEFAULT_NODE_HEIGHT,
 )
 const selectedSides = computed(() =>
   primaryNode.value ? nodeSides(primaryNode.value) : 5,
@@ -191,7 +189,7 @@ function setShape(shape: NodeShape): void {
 
 function numberValue(event: Event): number {
   const value = Number.parseFloat((event.target as HTMLInputElement).value)
-  return Number.isFinite(value) ? value : 40
+  return Number.isFinite(value) ? value : DEFAULT_NODE_WIDTH
 }
 
 function setSize(event: Event, applyHeight: boolean): void {
@@ -220,16 +218,18 @@ function setSides(event: Event): void {
   emit('update-node-sides', primaryNode.value.id, numberValue(event))
 }
 
-function setColor(event: Event): void {
-  const color = (event.target as HTMLInputElement).value
+function setNodeColorValue(color: string): void {
   if (selectedIds.value.length === 0) return
+  emit('field-focus')
   emit('update-node-color', selectedIds.value, color)
+  emit('field-blur')
 }
 
-function setStrokeColor(event: Event): void {
-  const color = (event.target as HTMLInputElement).value
+function setStrokeColorValue(color: string): void {
   if (selectedIds.value.length === 0) return
+  emit('field-focus')
   emit('update-node-stroke-color', selectedIds.value, color)
+  emit('field-blur')
 }
 
 function setShowStroke(show: boolean): void {
@@ -254,7 +254,10 @@ function setOpacity(event: Event): void {
 async function pickScreenColor(onPicked: (hex: string) => void): Promise<void> {
   const Ctor = window.EyeDropper
   if (!Ctor) {
-    emit('notify', '当前浏览器不支持屏幕取色，请使用 Chrome / Edge 桌面版')
+    emit(
+      'notify',
+      '当前浏览器不支持屏幕取色；请点颜色浮层里的「系统取色 / 更多颜色」，原生弹窗自带滴管',
+    )
     return
   }
   try {
@@ -275,26 +278,10 @@ function pickNodeColor(): void {
 
 // ---- 连线 / 线条共享的线路字段 ----
 
-const LINE_CAP_LABELS: Record<LineCap, string> = {
-  none: '无',
-  arrow: '实心箭头',
-  dot: '实心圆点',
-  'hollow-dot': '空心圆点',
-  'hollow-arrow': '空心箭头',
-  bar: '竖线',
-  'hollow-bar': '空心竖框',
-}
-
 const DASH_LABELS: Record<DashStyle, string> = {
   solid: '实线',
   dashed: '虚线',
   dotted: '点线',
-}
-
-const ARROW_LABELS: Record<ArrowStyle, string> = {
-  triangle: '实心三角',
-  open: '开口箭头',
-  bar: '竖线',
 }
 
 function commitEdgeStyle(patch: Partial<MapEdge>): void {
@@ -329,11 +316,8 @@ const edgeCornerRadius = computed(
   () => selectedEdge.value?.route.cornerRadius ?? 0,
 )
 
-function setEdgeColor(event: Event): void {
-  if (!selectedEdge.value) return
-  emit('update-edge-style', selectedEdge.value.id, {
-    color: (event.target as HTMLInputElement).value,
-  })
+function setEdgeColorValue(color: string): void {
+  commitEdgeStyle({ color })
 }
 
 function pickEdgeColor(): void {
@@ -352,20 +336,30 @@ function setEdgeDirected(directed: boolean): void {
   )
 }
 
-function setEdgeCap(end: 'start' | 'end', event: Event): void {
-  const cap = (event.target as HTMLSelectElement).value as LineCap
-  const value = cap === 'none' ? undefined : cap
-  commitEdgeStyle(end === 'start' ? { startCap: value } : { endCap: value })
+function setEdgeCap(
+  end: 'start' | 'end',
+  cap: LineCap,
+  arrowStyle: ArrowStyle | undefined,
+): void {
+  const patch: Partial<MapEdge> =
+    end === 'start'
+      ? { startCap: cap === 'none' ? undefined : cap }
+      : { endCap: cap === 'none' ? undefined : cap }
+  if (arrowStyle) patch.arrowStyle = arrowStyle
+  commitEdgeStyle(patch)
+}
+
+function setEdgeStartCap(cap: LineCap, arrowStyle?: ArrowStyle): void {
+  setEdgeCap('start', cap, arrowStyle)
+}
+
+function setEdgeEndCap(cap: LineCap, arrowStyle?: ArrowStyle): void {
+  setEdgeCap('end', cap, arrowStyle)
 }
 
 function setEdgeDash(dash: DashStyle): void {
   if (edgeDash.value === dash) return
   commitEdgeStyle({ dash })
-}
-
-function setEdgeArrowStyle(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value as ArrowStyle
-  commitEdgeStyle({ arrowStyle: value === 'triangle' ? undefined : value })
 }
 
 function setEdgeArrowSize(event: Event): void {
@@ -417,11 +411,8 @@ const lineCornerRadius = computed(
   () => selectedLine.value?.route.cornerRadius ?? 0,
 )
 
-function setLineColor(event: Event): void {
-  if (!selectedLine.value) return
-  emit('update-line-style', selectedLine.value.id, {
-    color: (event.target as HTMLInputElement).value,
-  })
+function setLineColorValue(color: string): void {
+  commitLineStyle({ color })
 }
 
 function pickLineColor(): void {
@@ -431,20 +422,30 @@ function pickLineColor(): void {
   })
 }
 
-function setLineCap(end: 'start' | 'end', event: Event): void {
-  const cap = (event.target as HTMLSelectElement).value as LineCap
-  const value = cap === 'none' ? undefined : cap
-  commitLineStyle(end === 'start' ? { startCap: value } : { endCap: value })
+function setLineCap(
+  end: 'start' | 'end',
+  cap: LineCap,
+  arrowStyle: ArrowStyle | undefined,
+): void {
+  const patch: Partial<MapLine> =
+    end === 'start'
+      ? { startCap: cap === 'none' ? undefined : cap }
+      : { endCap: cap === 'none' ? undefined : cap }
+  if (arrowStyle) patch.arrowStyle = arrowStyle
+  commitLineStyle(patch)
+}
+
+function setLineStartCap(cap: LineCap, arrowStyle?: ArrowStyle): void {
+  setLineCap('start', cap, arrowStyle)
+}
+
+function setLineEndCap(cap: LineCap, arrowStyle?: ArrowStyle): void {
+  setLineCap('end', cap, arrowStyle)
 }
 
 function setLineDash(dash: DashStyle): void {
   if (lineDash.value === dash) return
   commitLineStyle({ dash })
-}
-
-function setLineArrowStyle(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value as ArrowStyle
-  commitLineStyle({ arrowStyle: value === 'triangle' ? undefined : value })
 }
 
 function setLineArrowSize(event: Event): void {
@@ -668,12 +669,10 @@ function coord(value: number): string {
       <div class="field">
         <label>颜色</label>
         <div class="color-row">
-          <input
-            type="color"
-            :value="primaryColor"
-            @input="setColor($event)"
-            @focus="emit('field-focus')"
-            @blur="emit('field-blur')"
+          <ColorPicker
+            :model-value="primaryColor"
+            label="填充颜色"
+            @update:model-value="setNodeColorValue"
           />
           <button
             type="button"
@@ -684,7 +683,7 @@ function coord(value: number): string {
             滴管取色
           </button>
         </div>
-        <p class="hint">滴管可从屏幕任意位置取色（如底图），需要 Chrome / Edge 桌面版。</p>
+        <p class="hint">浮层里的「系统取色 / 更多颜色」使用浏览器原生取色弹窗（Firefox / Chrome 自带滴管）；右侧按钮是 Chrome 快捷滴管。</p>
       </div>
 
       <div class="field">
@@ -708,12 +707,10 @@ function coord(value: number): string {
           </button>
         </div>
         <div v-if="primaryShowStroke" class="color-row border-color-row">
-          <input
-            type="color"
-            :value="primaryStroke"
-            @input="setStrokeColor($event)"
-            @focus="emit('field-focus')"
-            @blur="emit('field-blur')"
+          <ColorPicker
+            :model-value="primaryStroke"
+            label="边框颜色"
+            @update:model-value="setStrokeColorValue"
           />
           <button
             type="button"
@@ -861,69 +858,43 @@ function coord(value: number): string {
       </div>
 
       <div class="field">
-        <label>端点装饰</label>
-        <div class="size-row">
-          <label class="size-item">
-            <span>起点</span>
-            <select
-              :value="edgeStartCap"
-              @change="setEdgeCap('start', $event)"
-            >
-              <option v-for="cap in LINE_CAPS" :key="cap" :value="cap">
-                {{ LINE_CAP_LABELS[cap] }}
-              </option>
-            </select>
-          </label>
-          <label class="size-item">
-            <span>终点</span>
-            <select
-              :value="edgeEndCap"
-              :disabled="selectedEdge.directed === true"
-              @change="setEdgeCap('end', $event)"
-            >
-              <option v-for="cap in LINE_CAPS" :key="cap" :value="cap">
-                {{ LINE_CAP_LABELS[cap] }}
-              </option>
-            </select>
-          </label>
-        </div>
-        <p class="hint">箭头画在节点外侧；有向连接的终点固定为箭头。</p>
-      </div>
-
-      <div class="field">
-        <label>箭头样式</label>
-        <div class="size-row">
-          <label class="size-item">
-            <span>外观</span>
-            <select :value="edgeArrowStyle" @change="setEdgeArrowStyle">
-              <option v-for="style in ARROW_STYLES" :key="style" :value="style">
-                {{ ARROW_LABELS[style] }}
-              </option>
-            </select>
-          </label>
-          <label class="size-item">
-            <span>大小</span>
-            <input
-              type="number"
-              min="4"
-              max="64"
-              step="1"
-              :value="Math.round(edgeArrowSize)"
-              @change="setEdgeArrowSize"
-            />
-          </label>
-        </div>
+        <label>起点装饰</label>
+        <LineCapPicker
+          :cap="edgeStartCap"
+          :arrow-style="edgeArrowStyle"
+          @change="setEdgeStartCap"
+        />
+        <label class="cap-label">
+          终点装饰
+          <span v-if="selectedEdge.directed">（有向边固定为箭头）</span>
+        </label>
+        <LineCapPicker
+          :cap="edgeEndCap"
+          :arrow-style="edgeArrowStyle"
+          :disabled="selectedEdge.directed === true"
+          @change="setEdgeEndCap"
+        />
+        <label class="size-item cap-size">
+          <span>装饰大小</span>
+          <input
+            type="number"
+            min="4"
+            max="64"
+            step="1"
+            :value="Math.round(edgeArrowSize)"
+            @change="setEdgeArrowSize"
+          />
+        </label>
+        <p class="hint">图标即效果；箭头画在节点外侧。</p>
       </div>
 
       <div class="field">
         <label>颜色</label>
         <div class="color-row">
-          <input
-            type="color"
-            :value="edgeColor"
-            @input="setEdgeColor($event)"
-            @focus="emit('field-focus')"
-            @blur="emit('field-blur')"
+          <ColorPicker
+            :model-value="edgeColor"
+            label="连线颜色"
+            @update:model-value="setEdgeColorValue"
           />
           <button
             type="button"
@@ -1063,51 +1034,30 @@ function coord(value: number): string {
       </div>
 
       <div class="field">
-        <label>端点装饰</label>
-        <div class="size-row">
-          <label class="size-item">
-            <span>起点</span>
-            <select :value="lineStartCap" @change="setLineCap('start', $event)">
-              <option v-for="cap in LINE_CAPS" :key="cap" :value="cap">
-                {{ LINE_CAP_LABELS[cap] }}
-              </option>
-            </select>
-          </label>
-          <label class="size-item">
-            <span>终点</span>
-            <select :value="lineEndCap" @change="setLineCap('end', $event)">
-              <option v-for="cap in LINE_CAPS" :key="cap" :value="cap">
-                {{ LINE_CAP_LABELS[cap] }}
-              </option>
-            </select>
-          </label>
-        </div>
+        <label>起点装饰</label>
+        <LineCapPicker
+          :cap="lineStartCap"
+          :arrow-style="lineArrowStyle"
+          @change="setLineStartCap"
+        />
+        <label class="cap-label">终点装饰</label>
+        <LineCapPicker
+          :cap="lineEndCap"
+          :arrow-style="lineArrowStyle"
+          @change="setLineEndCap"
+        />
+        <label class="size-item cap-size">
+          <span>装饰大小</span>
+          <input
+            type="number"
+            min="4"
+            max="64"
+            step="1"
+            :value="Math.round(lineArrowSize)"
+            @change="setLineArrowSize"
+          />
+        </label>
         <p class="hint">两端可独立设置；箭头方向沿线路切线向外。</p>
-      </div>
-
-      <div class="field">
-        <label>箭头样式</label>
-        <div class="size-row">
-          <label class="size-item">
-            <span>外观</span>
-            <select :value="lineArrowStyle" @change="setLineArrowStyle">
-              <option v-for="style in ARROW_STYLES" :key="style" :value="style">
-                {{ ARROW_LABELS[style] }}
-              </option>
-            </select>
-          </label>
-          <label class="size-item">
-            <span>大小</span>
-            <input
-              type="number"
-              min="4"
-              max="64"
-              step="1"
-              :value="Math.round(lineArrowSize)"
-              @change="setLineArrowSize"
-            />
-          </label>
-        </div>
       </div>
 
       <div class="field">
@@ -1129,12 +1079,10 @@ function coord(value: number): string {
       <div class="field">
         <label>颜色</label>
         <div class="color-row">
-          <input
-            type="color"
-            :value="lineColor"
-            @input="setLineColor($event)"
-            @focus="emit('field-focus')"
-            @blur="emit('field-blur')"
+          <ColorPicker
+            :model-value="lineColor"
+            label="线条颜色"
+            @update:model-value="setLineColorValue"
           />
           <button
             type="button"
@@ -1431,35 +1379,30 @@ function coord(value: number): string {
   outline: none;
 }
 
+.cap-label {
+  display: block;
+  margin: 0.55rem 0 0.3rem;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.cap-label span {
+  font-weight: 400;
+}
+
+.cap-size {
+  margin-top: 0.55rem;
+}
+
 .color-row {
   display: flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-.color-row input[type='color'] {
-  width: 42px;
-  height: 32px;
-  flex: none;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: #fff;
-  cursor: pointer;
-}
-
 .color-row .button {
   flex: 1;
-}
-
-.cap-grid {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 3px;
-  padding: 3px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
 }
 
 .filter-grid {
@@ -1483,28 +1426,6 @@ function coord(value: number): string {
 .filter-grid button:hover {
   border-color: var(--accent);
   color: var(--accent);
-}
-
-.cap-grid button {
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink-2);
-  font: inherit;
-  font-size: 11px;
-  padding: 0.4rem 0.1rem;
-  cursor: pointer;
-}
-
-.cap-grid button:hover {
-  background: rgba(255, 255, 255, 0.7);
-}
-
-.cap-grid button.active {
-  background: #fff;
-  color: var(--accent);
-  font-weight: 650;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.1);
 }
 
 .border-color-row {

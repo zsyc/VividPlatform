@@ -87,7 +87,20 @@ describe('boxSelect', () => {
       nodes: [],
       lines: [],
       edges: [],
+      measurements: [],
     })
+  })
+
+  it('selects measurements only in measurement mode', () => {
+    const result = boxSelect(
+      sampleDoc(),
+      { minX: 0, minY: 0, maxX: 40, maxY: 40 },
+      { mode: 'measurements' },
+    )
+    expect(result.measurements).toEqual(['m1'])
+    expect(result.nodes).toEqual([])
+    expect(result.lines).toEqual([])
+    expect(result.edges).toEqual([])
   })
 })
 

@@ -6,6 +6,8 @@ const props = defineProps<{
   type: MeasurementType
   pending: Point[]
   canDelete: boolean
+  /** 当前框选/点选到的测量数量。 */
+  selectedCount: number
 }>()
 
 const emit = defineEmits<{
@@ -71,13 +73,13 @@ const needed = computed(() => (props.type === 'length' ? 2 : 3))
       title="删除画布上当前选中的测量"
       @click="emit('delete-selected')"
     >
-      删除选中的测量
+      删除选中的测量<template v-if="selectedCount > 1">（{{ selectedCount }} 个）</template>
     </button>
 
     <p class="hint">
-      数值直接显示在画布上（长度在线段旁、角度在内角内），
-      编辑模式下点击测量将其选中，然后点上面的按钮或按
-      <kbd>Delete</kbd> 删除；拖动标签可调整位置。
+      数值直接显示在画布上（长度在线段旁、角度在内角内）。
+      测量界面里按住右键拖出框，可批量选中测量并删除；编辑模式下点击测量可拖动端点，
+      角度还可在角平分线外侧拖动圆形标记整体旋转。
     </p>
   </div>
 </template>

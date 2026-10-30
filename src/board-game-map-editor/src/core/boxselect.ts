@@ -1,4 +1,5 @@
 import type { BoardMap } from '../types/map'
+import { measurementDefaultLabel } from './geometry'
 
 export interface Box {
   minX: number
@@ -11,6 +12,15 @@ export interface BoxSelectResult {
   nodes: string[]
   lines: string[]
   edges: string[]
+  measurements: string[]
+}
+
+export interface BoxSelectOptions {
+  /**
+   * measurements：测量模式专用，只选测量标注（几何/线条/连线不参与），
+   * 避免在测量面板里误删地图实体。
+   */
+  mode?: 'objects' | 'measurements'
 }
 
 /** 世界坐标矩形内的点。 */
@@ -86,9 +96,35 @@ function lineHitsBox(
  * - 节点：中心点在框内
  * - 线条：端点在框内，或线段穿过框
  * - 连线：两个端点节点都在框内
- * （测量不参与框选，单独点击/删除）
+ * - 测量（仅 measurements 模式）：任一端点/标签在框内，或线段穿过框
  */
-export function boxSelect(doc: BoardMap, box: Box): BoxSelectResult {
+export function boxSelect(
+  doc: BoardMap,
+  box: Box,
+  options: BoxSelectOptions = {},
+): BoxSelectResult {
+  if (options.mode === 'measurements') {
+    const measurements = doc.measurements
+      .filter((measurement) => {
+        const points = measurement.points
+        if (points.some((point) => pointInBox(point.x, point.y, box))) return true
+        const label = measurementLabelPoint(measurement)
+        if (pointInBox(label.x, label.y, box)) return true
+        if (measurement.type === 'length' && points.length >= 2) {
+          return lineHitsBox(points[0], points[1], box)
+        }
+        if (measurement.type === 'angle' && points.length >= 3) {
+          return (
+            lineHitsBox(points[1], points[0], box) ||
+            lineHitsBox(points[1], points[2], box)
+          )
+        }
+        return false
+      })
+      .map((measurement) => measurement.id)
+    return { nodes: [], lines: [], edges: [], measurements }
+  }
+
   const nodes = doc.nodes
     .filter((node) => pointInBox(node.x, node.y, box))
     .map((node) => node.id)
@@ -102,7 +138,22 @@ export function boxSelect(doc: BoardMap, box: Box): BoxSelectResult {
     .filter((edge) => nodeSet.has(edge.from) && nodeSet.has(edge.to))
     .map((edge) => edge.id)
 
-  return { nodes, lines, edges }
+  return { nodes, lines, edges, measurements: [] }
+}
+
+/** 测量标签当前所在位置（默认位置 + 拖拽偏移）。 */
+function measurementLabelPoint(measurement: BoardMap['measurements'][number]): {
+  x: number
+  y: number
+} {
+  const label = measurementDefaultLabel(
+    measurement.type,
+    measurement.points,
+  )
+  return {
+    x: label.x + measurement.labelOffset.x,
+    y: label.y + measurement.labelOffset.y,
+  }
 }
 
 /**
