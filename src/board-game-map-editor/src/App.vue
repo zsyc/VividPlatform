@@ -213,6 +213,11 @@ const selectedRoutePoint = ref<{
   id: string
   index: number
 } | null>(null)
+const branchDraftSource = ref<{
+  target: 'edge' | 'line'
+  id: string
+  index: number
+} | null>(null)
 const candidateExtracting = ref(false)
 const candidateError = ref('')
 /** 当前照片原图（会话内保留；Profile 只保存配准元数据）。 */
@@ -656,7 +661,10 @@ watch(
 
 // 离开线条模式时，未完成的草稿立即作废（不写入文档、不进入撤销栈）。
 watch(mode, (next) => {
-  if (next !== 'line') lineDraftPoints.value = []
+  if (next !== 'line') {
+    lineDraftPoints.value = []
+    branchDraftSource.value = null
+  }
 })
 
 function setMode(next: EditorMode): void {
@@ -930,6 +938,7 @@ function onAddLine(x: number, y: number): void {
   }
   if (points.length === 0) {
     // 开始画新线时结束旧选择，避免“选中态”与“画线中”混在一起。
+    branchDraftSource.value = null
     selection.value = emptySelection()
   }
   lineDraftPoints.value = [...points, point]
@@ -940,6 +949,7 @@ function finishLine(): void {
   const points = [...lineDraftPoints.value]
   lineDraftPoints.value = []
   if (points.length < 2) {
+    branchDraftSource.value = null
     if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
     return
   }
@@ -959,6 +969,7 @@ function finishLineClosed(): void {
   const points = trimLineTail([...lineDraftPoints.value])
   lineDraftPoints.value = []
   if (points.length < 2) {
+    branchDraftSource.value = null
     if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
     return
   }
@@ -979,6 +990,7 @@ function settleLine(): void {
   lineDraftPoints.value = []
   const kept = points.slice(0, -1)
   if (kept.length < 2) {
+    branchDraftSource.value = null
     addToast('已放弃最后一个点，剩余点数不足，画线取消', 'info')
     return
   }
@@ -1010,6 +1022,7 @@ function createLine(points: Point[]): MapLine {
   const from = points[0]
   const to = points[points.length - 1]
   const middle = points.slice(1, -1)
+  const branch = branchDraftSource.value
   const line: MapLine = {
     id: makeId('line'),
     from,
@@ -1019,9 +1032,21 @@ function createLine(points: Point[]): MapLine {
         ? { type: 'polyline', points: middle }
         : { type: 'straight', points: [] },
   }
+  if (branch) {
+    line.role = 'branch'
+    line.props = {
+      branchFrom: branch.id,
+      branchTarget: branch.target,
+      branchIndex: branch.index,
+    }
+    if (line.from.x !== line.to.x || line.from.y !== line.to.y) {
+      bindBranchEnd(line)
+    }
+  }
   transact(() => {
     doc.value.lines.push(line)
   })
+  branchDraftSource.value = null
   selection.value = selectSingle('line', line.id)
   sidebarTab.value = 'inspector'
   return line
@@ -1157,6 +1182,7 @@ function deleteEdge(id: string): void {
   if (!edge) return
   transact(() => {
     doc.value.edges = doc.value.edges.filter((item) => item.id !== id)
+    detachBranchesForSource('edge', id)
   })
   if (selection.value.edges.includes(id)) {
     selection.value = {
@@ -1175,6 +1201,8 @@ function deleteLine(id: string): void {
   if (!line) return
   transact(() => {
     doc.value.lines = doc.value.lines.filter((item) => item.id !== id)
+    detachBranchesForSource('line', id)
+    detachBranchEndsForLine(id)
   })
   if (selection.value.lines.includes(id)) {
     selection.value = {
@@ -1204,11 +1232,18 @@ function updateLineStyle(id: string, patch: Partial<MapLine>): void {
 function deleteNodes(ids: string[]): void {
   const valid = ids.filter((id) => findNode(doc.value, id))
   if (valid.length === 0) return
+  const removedEdgeIds = doc.value.edges
+    .filter(
+      (edge) => valid.includes(edge.from) || valid.includes(edge.to),
+    )
+    .map((edge) => edge.id)
   transact(() => {
     doc.value.nodes = doc.value.nodes.filter((item) => !valid.includes(item.id))
     doc.value.edges = doc.value.edges.filter(
       (edge) => !valid.includes(edge.from) && !valid.includes(edge.to),
     )
+    for (const edgeId of removedEdgeIds) detachBranchesForSource('edge', edgeId)
+    for (const nodeId of valid) detachBranchEndsForNode(nodeId)
   })
   if (connectStartId.value && valid.includes(connectStartId.value)) {
     connectStartId.value = null
@@ -1242,6 +1277,12 @@ function deleteSelection(): void {
   }
   transact(() => {
     doc.value = withoutSelection(doc.value, selection.value)
+    for (const id of edges) detachBranchesForSource('edge', id)
+    for (const id of lines) {
+      detachBranchesForSource('line', id)
+      detachBranchEndsForLine(id)
+    }
+    for (const id of nodes) detachBranchEndsForNode(id)
   })
   if (connectStartId.value && nodes.includes(connectStartId.value)) {
     connectStartId.value = null
@@ -1410,6 +1451,12 @@ function applyGroupDelta(dx: number, dy: number): void {
       }))
     }
   }
+  for (const base of groupDragBase.nodes.values()) {
+    syncBranchEndsForNode(base.node.id)
+  }
+  const movedNodeIds = new Set(
+    [...groupDragBase.nodes.values()].map((base) => base.node.id),
+  )
   for (const base of groupDragBase.lines.values()) {
     base.line.from = {
       x: roundCoord(base.from.x + dx),
@@ -1423,6 +1470,26 @@ function applyGroupDelta(dx: number, dy: number): void {
       x: roundCoord(point.x + dx),
       y: roundCoord(point.y + dy),
     }))
+  }
+  const movedLineIds = new Set(
+    [...groupDragBase.lines.values()].map((base) => base.line.id),
+  )
+  for (const base of groupDragBase.lines.values()) {
+    const source = branchSourceOf(base.line)
+    if (source && !(source.target === 'line' && movedLineIds.has(source.id))) {
+      detachBranchLine(base.line)
+    }
+    const end = branchEndOf(base.line)
+    if (end) {
+      const targetMoved =
+        (end.type === 'node' && movedNodeIds.has(end.id)) ||
+        (end.type === 'line' && movedLineIds.has(end.id))
+      if (!targetMoved) detachBranchEnd(base.line)
+    }
+  }
+  for (const id of movedLineIds) {
+    syncBranchesForSource('line', id)
+    syncBranchEndsForLine(id)
   }
 }
 
@@ -1442,6 +1509,7 @@ function moveNode(id: string, x: number, y: number): void {
     if (node) {
       node.x = x
       node.y = y
+      syncBranchEndsForNode(id)
     }
     return
   }
@@ -1671,8 +1739,10 @@ function moveLineEndpoint(
 ): void {
   const line = findLine(doc.value, lineId)
   if (!line) return
+  if (end === 'to') detachBranchEnd(line)
   line[end].x = x
   line[end].y = y
+  syncBranchEndsForLine(lineId)
 }
 
 function moveLineWidth(lineId: string, width: number): void {
@@ -1688,6 +1758,7 @@ function moveControlPoint(edgeId: string, index: number, x: number, y: number): 
   if (!point) return
   point.x = x
   point.y = y
+  syncBranchesForSource('edge', edgeId)
 }
 
 /** 独立线条的控制点：与连线共用同一套拖拽事件与撤销分组。 */
@@ -1712,6 +1783,7 @@ function moveLineControlPoint(
   if (!point) return
   point.x = x
   point.y = y
+  syncBranchesForSource('line', lineId)
 }
 
 function selectRoutePoint(
@@ -1742,6 +1814,237 @@ function distanceToSegment(
     Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq),
   )
   return Math.hypot(point.x - (a.x + dx * t), point.y - (a.y + dy * t))
+}
+
+function detachBranchLine(line: MapLine): boolean {
+  const props = line.props
+  if (!props || props.branchTarget === undefined || props.branchFrom === undefined) {
+    return false
+  }
+  delete line.role
+  delete props.branchFrom
+  delete props.branchTarget
+  delete props.branchIndex
+  if (Object.keys(props).length === 0) delete line.props
+  return true
+}
+
+function branchSourceOf(
+  line: MapLine,
+): { target: 'edge' | 'line'; id: string; index: number } | null {
+  const props = line.props
+  if (!props) return null
+  const target =
+    props.branchTarget === 'edge' || props.branchTarget === 'line'
+      ? props.branchTarget
+      : null
+  const id = typeof props.branchFrom === 'string' ? props.branchFrom : null
+  const index =
+    typeof props.branchIndex === 'number' ? props.branchIndex : null
+  if (!target || !id || index === null) return null
+  return { target, id, index }
+}
+
+function sourceRoutePoint(
+  target: 'edge' | 'line',
+  id: string,
+  index: number,
+): Point | null {
+  const route =
+    target === 'edge'
+      ? findEdge(doc.value, id)?.route
+      : findLine(doc.value, id)?.route
+  return route?.points[index] ?? null
+}
+
+interface BranchEnd {
+  type: 'node' | 'line'
+  id: string
+  end?: 'from' | 'to'
+}
+
+function branchEndOf(line: MapLine): BranchEnd | null {
+  const props = line.props
+  if (!props) return null
+  const type =
+    props.branchToType === 'node' || props.branchToType === 'line'
+      ? props.branchToType
+      : null
+  const id =
+    typeof props.branchToId === 'string' ? props.branchToId : null
+  const end =
+    props.branchToEnd === 'from' || props.branchToEnd === 'to'
+      ? props.branchToEnd
+      : undefined
+  if (!type || !id) return null
+  return { type, id, end }
+}
+
+function detachBranchEnd(line: MapLine): boolean {
+  const props = line.props
+  if (!props || props.branchToId === undefined) return false
+  delete props.branchToType
+  delete props.branchToId
+  delete props.branchToEnd
+  if (Object.keys(props).length === 0) delete line.props
+  return true
+}
+
+function syncBranchEndsForNode(nodeId: string): void {
+  const node = findNode(doc.value, nodeId)
+  if (!node) return
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type === 'node' && end.id === nodeId) {
+      line.to = { x: node.x, y: node.y }
+    }
+  }
+}
+
+function syncBranchEndsForLine(lineId: string): void {
+  const target = findLine(doc.value, lineId)
+  if (!target) return
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type === 'line' && end.id === lineId && end.end) {
+      line.to = { ...target[end.end] }
+    }
+  }
+}
+
+function detachBranchEndsForNode(nodeId: string): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type === 'node' && end.id === nodeId) {
+      if (detachBranchEnd(line)) detached += 1
+    }
+  }
+  return detached
+}
+
+function detachBranchEndsForLine(lineId: string): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type === 'line' && end.id === lineId) {
+      if (detachBranchEnd(line)) detached += 1
+    }
+  }
+  return detached
+}
+
+/** Bind a newly created branch end to the nearest node / line endpoint. */
+function bindBranchEnd(line: MapLine): boolean {
+  const threshold = 18 / Math.max(viewport.value.k, 0.01)
+  let best:
+    | { distance: number; type: 'node' | 'line'; id: string; point: Point; end?: 'from' | 'to' }
+    | null = null
+  for (const node of doc.value.nodes) {
+    const distance = Math.hypot(line.to.x - node.x, line.to.y - node.y)
+    if (distance > threshold) continue
+    if (!best || distance < best.distance) {
+      best = { distance, type: 'node', id: node.id, point: { x: node.x, y: node.y } }
+    }
+  }
+  for (const target of doc.value.lines) {
+    if (target.id === line.id) continue
+    for (const end of ['from', 'to'] as const) {
+      const point = target[end]
+      const distance = Math.hypot(line.to.x - point.x, line.to.y - point.y)
+      if (distance > threshold) continue
+      if (best && best.distance <= distance) continue
+      best = {
+        distance,
+        type: 'line',
+        id: target.id,
+        point: { x: point.x, y: point.y },
+        end,
+      }
+    }
+  }
+  if (!best) return false
+  line.to = { ...best.point }
+  line.props = {
+    ...(line.props ?? {}),
+    branchToType: best.type,
+    branchToId: best.id,
+    ...(best.end ? { branchToEnd: best.end } : {}),
+  }
+  return true
+}
+
+function detachBranchesForSource(
+  target: 'edge' | 'line',
+  id: string,
+): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const source = branchSourceOf(line)
+    if (source?.target !== target || source.id !== id) continue
+    if (detachBranchLine(line)) detached += 1
+  }
+  return detached
+}
+
+/** Keep branch starts glued to the source route point. */
+function syncBranchesForSource(target: 'edge' | 'line', id: string): void {
+  for (const line of doc.value.lines) {
+    const source = branchSourceOf(line)
+    if (source?.target !== target || source.id !== id) continue
+    const point = sourceRoutePoint(target, id, source.index)
+    if (point) line.from = { x: point.x, y: point.y }
+    else detachBranchLine(line)
+  }
+}
+
+function shiftBranchIndices(
+  target: 'edge' | 'line',
+  id: string,
+  fromIndex: number,
+  delta: number,
+): void {
+  for (const line of doc.value.lines) {
+    const source = branchSourceOf(line)
+    if (source?.target !== target || source.id !== id) continue
+    if (source.index >= fromIndex && line.props) {
+      line.props.branchIndex = source.index + delta
+    }
+  }
+}
+
+function handleDeletedSourcePoint(
+  target: 'edge' | 'line',
+  id: string,
+  index: number,
+): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const source = branchSourceOf(line)
+    if (source?.target !== target || source.id !== id) continue
+    if (source.index === index) {
+      if (detachBranchLine(line)) detached += 1
+    } else if (source.index > index && line.props) {
+      line.props.branchIndex = source.index - 1
+    }
+  }
+  return detached
+}
+
+function startBranch(
+  target: 'edge' | 'line',
+  id: string,
+  index: number,
+  x: number,
+  y: number,
+): void {
+  if (mode.value !== 'line') setMode('line')
+  lineDraftPoints.value = [{ x: roundCoord(x), y: roundCoord(y) }]
+  branchDraftSource.value = { target, id, index }
+  addToast(
+    '从连接点画分支：左键追加，右键 / Esc 落地，双击闭合',
+    'info',
+  )
 }
 
 function insertPathPoint(
@@ -1788,6 +2091,7 @@ function insertPathPoint(
   }
   transact(() => {
     if (route.type === 'straight') route.type = 'polyline'
+    shiftBranchIndices(target, id, insertIndex, 1)
     route.points.splice(insertIndex, 0, {
       x: roundCoord(x),
       y: roundCoord(y),
@@ -1811,6 +2115,7 @@ function deleteSelectedRoutePoint(): boolean {
   if (!route || !route.points[selected.index]) return false
   const targetId = selected.id
   const target = selected.target
+  let detached = 0
   transact(() => {
     const currentRoute =
       target === 'edge'
@@ -1818,12 +2123,18 @@ function deleteSelectedRoutePoint(): boolean {
         : findLine(doc.value, targetId)?.route
     if (!currentRoute) return
     currentRoute.points.splice(selected.index, 1)
+    detached = handleDeletedSourcePoint(target, targetId, selected.index)
     if (currentRoute.type === 'polyline' && currentRoute.points.length === 0) {
       currentRoute.type = 'straight'
     }
   })
   selectedRoutePoint.value = null
-  addToast('已删除角点，前后点已直接连接', 'success')
+  addToast(
+    detached > 0
+      ? `已删除角点，${detached} 条分支已脱离为独立线条`
+      : '已删除角点，前后点已直接连接',
+    'success',
+  )
   return true
 }
 
@@ -1849,6 +2160,7 @@ function setRouteType(
           : (item as MapLine).to
       if (!from || !to) continue
       item.route = convertRoute(item.route, type, from, to)
+      detachBranchesForSource(target, id)
       changed += 1
     }
   })
@@ -1880,6 +2192,7 @@ function resetRoute(target: 'edge' | 'line', ids: string[]): void {
           : (item as MapLine).to
       if (!from || !to) continue
       item.route = defaultRoute(item.route.type, from, to)
+      detachBranchesForSource(target, id)
       changed += 1
     }
   })
@@ -1919,6 +2232,7 @@ function createNewMap(): void {
   photoFingerprint.value = null
   selectedCandidateIds.value = []
   selectedRoutePoint.value = null
+  branchDraftSource.value = null
   saveStoredBackground(null)
   candidates.value = []
   candidateError.value = ''
@@ -2834,6 +3148,8 @@ function rotateLine(id: string, delta: number): void {
   line.route.points = base.points.map((point) =>
     rotatePoint(point, base.center, delta),
   )
+  syncBranchesForSource('line', id)
+  syncBranchEndsForLine(id)
 }
 
 function onEdgeRotateStart(id: string): void {
@@ -2859,6 +3175,7 @@ function rotateEdge(id: string, delta: number): void {
   edge.route.points = base.points.map((point) =>
     rotatePoint(point, base.center, delta),
   )
+  syncBranchesForSource('edge', id)
 }
 
 function boundsCenter(points: Point[]): Point {
@@ -2913,6 +3230,12 @@ function openNodeFromValidation(id: string): void {
 function openEdgeFromValidation(id: string): void {
   setMode('select')
   selectEdge(id)
+  sidebarTab.value = 'inspector'
+}
+
+function openLineFromValidation(id: string): void {
+  setMode('select')
+  selectLine(id)
   sidebarTab.value = 'inspector'
 }
 
@@ -3267,6 +3590,7 @@ onBeforeUnmount(() => {
           @select-candidates="selectCandidates"
           @select-control="selectRoutePoint"
           @insert-path-point="insertPathPoint"
+          @start-branch="startBranch"
           @cancel-connect="cancelConnect"
           @add-node="addNodeAt"
           @add-line="onAddLine"
@@ -3495,6 +3819,7 @@ onBeforeUnmount(() => {
             :validation="validation"
             @select-node="openNodeFromValidation"
             @select-edge="openEdgeFromValidation"
+            @select-line="openLineFromValidation"
           />
           <MeasurePanel
             v-else-if="sidebarTab === 'measure'"

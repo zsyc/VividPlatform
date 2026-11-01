@@ -25,6 +25,7 @@ import {
 } from '../types/map'
 import { MAX_CORNER_RADIUS } from './geometry'
 import { TEXT_SIZE_MAX, TEXT_SIZE_MIN } from './text'
+import { buildTopology } from './topology'
 
 export type IssueSeverity = 'error' | 'warning'
 
@@ -35,6 +36,7 @@ export interface ValidationIssue {
   message: string
   nodeId?: string
   edgeId?: string
+  lineId?: string
 }
 
 export interface ValidationResult {
@@ -53,7 +55,7 @@ type AddIssue = (
   severity: IssueSeverity,
   code: string,
   message: string,
-  target?: { nodeId?: string; edgeId?: string },
+  target?: { nodeId?: string; edgeId?: string; lineId?: string },
 ) => void
 
 /** 文字样式（字号 + 偏移）的合法性。 */
@@ -482,7 +484,7 @@ export function validateMap(map: BoardMap): ValidationResult {
     severity: IssueSeverity,
     code: string,
     message: string,
-    target: { nodeId?: string; edgeId?: string } = {},
+    target: { nodeId?: string; edgeId?: string; lineId?: string } = {},
   ): void => {
     const issue: ValidationIssue = {
       id: `issue-${(sequence += 1)}`,
@@ -939,6 +941,10 @@ export function validateMap(map: BoardMap): ValidationResult {
         { nodeId: node.id },
       )
     }
+  }
+
+  for (const issue of buildTopology(map).issues) {
+    add('warning', issue.code, issue.message, { lineId: issue.lineId })
   }
 
   return {

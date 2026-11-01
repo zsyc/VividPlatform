@@ -55,6 +55,7 @@ import {
 } from '../core/geometry'
 import { roundCoord } from '../core/document'
 import { labelColorFor } from '../core/color'
+import { buildTopology } from '../core/topology'
 import {
   lineTextPlacements,
   nodeTextPlacements,
@@ -128,6 +129,13 @@ const emit = defineEmits<{
   'insert-path-point': [
     target: 'edge' | 'line',
     id: string,
+    x: number,
+    y: number,
+  ]
+  'start-branch': [
+    target: 'edge' | 'line',
+    id: string,
+    index: number,
     x: number,
     y: number,
   ]
@@ -1267,6 +1275,13 @@ const selectedLineId = computed(() =>
   props.selection.lines.length === 1 ? props.selection.lines[0] : null,
 )
 
+const topologyJunctions = computed(() =>
+  buildTopology(props.doc).junctions.map((junction) => ({
+    ...junction,
+    screen: worldToScreen(junction.point, props.viewport),
+  })),
+)
+
 /** 文字视图：位置/字号都已换算到屏幕坐标（字号按地图坐标随缩放）。 */
 interface TextViewItem {
   key: string
@@ -1478,6 +1493,28 @@ const lineControlHandles = computed<{
     start: view.start,
     end: view.end,
     controls: view.controls,
+  }
+})
+
+const branchAnchor = computed(() => {
+  const point = props.selectedRoutePoint
+  if (!point || props.lineDraft.length > 0) return null
+  const view =
+    point.target === 'line'
+      ? lineControlHandles.value
+      : showHandles.value
+  if (!view) return null
+  const id =
+    point.target === 'line'
+      ? (view as { line: MapLine }).line.id
+      : (view as { edge: MapEdge }).edge.id
+  if (id !== point.id) return null
+  const screen = view.controls[point.index]
+  if (!screen) return null
+  return {
+    ...point,
+    screen,
+    world: screenToWorld(screen, props.viewport),
   }
 })
 
@@ -1758,6 +1795,22 @@ function onInsertPointDown(event: PointerEvent): void {
     roundCoord(preview.world.y),
   )
   insertPointPreview.value = null
+}
+
+function onStartBranch(event: PointerEvent): void {
+  if (event.button !== 0) return
+  const anchor = branchAnchor.value
+  if (!anchor) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit(
+    'start-branch',
+    anchor.target,
+    anchor.id,
+    anchor.index,
+    roundCoord(anchor.world.x),
+    roundCoord(anchor.world.y),
+  )
 }
 
 function onBackgroundDown(event: PointerEvent): void {
@@ -3160,6 +3213,21 @@ defineExpose({ fitView, zoomBy })
         </text>
       </g>
 
+      <g v-if="topologyJunctions.length" class="junction-layer">
+        <g
+          v-for="junction in topologyJunctions"
+          :key="junction.id"
+          class="junction-marker"
+          :transform="`translate(${junction.screen.x} ${junction.screen.y})`"
+        >
+          <title>
+            拓扑连接点 · {{ junction.branchIds.length }} 条分支
+          </title>
+          <circle class="junction-ring" r="6" />
+          <circle class="junction-core" r="2.5" />
+        </g>
+      </g>
+
       <g class="nodes">
         <g
           v-for="view in nodeViews"
@@ -3663,6 +3731,18 @@ defineExpose({ fitView, zoomBy })
         <path class="path-insert-plus" d="M -3 0 H 3 M 0 -3 V 3" />
       </g>
 
+      <g
+        v-if="branchAnchor"
+        class="branch-start-marker"
+        :transform="`translate(${branchAnchor.screen.x + 16} ${branchAnchor.screen.y - 16})`"
+        @pointerdown.stop.prevent="onStartBranch"
+      >
+        <title>从这个连接点拉出新线</title>
+        <circle class="branch-start-hit" r="13" />
+        <circle class="branch-start-dot" r="8" />
+        <path class="branch-start-icon" d="M -4 4 L 0 0 L 4 -4 M 0 0 L 0 6" />
+      </g>
+
       <g v-if="connectPreview" class="connect-preview">
         <line
           :x1="connectPreview.start.x"
@@ -4147,6 +4227,19 @@ defineExpose({ fitView, zoomBy })
   cursor: copy;
 }
 
+.junction-layer {
+  pointer-events: none;
+}
+.junction-ring {
+  fill: none;
+  stroke: #0f766e;
+  stroke-width: 1.5;
+  opacity: 0.8;
+}
+.junction-core {
+  fill: #0f766e;
+}
+
 .path-insert-hit {
   fill: transparent;
   pointer-events: all;
@@ -4163,6 +4256,31 @@ defineExpose({ fitView, zoomBy })
   stroke: #fff;
   stroke-width: 1.8;
   stroke-linecap: round;
+  pointer-events: none;
+}
+
+.branch-start-marker {
+  cursor: crosshair;
+}
+
+.branch-start-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+
+.branch-start-dot {
+  fill: #0f766e;
+  stroke: #fff;
+  stroke-width: 2;
+  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.3));
+}
+
+.branch-start-icon {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 

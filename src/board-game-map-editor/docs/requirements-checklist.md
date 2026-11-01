@@ -164,6 +164,11 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 | P28 | 路径 / 水流作为独立候选类型：提取对象可分别选择「封闭元素」和「开放路径」；路径不受形状勾选影响，可按类型单独过滤 | `CandidatePanel` 的提取对象与过滤类型、`candidates.ts` 的 `collectPaths` | headless：路径开启后生成路径候选；路径可单独过滤；仅路径提取时无元素候选 |
 | P29 | 路径候选由亮区连通分量生成中心线，简化为多段线；接受后成为 `MapLine`，不自动写成 `MapEdge` | `core/candidates.ts` 的 `collectPaths`、`App.acceptCandidates` 的 path 分支 | headless：接受路径后 `.line-body` +1，节点数不变 |
 | P30 | 选中线 / 连线后，鼠标靠近路径显示插入标记；点击在最近段插入角点并选中；直线插入后转为 polyline；可拖动、Delete 删除并连接前后点 | `MapCanvas.updateInsertPointPreview` / `onInsertPointDown`、`App.insertPathPoint` | headless：多段线、直线、连线上插入均成功，删除与撤销正确 |
+| P31 | 选中路径角点后出现分支手柄；点击从该点开始画新线，右键 / Esc / 双击沿用线条规则；新线记录 branchFrom / branchTarget / branchIndex | `MapCanvas` 的 `branchAnchor` / `start-branch`、`App.startBranch` / `createLine` | headless：分支起点与角点完全一致，新线 role=branch，Props 指向主线 |
+| P32 | 分支起点跟随源角点拖动；源角点删除、源线条删除或路线类型重置时分支自动脱离为独立线条；插入角点时同步 branchIndex | `App.syncBranchesForSource` / `detachBranchesForSource` / `shiftBranchIndices` | headless：拖动主线角点后分支 from 同步；删除源角点后分支保留且 role/props 清除 |
+| P33 | 新建分支末端靠近节点 / 线条端点时自动绑定；绑定端点随目标移动；目标删除或分支被单独移动时解除绑定但保留线条 | `App.bindBranchEnd` / `syncBranchEndsForNode` / `syncBranchEndsForLine` / `detachBranchEnd` | headless：分支末端绑定节点、拖动节点同步、删除节点后分支保留并清除 branchTo* |
+| P34 | 拓扑层从分支元数据实时推导 Junction 与连接关系；校验面板显示连接点/分支数量，断开的源/目标产生 warning 并可定位到线条 | `core/topology.ts` 的 `buildTopology`、`core/validation.ts`、`ValidationPanel` | `topology.test.ts`；headless：绑定分支后校验面板显示 1 个连接点 |
+| P35 | Profile JSON 持久化拓扑快照（junctions / connections / 图节点 / 图边）；旧 Profile 缺少快照时从 map 重新推导；画布显示拓扑连接点 | `types/topology.ts`、`core/profile.ts`、`MapCanvas.junction-layer` | `profile.test.ts`、`topology.test.ts`；headless：绑定分支后出现 junction marker |
 
 手工回归步骤：
 

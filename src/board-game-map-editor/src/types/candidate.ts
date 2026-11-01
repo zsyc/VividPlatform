@@ -1,4 +1,5 @@
 import type { Point } from './map'
+import type { TopologySnapshot } from './topology'
 
 export const CANDIDATE_CLASSES = [
   'frame',
@@ -88,6 +89,8 @@ export interface BoardProfile {
   /** Original photo identity; used to notice that a new photo was supplied. */
   sourceFingerprint: SourceFingerprint | null
   classAliases: ClassAliases
+  /** Derived junction/connection snapshot for downstream game logic. */
+  topology: TopologySnapshot
   /** Confirmed editor map objects, already in world coordinates. */
   map: import('./map').BoardMap
 }

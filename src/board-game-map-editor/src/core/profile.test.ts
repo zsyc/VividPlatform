@@ -49,6 +49,20 @@ function profile(): BoardProfile {
       role: 'route',
       props: { classAlias: '航道' },
     },
+    {
+      id: 'branch-1',
+      from: { x: 90, y: 120 },
+      to: { x: 640.5, y: 812.25 },
+      route: { type: 'straight', points: [] },
+      role: 'branch',
+      props: {
+        branchFrom: 'line-1',
+        branchTarget: 'line',
+        branchIndex: 0,
+        branchToType: 'node',
+        branchToId: 'node-1',
+      },
+    },
   ]
   return createProfile(
     map,
@@ -78,6 +92,15 @@ describe('profile JSON v1', () => {
       block: '地块',
       path: '航道',
     })
+    expect(result.profile.topology).toEqual(source.topology)
+    expect(result.profile.topology.junctions).toHaveLength(1)
+    expect(result.profile.topology.connections).toEqual([
+      {
+        branchId: 'branch-1',
+        junctionId: 'line:line-1:0',
+        target: { type: 'node', id: 'node-1' },
+      },
+    ])
     expect(result.profile.map.nodes).toEqual(source.map.nodes)
     expect(result.profile.map.lines).toEqual(source.map.lines)
   })

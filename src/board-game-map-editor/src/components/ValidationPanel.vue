@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { BoardMap } from '../types/map'
 import type { ValidationIssue, ValidationResult } from '../core/validation'
+import { buildTopology } from '../core/topology'
 
-defineProps<{
+const props = defineProps<{
   doc: BoardMap
   validation: ValidationResult
 }>()
@@ -10,11 +12,15 @@ defineProps<{
 const emit = defineEmits<{
   'select-node': [id: string]
   'select-edge': [id: string]
+  'select-line': [id: string]
 }>()
+
+const topology = computed(() => buildTopology(props.doc))
 
 function locate(issue: ValidationIssue): void {
   if (issue.nodeId) emit('select-node', issue.nodeId)
   else if (issue.edgeId) emit('select-edge', issue.edgeId)
+  else if (issue.lineId) emit('select-line', issue.lineId)
 }
 </script>
 
@@ -41,6 +47,18 @@ function locate(issue: ValidationIssue): void {
         只有警告。警告不会阻止编辑或导出。
       </p>
     </header>
+
+    <section v-if="topology.junctions.length > 0" class="topology-summary">
+      <h3 class="group-title">分支拓扑</h3>
+      <p>
+        {{ topology.junctions.length }} 个连接点 ·
+        {{ topology.connections.length }} 条分支关系
+      </p>
+      <p class="topology-note">
+        游戏逻辑图：{{ topology.nodes.length }} 个图节点 ·
+        {{ topology.edges.length }} 条图边（由分支元数据实时推导）
+      </p>
+    </section>
 
     <section v-if="validation.errors.length" class="group">
       <h3 class="group-title error">错误</h3>
@@ -119,6 +137,24 @@ function locate(issue: ValidationIssue): void {
   border-radius: 9px;
   padding: 0.8rem;
   margin-bottom: 1rem;
+}
+
+.topology-summary {
+  margin-bottom: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 0.6rem 0.7rem;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.topology-summary p {
+  margin: 0.2rem 0 0;
+}
+.topology-summary .topology-note {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
 }
 
 .counts {

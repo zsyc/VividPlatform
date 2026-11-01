@@ -6,8 +6,16 @@ import {
   type PhotoRegistration,
   type SourceFingerprint,
 } from '../types/candidate'
+import type {
+  TopologyConnection,
+  TopologyEdge,
+  TopologyJunction,
+  TopologyNode,
+  TopologySnapshot,
+} from '../types/topology'
 import { parseMapJson, serializeMap } from './io'
 import { nowIso } from './document'
+import { buildTopology } from './topology'
 
 export const PROFILE_VERSION = 1 as const
 
@@ -88,6 +96,101 @@ function parseAliases(value: unknown): ClassAliases {
   return aliases
 }
 
+function deriveTopology(map: BoardMap): TopologySnapshot {
+  const graph = buildTopology(map)
+  return {
+    junctions: graph.junctions,
+    connections: graph.connections,
+    nodes: graph.nodes,
+    edges: graph.edges,
+  }
+}
+
+function isJunction(value: unknown): value is TopologyJunction {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    isFinitePoint(value.point) &&
+    isRecord(value.source) &&
+    (value.source.target === 'line' || value.source.target === 'edge') &&
+    typeof value.source.id === 'string' &&
+    typeof value.source.index === 'number' &&
+    Array.isArray(value.branchIds) &&
+    value.branchIds.every((id) => typeof id === 'string')
+  )
+}
+
+function isConnection(value: unknown): value is TopologyConnection {
+  if (
+    !isRecord(value) ||
+    typeof value.branchId !== 'string' ||
+    typeof value.junctionId !== 'string' ||
+    !isRecord(value.target)
+  ) {
+    return false
+  }
+  const target = value.target
+  if (target.type === 'unbound') return true
+  if (target.type === 'node') return typeof target.id === 'string'
+  if (target.type === 'line-end') {
+    return (
+      typeof target.id === 'string' &&
+      (target.end === 'from' || target.end === 'to')
+    )
+  }
+  return false
+}
+
+function isEdge(value: unknown): value is TopologyEdge {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.from === 'string' &&
+    typeof value.to === 'string' &&
+    (value.kind === 'line' ||
+      value.kind === 'edge' ||
+      value.kind === 'branch')
+  )
+}
+
+function isNode(value: unknown): value is TopologyNode {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    (value.type === 'node' ||
+      value.type === 'junction' ||
+      value.type === 'line-end' ||
+      value.type === 'unbound') &&
+    typeof value.x === 'number' &&
+    Number.isFinite(value.x) &&
+    typeof value.y === 'number' &&
+    Number.isFinite(value.y) &&
+    (value.label === undefined || typeof value.label === 'string')
+  )
+}
+
+function parseTopology(value: unknown, map: BoardMap): TopologySnapshot {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.junctions) ||
+    !Array.isArray(value.connections) ||
+    !Array.isArray(value.nodes) ||
+    !Array.isArray(value.edges) ||
+    !value.junctions.every(isJunction) ||
+    !value.connections.every(isConnection) ||
+    !value.nodes.every(isNode) ||
+    !value.edges.every(isEdge)
+  ) {
+    return deriveTopology(map)
+  }
+  return {
+    junctions: value.junctions,
+    connections: value.connections,
+    nodes: value.nodes,
+    edges: value.edges,
+  }
+}
+
 export function createProfile(
   map: BoardMap,
   registration: PhotoRegistration | null,
@@ -104,6 +207,7 @@ export function createProfile(
     registration,
     sourceFingerprint,
     classAliases: { ...classAliases },
+    topology: deriveTopology(map),
     map,
   }
 }
@@ -153,6 +257,7 @@ export function parseProfileJson(text: string): ParseProfileResult {
       registration: parseRegistration(raw.registration),
       sourceFingerprint: parseFingerprint(raw.sourceFingerprint),
       classAliases: parseAliases(raw.classAliases),
+      topology: parseTopology(raw.topology, mapResult.map),
       map: mapResult.map,
     },
   }
@@ -169,6 +274,7 @@ export function serializeProfile(profile: BoardProfile): string {
       registration: profile.registration,
       sourceFingerprint: profile.sourceFingerprint,
       classAliases: profile.classAliases,
+      topology: profile.topology,
       map,
     },
     null,
