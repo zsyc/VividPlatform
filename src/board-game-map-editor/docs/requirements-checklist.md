@@ -129,3 +129,43 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 | T06 | 线条文字与几何文字属性一致：字号 + 可拖 + 可复位 | `MapLine.textStyle` / `labels[]` | 浏览器实测 |
 | T07 | 文字位置与字号进 JSON（`node.textStyles` / `line.textStyle` / `line.labels`），导出再导入完全一致 | `core/io.ts` | `io.test.ts` |
 | T08 | 文字字号的合法性与偏移的合法性有独立校验码 | `core/validation.ts` 的 `invalid-text-style` / `invalid-font-size` / `invalid-text-offset` / `invalid-line-label` / `invalid-segment-label` | `validation.test.ts` |
+
+## 9. 照片配准、候选层与 Profile（B + Profile）
+
+| ID | 需求 | 实现位置 | 验证 |
+| --- | --- | --- | --- |
+| P01 | 点击「导入 → 导入底图 / 照片（四角校正）」或底图面板「校正」→ 选图片 → 打开四角对话框；拖角点 → 实时预览 → 应用为底图 | `PhotoRegisterDialog.vue`、`App.onBackgroundFileChange` / `App.onPhotoApplied` | `extract-profile.js`（headless Edge，真实 day.jpg） |
+| P02 | 校正先在四角点上求透视变换，输出图直接落在世界坐标；原图与配准参数单独保留，不覆盖原文件 | `PhotoRegisterDialog.warp`、`PhotoRegistration` | 手工：应用后底图尺寸 = 角点平均边长；原图仍可重新校正 |
+| P03 | OpenCV.js 完全本地加载：开发走 Vite 中间件，构建时复制到产物根目录 | `core/opencv.ts`、`vite.config.ts` 的 `serveLocalOpenCv` / `copyOpenCvToDist`、`predev` / `prebuild` / `prepare:opencv` | 断网仍可识别；`npm run build` 产物含 `opencv.js` |
+| P04 | 通用候选层只产出 `frame` / `block` / `icon` / `path` / `region`，不使用棋盘坐标、模板或 AI；三遍检测：边缘轮廓 + 自适应阈值暗区 + HSV 色相/中性色分割补漏 | `core/candidates.ts` 的 `detectCandidates` | `candidates.test.ts`；headless 实测候选数与分类计数 |
+| P05 | 候选只存在于独立图层，接受前不写入 `BoardMap` / schema v4 / 导出 JSON；点击画布候选只会选中它，不会新建几何 | `App.candidates`、`MapCanvas.candidate-layer` / `onCandidateDown` | headless：提取后 `.node` 仍为 0；点候选后对象数不变、出现选中条 |
+| P06 | 候选可显示/隐藏、单个接受/丢弃、全部接受/丢弃、清空；选中候选出现「接受 / 丢弃」条，接受后自动选中新对象 | `CandidatePanel.vue`、`App.selectCandidate` / `acceptCandidates` | headless：点候选 → 选中条 → 接受后候选 -1、对象 +1 |
+| P07 | 接受后落到现有图元：`frame` / `region` → area 节点；`block` / `icon` → spot 节点；`path` → `MapLine` | `App.acceptCandidates` | `validation.test.ts` 数据约束；headless 结构校验 0 error |
+| P08 | Profile JSON v1 保存：已确认对象的世界坐标、配准参数、原图来源指纹、类别别名 | `types/candidate.ts`、`core/profile.ts`、`App.exportProfile` | `profile.test.ts`（往返、版本拒绝、坏字段降级、别名截断） |
+| P09 | Profile 可导入；导入后恢复地图、配准与别名，并提示坐标系尺寸 | `App.onProfileFileChange` | headless：新建清空 → 导入 Profile → 节点/线条/别名一致 |
+| P10 | 导入 Profile 后再拍新照片，照片按 Profile 的 `worldWidth/worldHeight` 校正，已有对象无需重新定位 | `PhotoRegisterDialog.canonicalSize`、`App.photoCanonicalSize` | 手工：Profile 世界尺寸 X×Y → 新照片应用后底图仍为 X×Y |
+| P11 | 类别别名只作为语义提示：写入 `props.classAlias`；只有符合 role 正则的别名才同时写 `role` | `App.candidateSemantics`、`ROLE_PATTERN` | `profile.test.ts`；`validation.test.ts` 的 role 规则 |
+| P12 | 应用过一次照片后，再点底图面板「校正」会沿用本次会话的原图与四角点，可直接微调；选新文件则替换 | `PhotoRegisterDialog.initialPhoto` / `initialCorners`、`App.photoInitialPhoto` | headless：重新打开后 4 个手柄和预览仍在 |
+| P13 | 「导入底图」默认走四角校正；已校正图片可在对话框点「直接使用原图」跳过校正，不额外增加菜单行 | `App.onBackgroundFileChange` / `applyRawBackground`、`PhotoRegisterDialog.onApplyRaw` | headless：直接使用原图后底图尺寸 = 原图 2906×3718 |
+| P14 | `Delete` / `Backspace` 统一删除：优先正式选择；没有正式选择时丢弃当前选中的候选 | `App.onKeyDown` | headless：选中候选按 Delete 后候选 -1、节点数不变 |
+| P15 | 校正预览使用全分辨率原图的角点，预览按世界尺寸缩小，不放大局部 | `PhotoRegisterDialog.warp` 的 `srcPointMat(..., 1)` | headless：预览显示完整棋盘；`photo-dialog.png` 目视 |
+| P16 | 底图控制独立成侧栏「底图」选项卡；无底图时显示导入入口，不再占用标题下方空间 | `components/BackgroundPanel.vue`、`App.openBackgroundTab` | headless：`.background-panel` 可见、`.map-meta .bg-panel` 不存在 |
+| P17 | 候选统一白底（80%）黑边；接受后 opacity 0.5、描边取区域主色；area 选中显示额外虚线选框 | `MapCanvas.candidate-layer`、`App.acceptCandidates`、`.area-selection-ring` | headless：候选 fill/stroke、接受后对象透明度/颜色、DOM 形状 |
+| P18 | 小元素按轮廓圆度与长宽比决定 `rect` / `circle`，非正方形不能强制成正圆 | `core/candidates.ts` 的 `shapeHint`、`App.acceptCandidates` | headless：长宽比 >1.35 的 icon 接受后是 `<rect>` |
+| P19 | 折线：右键 = Esc，放弃最后一个点并落地剩余部分；双击自动连回首点闭合 | `MapCanvas.onSvgPointerDown` / `onDoubleClick`、`App.settleLine` / `finishLineClosed` | headless：右键生成 3 点折线；双击生成 from=to 的闭合折线；`zero-length-line` 不误报 |
+| P20 | 新建地图同时清除底图、配准信息、来源指纹与候选层 | `App.createNewMap` | 手工/headless：有底图时新建后画布无底图、底图状态为空 |
+| P21 | 颜色分割默认关闭，仅作为候选面板里的实验性补漏开关；默认结果不包含背景纹理分割 | `App.colorSegmentationEnabled`、`CandidatePanel`、`detectCandidates(..., enableColorSegmentation)` | headless：默认运行仍为边缘/区域结果；开启后才运行 HSV 色相与中性色分割 |
+| P22 | 接受候选后作为白色遮罩（opacity 0.6），边框取底色反色；area 选中显示顶点拖动点 | `App.acceptCandidates`、`MapCanvas.area-point-*` | 手工/headless：接受后检查样式；选中 area 后拖动顶点，points 和代表坐标同步变化 |
+| P23 | 候选多边形去重、去首尾重复点；检测到边自相交时回退到凸包，进入地图前保持简单闭合多边形 | `core/candidates.ts` 的 `sanitizePolygon` | 单元/手工：候选 SVG polygon 不自相交；导出 map 的 area points 不重复首点 |
+| P24 | 候选选项卡右键框选多个候选，Ctrl / Shift 追加；选中条支持一键「接受选中 / 丢弃选中」，Delete 丢弃整组 | `MapCanvas` 的候选 marquee、`App.selectCandidates` / `acceptSelectedCandidates` / `rejectSelectedCandidates` | headless：右键框选 5 个、一键丢弃、Ctrl 选 2 个一键接受、Delete 丢弃整组 |
+
+手工回归步骤：
+
+1. 导入照片 → 拖动四角 → 应用为底图 → 顶栏「提取」 → 开始提取。
+2. 确认候选层显示、计数非零，且此时地图节点数仍为 0；候选为白底 80% + 黑边。
+3. 在画布上点一个候选：应出现「已选 candidate-xxx」条，且不会新建节点；按 Delete 可丢弃它。
+4. 给 `block` 填别名（如「地块」）→ 接受选中候选 → 检查对象透明度 50%、描边为原图主色，属性栏可编辑。
+5. 「导出 Profile」→ 检查 JSON 含 `profileVersion`、`registration`、`sourceFingerprint.sha256`、`classAliases`、`map`。
+6. 新建地图 → 导入该 Profile → 点底图选项卡「校正」导入新照片，确认底图尺寸沿用 Profile 的世界尺寸。
+7. 再导入一张已校正图片，点「直接使用原图」，确认底图按原图尺寸加载。
+8. 线条模式：左键逐点；右键或 Esc 放弃最后一点并落地；双击自动回到首点闭合。

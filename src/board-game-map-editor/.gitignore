@@ -11,6 +11,12 @@ node_modules
 dist
 dist-ssr
 *.local
+
+# Local OpenCV.js copy (npm run prepare:opencv)
+vendor/opencv.js
+
+# Large local regression photos; the test suite works without them
+tests/fixtures/*.jpg
 .vite
 
 # Editor directories and files

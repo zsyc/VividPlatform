@@ -268,6 +268,28 @@ describe('validateMap', () => {
     expect(validateMap(map).errors).toEqual([])
   })
 
+  it('accepts a closed polyline whose endpoints coincide', () => {
+    const map = createEmptyMap('闭合线条')
+    map.lines = [
+      {
+        id: 'l1',
+        from: { x: 0, y: 0 },
+        to: { x: 0, y: 0 },
+        route: {
+          type: 'polyline',
+          points: [
+            { x: 10, y: 0 },
+            { x: 10, y: 10 },
+          ],
+        },
+      },
+    ]
+    const result = validateMap(map)
+    expect(
+      result.warnings.some((item) => item.code === 'zero-length-line'),
+    ).toBe(false)
+  })
+
   it('reports an invalid dash field', () => {
     const map = createEmptyMap('线条地图')
     map.lines = [

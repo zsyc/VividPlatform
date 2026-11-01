@@ -62,6 +62,7 @@ import {
 } from '../core/text'
 import { pinchViewport } from '../core/gesture'
 import type { BackgroundImage } from '../types/ui'
+import type { ExtractedCandidate } from '../types/candidate'
 import { snapLabel, snapPoint, type SnapKind } from '../core/snap'
 import { mapContentBounds } from '../core/fit'
 import {
@@ -90,6 +91,12 @@ const props = defineProps<{
   background: BackgroundImage | null
   /** 底图是否被选中（显示缩放/旋转手柄）。 */
   backgroundEditable: boolean
+  /** 非破坏性候选层；不参与正式地图数据。 */
+  candidates: ExtractedCandidate[]
+  showCandidates: boolean
+  selectedCandidateIds: string[]
+  /** 候选选项卡：右键框选只选择候选，不选择正式对象。 */
+  candidateMode: boolean
   /** 测量模式：已放置的待确认点（世界坐标），用于预览。 */
   measurePending: Point[]
   /** 测量类型：决定跟随线旁边实时显示距离还是角度。 */
@@ -109,10 +116,14 @@ const emit = defineEmits<{
   'select-line': [id: string]
   'select-measurement': [id: string]
   'clear-selection': []
+  'select-candidate': [id: string, additive: boolean]
+  'select-candidates': [ids: string[], additive: boolean]
   'cancel-connect': []
   'add-node': [x: number, y: number]
   'add-line': [x: number, y: number]
   'finish-line': []
+  'settle-line': []
+  'close-line': []
   'connect-node': [id: string]
   'measure-point': [x: number, y: number]
   'select-background': []
@@ -167,6 +178,9 @@ const emit = defineEmits<{
   'line-control-drag-start': [lineId: string, index: number]
   'line-control-drag-move': [lineId: string, index: number, x: number, y: number]
   'line-control-drag-end': []
+  'area-point-start': [nodeId: string]
+  'area-point-move': [nodeId: string, index: number, x: number, y: number]
+  'area-point-end': []
 }>()
 
 interface EdgeView {
@@ -460,6 +474,16 @@ interface ControlDrag {
   started: boolean
 }
 
+interface AreaPointDrag {
+  kind: 'area-point'
+  pointerId: number
+  nodeId: string
+  index: number
+  start: Point
+  offset: Point
+  started: boolean
+}
+
 /** 拖动裸线条的端点（长度拉伸）。 */
 interface LineEndpointDrag {
   kind: 'line-endpoint'
@@ -599,6 +623,7 @@ type DragState =
   | PanDrag
   | NodeDrag
   | ControlDrag
+  | AreaPointDrag
   | ResizeDrag
   | MarqueeDrag
   | LineEndpointDrag
@@ -685,6 +710,12 @@ const nodeViews = computed(() =>
       rotation: node.rotation ?? 0,
       pathD: shapePathD(shape, width, height, props.viewport.k, sides),
       bodyStyle: nodeStyle(node),
+      areaPointViews: isArea && Array.isArray(node.points)
+        ? node.points.map((point, index) => ({
+            index,
+            point: worldToScreen(point, props.viewport),
+          }))
+        : [],
     }
   }),
 )
@@ -1537,6 +1568,28 @@ function startControlDrag(
   capture(event.pointerId)
 }
 
+function startAreaPointDrag(
+  event: PointerEvent,
+  node: MapNode,
+  index: number,
+  point: Point,
+): void {
+  if (event.button !== 0 || !node.points?.[index]) return
+  event.preventDefault()
+  event.stopPropagation()
+  const start = clientToWorld(event)
+  drag.value = {
+    kind: 'area-point',
+    pointerId: event.pointerId,
+    nodeId: node.id,
+    index,
+    start: clientToScreen(event),
+    offset: { x: start.x - point.x, y: start.y - point.y },
+    started: false,
+  }
+  capture(event.pointerId)
+}
+
 function onResizeDown(
   event: PointerEvent,
   node: MapNode,
@@ -1576,9 +1629,25 @@ function isPlacementPress(event: PointerEvent): boolean {
   return props.mode === 'measure' || props.mode === 'line'
 }
 
+function onCandidateDown(event: PointerEvent, id: string): void {
+  if (event.button !== 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit(
+    'select-candidate',
+    id,
+    event.ctrlKey || event.metaKey || event.shiftKey,
+  )
+}
+
 function onBackgroundDown(event: PointerEvent): void {
   const placing = isPlacementPress(event)
   if (!placing && event.button === 2) {
+    if (props.mode === 'line' && props.lineDraft.length > 0) {
+      event.preventDefault()
+      emit('settle-line')
+      return
+    }
     event.preventDefault()
     startMarquee(event)
     return
@@ -1606,9 +1675,14 @@ function onBackgroundDown(event: PointerEvent): void {
 }
 
 function onSvgPointerDown(event: PointerEvent): void {
-  // 右键从任意表面开始框选；中键在任何模式、任何目标上都用于平移。
+  // 右键从任意表面开始框选；线条绘制中右键改为「放弃最后一点并落地」。
   if (isPlacementPress(event)) return
   if (event.button === 2) {
+    if (props.mode === 'line' && props.lineDraft.length > 0) {
+      event.preventDefault()
+      emit('settle-line')
+      return
+    }
     event.preventDefault()
     startMarquee(event)
     return
@@ -2209,6 +2283,22 @@ function applyPointerMove(move: PointerSnapshot): void {
     )
     return
   }
+  if (current.kind === 'area-point') {
+    if (!current.started) {
+      if (distance(screen, current.start) <= 2) return
+      current.started = true
+      emit('area-point-start', current.nodeId)
+    }
+    const target = screenToWorld(screen, props.viewport)
+    emit(
+      'area-point-move',
+      current.nodeId,
+      current.index,
+      roundCoord(target.x - current.offset.x),
+      roundCoord(target.y - current.offset.y),
+    )
+    return
+  }
 
   if (current.kind === 'measurement-point') {
     if (!current.started) {
@@ -2412,11 +2502,38 @@ function completeDrag(current: DragState, cancelled: boolean): void {
     if (!cancelled && current.started) {
       const a = screenToWorld(current.startScreen, props.viewport)
       const b = screenToWorld(current.currentScreen, props.viewport)
+      const minX = Math.min(a.x, b.x)
+      const maxX = Math.max(a.x, b.x)
+      const minY = Math.min(a.y, b.y)
+      const maxY = Math.max(a.y, b.y)
+      if (props.candidateMode) {
+        if (!props.showCandidates) {
+          emit('select-candidates', [], false)
+          return
+        }
+        const ids = props.candidates
+          .filter((candidate) => {
+            let x0 = Number.POSITIVE_INFINITY
+            let y0 = Number.POSITIVE_INFINITY
+            let x1 = Number.NEGATIVE_INFINITY
+            let y1 = Number.NEGATIVE_INFINITY
+            for (const point of candidate.worldPoints) {
+              x0 = Math.min(x0, point.x)
+              y0 = Math.min(y0, point.y)
+              x1 = Math.max(x1, point.x)
+              y1 = Math.max(y1, point.y)
+            }
+            return x1 >= minX && x0 <= maxX && y1 >= minY && y0 <= maxY
+          })
+          .map((candidate) => candidate.id)
+        emit('select-candidates', ids, current.additive)
+        return
+      }
       const result = boxSelect(props.doc, {
-        minX: Math.min(a.x, b.x),
-        maxX: Math.max(a.x, b.x),
-        minY: Math.min(a.y, b.y),
-        maxY: Math.max(a.y, b.y),
+        minX,
+        maxX,
+        minY,
+        maxY,
       }, { mode: props.mode === 'measure' ? 'measurements' : 'objects' })
       // 框里有什么就选中什么；测量模式只选测量标注。
       emit(
@@ -2432,6 +2549,10 @@ function completeDrag(current: DragState, cancelled: boolean): void {
   }
   if (current.kind === 'node') {
     if (current.started) emit('node-drag-end')
+    return
+  }
+  if (current.kind === 'area-point') {
+    if (current.started) emit('area-point-end')
     return
   }
   if (current.kind === 'resize') {
@@ -2504,7 +2625,7 @@ function onPointerCancel(event: PointerEvent): void {
 function onDoubleClick(event: MouseEvent): void {
   if (props.mode !== 'line' || props.lineDraft.length === 0) return
   event.preventDefault()
-  emit('finish-line')
+  emit('close-line')
 }
 
 /** 双指手势结束后，剩余手指抬起前不再开始新的单指拖拽。 */
@@ -2745,6 +2866,49 @@ defineExpose({ fitView, zoomBy })
         </g>
       </g>
 
+      <g
+        v-if="showCandidates && candidates.length"
+        class="candidate-layer"
+        :transform="`translate(${viewport.x} ${viewport.y}) scale(${viewport.k})`"
+      >
+        <g
+          v-for="candidate in candidates"
+          :key="candidate.id"
+          class="candidate-shape"
+          :class="[
+            `candidate-${candidate.visualClass}`,
+            { selected: selectedCandidateIds.includes(candidate.id) },
+          ]"
+          @pointerdown="onCandidateDown($event, candidate.id)"
+        >
+          <polyline
+            v-if="candidate.visualClass === 'path'"
+            :points="candidate.worldPoints.map((p) => `${p.x},${p.y}`).join(' ')"
+            fill="none"
+            stroke="#111827"
+            :stroke-width="
+              (selectedCandidateIds.includes(candidate.id) ? 3.5 : 2) /
+              viewport.k
+            "
+            stroke-dasharray="6 4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <polygon
+            v-else
+            :points="candidate.worldPoints.map((p) => `${p.x},${p.y}`).join(' ')"
+            fill="rgba(255, 255, 255, 0.8)"
+            stroke="#111827"
+            :stroke-width="
+              (selectedCandidateIds.includes(candidate.id) ? 3.5 : 2) /
+              viewport.k
+            "
+            stroke-dasharray="6 4"
+            stroke-linejoin="round"
+          />
+        </g>
+      </g>
+
       <g class="edges">
         <g v-for="view in edgeViews" :key="view.edge.id">
           <path
@@ -2875,6 +3039,7 @@ defineExpose({ fitView, zoomBy })
             selected: selectedNodeSet.has(view.node.id),
             'connect-source': view.node.id === connectStartId,
             hovered: view.node.id === hoveredNodeId,
+            'area-node': view.isArea,
           }"
           :transform="
             view.isArea
@@ -2901,6 +3066,36 @@ defineExpose({ fitView, zoomBy })
             :width="view.w + 14"
             :height="view.h + 14"
           />
+          <polygon
+            v-if="view.isArea && selectedNodeSet.has(view.node.id)"
+            class="area-selection-ring"
+            :points="view.areaPoints"
+          />
+          <g
+            v-if="view.isArea && selectedNodeSet.has(view.node.id)"
+            class="area-point-handles"
+          >
+            <circle
+              v-for="handle in view.areaPointViews"
+              :key="`area-point-${view.node.id}-${handle.index}`"
+              class="area-point-hit"
+              :cx="handle.point.x"
+              :cy="handle.point.y"
+              r="11"
+              @pointerdown="
+                startAreaPointDrag($event, view.node, handle.index, view.node.points![handle.index])
+              "
+            />
+            <circle
+              v-for="handle in view.areaPointViews"
+              :key="`area-point-dot-${view.node.id}-${handle.index}`"
+              class="area-point-dot"
+              :cx="handle.point.x"
+              :cy="handle.point.y"
+              r="4"
+              pointer-events="none"
+            />
+          </g>
           <polygon
             v-if="view.isArea"
             class="node-body"
@@ -3721,6 +3916,21 @@ defineExpose({ fitView, zoomBy })
   pointer-events: none;
 }
 
+.candidate-layer {
+  pointer-events: none;
+}
+
+.candidate-shape {
+  pointer-events: auto;
+  cursor: pointer;
+  opacity: 0.95;
+}
+
+.candidate-shape.selected {
+  opacity: 1;
+  filter: drop-shadow(0 0 2px rgba(15, 23, 42, 0.8));
+}
+
 /* 只有「移动/缩放」开关打开时才让底图参与命中，否则点击穿透到画布。 */
 .bg-layer.editable {
   pointer-events: auto;
@@ -3751,9 +3961,32 @@ defineExpose({ fitView, zoomBy })
 }
 
 .node.selected .node-body {
-  fill: #eef2ff;
   stroke: var(--accent);
   stroke-width: 2.5;
+}
+
+.node:not(.area-node).selected .node-body {
+  fill: #eef2ff;
+}
+
+.area-selection-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-dasharray: 8 4;
+  pointer-events: none;
+}
+
+.area-point-hit {
+  fill: transparent;
+  cursor: move;
+  pointer-events: all;
+}
+
+.area-point-dot {
+  fill: #fff;
+  stroke: var(--accent);
+  stroke-width: 2;
 }
 
 .node.connect-source .node-body {

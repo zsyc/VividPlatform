@@ -12,6 +12,9 @@ import MapCanvas from './components/MapCanvas.vue'
 import InspectorPanel from './components/InspectorPanel.vue'
 import ValidationPanel from './components/ValidationPanel.vue'
 import MeasurePanel from './components/MeasurePanel.vue'
+import CandidatePanel from './components/CandidatePanel.vue'
+import BackgroundPanel from './components/BackgroundPanel.vue'
+import PhotoRegisterDialog from './components/PhotoRegisterDialog.vue'
 import ToastStack from './components/ToastStack.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import type {
@@ -41,6 +44,20 @@ import type {
   ToastMessage,
   ToastTone,
 } from './types/ui'
+import type {
+  ClassAliases,
+  ExtractedCandidate,
+  PhotoRegistration,
+  SourceFingerprint,
+} from './types/candidate'
+import { detectCandidates } from './core/candidates'
+import { loadOpenCv } from './core/opencv'
+import {
+  createProfile,
+  parseProfileJson,
+  profileFilename,
+  serializeProfile,
+} from './core/profile'
 import {
   cloneMap,
   createEmptyMap,
@@ -80,7 +97,7 @@ import {
   toggleNode as toggleNodeSelection,
 } from './core/selection'
 import { validateMap, type ValidationResult } from './core/validation'
-import { parseMapJson, safeFilename, serializeMap } from './core/io'
+import { parseMapJson, ROLE_PATTERN, safeFilename, serializeMap } from './core/io'
 import {
   exportZip,
   readArchive,
@@ -129,7 +146,9 @@ const connectStartId = ref<string | null>(null)
 /** 连接模式的方向选择：默认无向；只在本次会话内记住。 */
 const connectDirected = ref(false)
 const viewport = ref<Viewport>({ x: 0, y: 0, k: 1 })
-const sidebarTab = ref<'inspector' | 'validation' | 'measure'>('inspector')
+const sidebarTab = ref<
+  'inspector' | 'background' | 'validation' | 'measure' | 'extract'
+>('inspector')
 /** 新建节点默认形状：记忆上一次使用过的形状。 */
 const defaultShape = ref<NodeShape>(loadStoredDefaultShape() ?? 'circle')
 /** 新建节点默认尺寸：记忆上一次手动调整过的宽高。 */
@@ -160,6 +179,61 @@ const backgroundImage = ref<BackgroundImage | null>(null)
 const backgroundEditable = ref(false)
 /** 导入下拉菜单开合。 */
 const importMenuOpen = ref(false)
+/** 照片配准对话框。 */
+const photoDialogOpen = ref(false)
+const pendingPhoto = ref<{
+  dataUrl: string
+  name: string
+  width: number
+  height: number
+} | null>(null)
+const photoRegistration = ref<PhotoRegistration | null>(null)
+/** 非破坏性 OpenCV 候选层。 */
+const candidates = ref<ExtractedCandidate[]>([])
+const candidateVisible = ref(true)
+const colorSegmentationEnabled = ref(false)
+const selectedCandidateIds = ref<string[]>([])
+const candidateExtracting = ref(false)
+const candidateError = ref('')
+/** 当前照片原图（会话内保留；Profile 只保存配准元数据）。 */
+const photoSourceDataUrl = ref('')
+const photoFingerprint = ref<SourceFingerprint | null>(null)
+const classAliases = ref<ClassAliases>({})
+const profileFileInputRef = ref<HTMLInputElement | null>(null)
+const hasBackground = computed(() => Boolean(backgroundImage.value))
+const photoCanonicalSize = computed(() => {
+  const registration = photoRegistration.value
+  if (!registration) return null
+  return {
+    width: registration.worldWidth,
+    height: registration.worldHeight,
+  }
+})
+const profileHint = computed(() => {
+  const registration = photoRegistration.value
+  if (!registration) {
+    return '尚未记录配准；从照片校正底图后会自动记录，并可随 Profile 导出。'
+  }
+  const hash = photoFingerprint.value?.sha256?.slice(0, 12)
+  return (
+    `世界坐标 ${registration.worldWidth} × ${registration.worldHeight}` +
+    (hash ? ` · 来源指纹 ${hash}…` : '')
+  )
+})
+const photoInitialPhoto = computed(() => {
+  if (pendingPhoto.value) return pendingPhoto.value
+  const registration = photoRegistration.value
+  if (!registration || !photoSourceDataUrl.value) return null
+  return {
+    dataUrl: photoSourceDataUrl.value,
+    name: registration.sourceName,
+    width: registration.sourceWidth,
+    height: registration.sourceHeight,
+  }
+})
+const photoInitialCorners = computed(() =>
+  pendingPhoto.value ? null : (photoRegistration.value?.corners ?? null),
+)
 
 const undoStack = ref<BoardMap[]>([])
 const redoStack = ref<BoardMap[]>([])
@@ -513,6 +587,21 @@ watch(
   { deep: true },
 )
 
+watch(candidates, (list) => {
+  const available = new Set(list.map((candidate) => candidate.id))
+  selectedCandidateIds.value = selectedCandidateIds.value.filter((id) =>
+    available.has(id),
+  )
+})
+
+watch(
+  selection,
+  (value) => {
+    if (!isSelectionEmpty(value)) selectedCandidateIds.value = []
+  },
+  { deep: true },
+)
+
 // 离开线条模式时，未完成的草稿立即作废（不写入文档、不进入撤销栈）。
 watch(mode, (next) => {
   if (next !== 'line') lineDraftPoints.value = []
@@ -545,10 +634,22 @@ function openInspectorTab(): void {
   if (mode.value === 'measure') setMode('select')
 }
 
+function openBackgroundTab(): void {
+  commitPendingFieldEdit()
+  sidebarTab.value = 'background'
+  if (mode.value === 'measure') setMode('select')
+}
+
 function openMeasureTab(): void {
   commitPendingFieldEdit()
   sidebarTab.value = 'measure'
   setMode('measure')
+}
+
+function openCandidateTab(): void {
+  commitPendingFieldEdit()
+  sidebarTab.value = 'extract'
+  if (mode.value === 'measure') setMode('select')
 }
 
 function setMeasureType(type: MeasurementType): void {
@@ -757,6 +858,7 @@ function selectMeasurement(id: string): void {
 function clearSelection(): void {
   commitPendingFieldEdit()
   selection.value = emptySelection()
+  selectedCandidateIds.value = []
 }
 
 function cancelConnect(): void {
@@ -793,6 +895,23 @@ function finishLine(): void {
     line.route.type === 'polyline'
       ? `已添加 ${line.route.points.length + 2} 点折线线条，可继续拖控制点调整`
       : '已添加线条，可继续拖动端点 / 路线控制点调整',
+    'success',
+  )
+}
+
+/**
+ * 双击结束：自动把最后一个点连回首点，形成闭合折线。
+ */
+function finishLineClosed(): void {
+  const points = trimLineTail([...lineDraftPoints.value])
+  lineDraftPoints.value = []
+  if (points.length < 2) {
+    if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
+    return
+  }
+  const line = createLine([...points, { ...points[0] }])
+  addToast(
+    `已闭合并添加 ${line.route.points.length + 2} 点线条`,
     'success',
   )
 }
@@ -1615,8 +1734,29 @@ function createNewMap(): void {
   mode.value = 'select'
   sidebarTab.value = 'inspector'
   backgroundEditable.value = false
+  backgroundImage.value = null
+  photoRegistration.value = null
+  photoSourceDataUrl.value = ''
+  photoFingerprint.value = null
+  selectedCandidateIds.value = []
+  saveStoredBackground(null)
+  candidates.value = []
+  candidateError.value = ''
   nextTick(() => canvasRef.value?.fitView())
   addToast('已新建空白地图', 'success')
+}
+
+function onAreaPointStart(nodeId: string): void {
+  if (!findNode(doc.value, nodeId)) return
+  beginDrag()
+}
+
+function onAreaPointMove(nodeId: string, index: number, x: number, y: number): void {
+  const node = findNode(doc.value, nodeId)
+  if (!node?.points?.[index]) return
+  node.points[index] = { x, y }
+  node.x = node.points.reduce((sum, point) => sum + point.x, 0) / node.points.length
+  node.y = node.points.reduce((sum, point) => sum + point.y, 0) / node.points.length
 }
 
 function openValidation(): void {
@@ -1774,8 +1914,16 @@ function applyProject(
   if (options.background !== undefined) {
     backgroundImage.value = options.background
     backgroundEditable.value = false
+    photoRegistration.value = null
+    photoSourceDataUrl.value = ''
+    photoFingerprint.value = null
+    candidates.value = []
+    candidateError.value = ''
     reportBackgroundSave(saveStoredBackground(options.background))
   }
+  candidates.value = []
+  candidateError.value = ''
+  classAliases.value = {}
   selection.value = emptySelection()
   connectStartId.value = null
   mode.value = 'select'
@@ -1867,10 +2015,14 @@ async function onBackgroundFileChange(event: Event): Promise<void> {
   try {
     const dataUrl = await readFileAsDataUrl(file)
     const { width, height } = await readImageSize(dataUrl)
-    backgroundImage.value = { dataUrl, width, height, name: file.name }
-    const error = saveStoredBackground(backgroundImage.value)
-    reportBackgroundSave(error)
-    if (!error) addToast(`已导入底图：${file.name}`, 'success')
+    pendingPhoto.value = {
+      dataUrl,
+      name: file.name,
+      width,
+      height,
+    }
+    importMenuOpen.value = false
+    photoDialogOpen.value = true
   } catch (error) {
     addToast(
       `导入底图失败：${error instanceof Error ? error.message : String(error)}`,
@@ -1879,11 +2031,424 @@ async function onBackgroundFileChange(event: Event): Promise<void> {
   }
 }
 
+function closePhotoDialog(): void {
+  photoDialogOpen.value = false
+  pendingPhoto.value = null
+}
+
+function applyRawBackground(payload: {
+  dataUrl: string
+  width: number
+  height: number
+  name: string
+  sourceDataUrl: string
+}): void {
+  backgroundImage.value = {
+    dataUrl: payload.dataUrl,
+    width: payload.width,
+    height: payload.height,
+    name: payload.name,
+  }
+  photoRegistration.value = null
+  photoSourceDataUrl.value = ''
+  photoFingerprint.value = null
+  candidates.value = []
+  candidateError.value = ''
+  classAliases.value = {}
+  backgroundEditable.value = false
+  pendingPhoto.value = null
+  photoDialogOpen.value = false
+  sidebarTab.value = 'background'
+  const error = saveStoredBackground(backgroundImage.value)
+  reportBackgroundSave(error)
+  nextTick(() => canvasRef.value?.fitView())
+  if (!error) addToast(`已导入底图：${payload.name}`, 'success')
+}
+
 function clearBackground(): void {
   backgroundImage.value = null
   backgroundEditable.value = false
+  candidates.value = []
+  candidateError.value = ''
+  photoRegistration.value = null
+  photoSourceDataUrl.value = ''
+  photoFingerprint.value = null
+  classAliases.value = {}
   saveStoredBackground(null)
   addToast('已移除底图', 'info')
+}
+
+function openPhotoDialog(): void {
+  commitPendingFieldEdit()
+  importMenuOpen.value = false
+  photoDialogOpen.value = true
+}
+
+function onPhotoApplied(payload: {
+  dataUrl: string
+  width: number
+  height: number
+  name: string
+  sourceDataUrl: string
+  fingerprint: SourceFingerprint
+  registration: PhotoRegistration
+}): void {
+  const previousFingerprint = photoFingerprint.value
+  backgroundImage.value = {
+    dataUrl: payload.dataUrl,
+    x: 0,
+    y: 0,
+    width: payload.width,
+    height: payload.height,
+    name: payload.name,
+  }
+  photoRegistration.value = payload.registration
+  photoSourceDataUrl.value = payload.sourceDataUrl
+  photoFingerprint.value = payload.fingerprint
+  pendingPhoto.value = null
+  candidates.value = []
+  candidateError.value = ''
+  backgroundEditable.value = false
+  photoDialogOpen.value = false
+  sidebarTab.value = 'background'
+  reportBackgroundSave(saveStoredBackground(backgroundImage.value))
+  nextTick(() => canvasRef.value?.fitView())
+  const samePhoto =
+    previousFingerprint?.sha256 &&
+    payload.fingerprint.sha256 &&
+    previousFingerprint.sha256 === payload.fingerprint.sha256
+  addToast(
+    samePhoto
+      ? '照片已重新校正（与 Profile 记录的来源相同），现有对象位置保持不变'
+      : '照片已校正并设为底图，接下来可以提取元素',
+    'success',
+  )
+}
+
+async function runCandidateExtraction(): Promise<void> {
+  const background = backgroundImage.value
+  if (!background || candidateExtracting.value) {
+    if (!background) addToast('请先导入底图或从照片校正底图', 'warning')
+    return
+  }
+  candidateExtracting.value = true
+  candidateError.value = ''
+  try {
+    const cv = await loadOpenCv()
+    const detected = await detectCandidates(
+      background.dataUrl,
+      background,
+      cv as unknown as Record<string, any>,
+      colorSegmentationEnabled.value,
+    )
+    candidates.value = detected
+    selectedCandidateIds.value = []
+    candidateVisible.value = true
+    sidebarTab.value = 'extract'
+    addToast(
+      detected.length
+        ? `已生成 ${detected.length} 个候选；接受后会变成普通编辑器对象`
+        : '没有找到候选；可以换一张底图或稍后调整识别参数',
+      detected.length ? 'success' : 'warning',
+    )
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    candidateError.value = message
+    addToast(`元素提取失败：${message}`, 'error')
+  } finally {
+    candidateExtracting.value = false
+  }
+}
+
+function clearCandidates(): void {
+  candidates.value = []
+  candidateError.value = ''
+  selectedCandidateIds.value = []
+}
+
+function rejectCandidate(id: string): void {
+  candidates.value = candidates.value.filter((item) => item.id !== id)
+  selectedCandidateIds.value = selectedCandidateIds.value.filter(
+    (candidateId) => candidateId !== id,
+  )
+}
+
+function rejectSelectedCandidates(): void {
+  if (selectedCandidateIds.value.length === 0) return
+  const selected = new Set(selectedCandidateIds.value)
+  candidates.value = candidates.value.filter((item) => !selected.has(item.id))
+  selectedCandidateIds.value = []
+  addToast(`已丢弃 ${selected.size} 个候选`, 'info')
+}
+
+function toggleCandidateVisibility(): void {
+  candidateVisible.value = !candidateVisible.value
+}
+
+function setClassAlias(
+  cls: keyof ClassAliases,
+  value: string,
+): void {
+  const trimmed = value.trim().slice(0, 32)
+  const next = { ...classAliases.value }
+  if (trimmed) next[cls] = trimmed
+  else delete next[cls]
+  classAliases.value = next
+}
+
+function boundsOfPoints(points: Point[]) {
+  const xs = points.map((point) => point.x)
+  const ys = points.map((point) => point.y)
+  const x = Math.min(...xs)
+  const y = Math.min(...ys)
+  return {
+    x,
+    y,
+    width: Math.max(...xs) - x,
+    height: Math.max(...ys) - y,
+  }
+}
+
+function candidateSemantics(candidate: ExtractedCandidate): {
+  role?: string
+  props: Record<string, string>
+  status: 'accepted'
+  confidence: number
+  source: { method: 'cv' }
+} {
+  const alias = classAliases.value[candidate.visualClass]?.trim() ?? ''
+  const props: Record<string, string> = {
+    visualClass: candidate.visualClass,
+  }
+  if (alias) props.classAlias = alias
+  return {
+    // Aliases are free text; only pattern-safe aliases can double as role.
+    ...(alias && ROLE_PATTERN.test(alias) ? { role: alias } : {}),
+    props,
+    status: 'accepted',
+    confidence: candidate.confidence,
+    source: { method: 'cv' },
+  }
+}
+
+function invertedHex(color: string | undefined): string {
+  if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return '#111827'
+  const value = Number.parseInt(color.slice(1), 16)
+  return `#${(0xffffff ^ value).toString(16).padStart(6, '0')}`
+}
+
+function acceptCandidates(ids: string[]): void {
+  const selected = new Set(ids)
+  const accepted = candidates.value.filter((item) => selected.has(item.id))
+  if (accepted.length === 0) return
+  const newNodeIds: string[] = []
+  const newLineIds: string[] = []
+  transact(() => {
+    for (const candidate of accepted) {
+      if (candidate.worldPoints.length < 2) continue
+      if (candidate.visualClass === 'path') {
+        const first = candidate.worldPoints[0]
+        const last = candidate.worldPoints[candidate.worldPoints.length - 1]
+        const middle = candidate.worldPoints.slice(1, -1)
+        const line: MapLine = {
+          id: makeId('line'),
+          from: { ...first },
+          to: { ...last },
+          route: {
+            type: middle.length ? 'polyline' : 'straight',
+            points: middle.map((point) => ({ ...point })),
+          },
+          color: '#ffffff',
+          width: 2,
+          opacity: 0.6,
+          ...candidateSemantics(candidate),
+        }
+        doc.value.lines.push(line)
+        newLineIds.push(line.id)
+        continue
+      }
+
+      const bounds = boundsOfPoints(candidate.worldPoints)
+      const isArea =
+        candidate.visualClass === 'frame' || candidate.visualClass === 'region'
+      const elementColor = '#ffffff'
+      const outlineColor = invertedHex(candidate.color)
+      if (isArea && candidate.worldPoints.length >= 3) {
+        const node: MapNode = {
+          id: makeId('node'),
+          label: nextNodeLabel(doc.value.nodes),
+          x: bounds.x + bounds.width / 2,
+          y: bounds.y + bounds.height / 2,
+          primitive: 'area',
+          points: candidate.worldPoints.map((point) => ({ ...point })),
+          color: elementColor,
+          opacity: 0.5,
+          stroke: outlineColor,
+          showStroke: true,
+          ...candidateSemantics(candidate),
+        }
+        doc.value.nodes.push(node)
+        newNodeIds.push(node.id)
+      } else {
+        const shape =
+          candidate.shapeHint === 'circle' ? 'circle' : 'rect'
+        const spotWidth =
+          shape === 'circle'
+            ? Math.max(bounds.width, bounds.height)
+            : bounds.width
+        const spotHeight =
+          shape === 'circle'
+            ? Math.max(bounds.width, bounds.height)
+            : bounds.height
+        const node: MapNode = {
+          id: makeId('node'),
+          label: nextNodeLabel(doc.value.nodes),
+          x: bounds.x + bounds.width / 2,
+          y: bounds.y + bounds.height / 2,
+          shape,
+          width: Math.max(8, spotWidth),
+          height: Math.max(8, spotHeight),
+          color: elementColor,
+          opacity: 0.6,
+          stroke: outlineColor,
+          showStroke: true,
+          ...candidateSemantics(candidate),
+        }
+        doc.value.nodes.push(node)
+        newNodeIds.push(node.id)
+      }
+    }
+  })
+  candidates.value = candidates.value.filter((item) => !selected.has(item.id))
+  selectedCandidateIds.value = []
+  selection.value = {
+    nodes: newNodeIds,
+    edges: [],
+    lines: newLineIds,
+    measurements: [],
+  }
+  addToast(
+    `已接受 ${accepted.length} 个候选；现在可以用现有工具修正`,
+    'success',
+  )
+}
+
+function acceptCandidate(id: string): void {
+  acceptCandidates([id])
+}
+
+function selectCandidate(id: string, additive = false): void {
+  if (!candidates.value.some((candidate) => candidate.id === id)) return
+  if (additive) {
+    selectedCandidateIds.value = selectedCandidateIds.value.includes(id)
+      ? selectedCandidateIds.value.filter((candidateId) => candidateId !== id)
+      : [...selectedCandidateIds.value, id]
+  } else {
+    selectedCandidateIds.value = [id]
+  }
+  if (selectedCandidateIds.value.length > 0) {
+    selection.value = emptySelection()
+    sidebarTab.value = 'extract'
+  }
+}
+
+function selectCandidates(ids: string[], additive = false): void {
+  const available = new Set(candidates.value.map((candidate) => candidate.id))
+  const valid = ids.filter((id) => available.has(id))
+  if (additive) {
+    const next = new Set(selectedCandidateIds.value)
+    for (const id of valid) next.add(id)
+    selectedCandidateIds.value = [...next]
+  } else {
+    selectedCandidateIds.value = valid
+    selection.value = emptySelection()
+  }
+  if (selectedCandidateIds.value.length > 0) {
+    selection.value = emptySelection()
+    sidebarTab.value = 'extract'
+  }
+}
+
+function acceptSelectedCandidates(): void {
+  acceptCandidates([...selectedCandidateIds.value])
+}
+
+function acceptAllCandidates(): void {
+  acceptCandidates(candidates.value.map((item) => item.id))
+}
+
+function exportProfile(): void {
+  const profile = createProfile(
+    cloneMap(doc.value),
+    photoRegistration.value,
+    photoFingerprint.value,
+    classAliases.value,
+    doc.value.title,
+  )
+  downloadBlob(
+    new Blob([serializeProfile(profile)], {
+      type: 'application/json;charset=utf-8',
+    }),
+    profileFilename(profile.name),
+  )
+  addToast('已导出 Profile（世界坐标 + 配准 + 来源指纹 + 类别别名）', 'success')
+}
+
+function triggerProfileImport(): void {
+  importMenuOpen.value = false
+  profileFileInputRef.value?.click()
+}
+
+async function onProfileFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  let text: string
+  try {
+    text = await file.text()
+  } catch (error) {
+    addToast(
+      `读取 Profile 失败：${error instanceof Error ? error.message : String(error)}`,
+      'error',
+    )
+    return
+  }
+  const result = parseProfileJson(text)
+  if (!result.ok) {
+    showImportErrors(result.errors)
+    addToast('Profile 导入失败，当前地图未改变', 'error')
+    return
+  }
+  applyProject(result.profile.map, { warnings: [] })
+  photoRegistration.value = result.profile.registration
+  photoFingerprint.value = result.profile.sourceFingerprint
+  photoSourceDataUrl.value = ''
+  classAliases.value = { ...result.profile.classAliases }
+  sidebarTab.value = 'extract'
+  const registration = result.profile.registration
+  addToast(
+    `已导入 Profile：${result.profile.map.nodes.length} 个节点、${result.profile.map.lines.length} 条线条`,
+    'success',
+  )
+  if (registration) {
+    addToast(
+      `Profile 坐标系 ${registration.worldWidth} × ${registration.worldHeight}；` +
+        '导入新照片时会按这个尺寸校正，现有对象自动对齐',
+      'info',
+    )
+    const current = backgroundImage.value
+    if (
+      current &&
+      (Math.abs(current.width - registration.worldWidth) > 1 ||
+        Math.abs(current.height - registration.worldHeight) > 1)
+    ) {
+      addToast(
+        '当前底图尺寸与 Profile 坐标系不一致；请用「从照片校正底图」重新导入照片',
+        'warning',
+      )
+    }
+  }
 }
 
 function toggleBackgroundEditable(): void {
@@ -1951,22 +2516,14 @@ function reportBackgroundSave(error: string | null): void {
   addToast(error, 'warning')
 }
 
-function setBackgroundOpacity(event: Event): void {
+function updateBackgroundOpacity(value: number): void {
   if (!backgroundImage.value) return
-  backgroundImage.value.opacity = clamp(
-    Number((event.target as HTMLInputElement).value) / 100,
-    0,
-    1,
-  )
+  backgroundImage.value.opacity = clamp(value / 100, 0, 1)
 }
 
-function setBackgroundSaturation(event: Event): void {
+function updateBackgroundSaturation(value: number): void {
   if (!backgroundImage.value) return
-  backgroundImage.value.saturation = clamp(
-    Number((event.target as HTMLInputElement).value),
-    0,
-    200,
-  )
+  backgroundImage.value.saturation = clamp(value, 0, 200)
 }
 
 function resizeBackground(
@@ -2189,6 +2746,12 @@ function onKeyDown(event: KeyboardEvent): void {
     if (!isSelectionEmpty(selection.value)) {
       event.preventDefault()
       deleteSelection()
+      return
+    }
+    if (selectedCandidateIds.value.length > 0) {
+      event.preventDefault()
+      rejectSelectedCandidates()
+      return
     }
     return
   }
@@ -2363,7 +2926,7 @@ onBeforeUnmount(() => {
             type="button"
             class="tool-button"
             :class="{ open: importMenuOpen }"
-            title="导入棋盘 JSON / zip，或导入底图"
+            title="导入棋盘 JSON / zip、Profile，或导入底图"
             @click.stop="importMenuOpen = !importMenuOpen"
           >
             <span class="tool-glyph" aria-hidden="true">▾</span>导入
@@ -2373,10 +2936,29 @@ onBeforeUnmount(() => {
               导入棋盘 JSON（.json / .zip）
             </button>
             <button type="button" @click="triggerBackgroundImport">
-              导入底图（图片）
+              导入底图 / 照片（四角校正）
+            </button>
+            <button type="button" @click="triggerProfileImport">
+              导入 Profile（.profile.json）
             </button>
           </div>
         </div>
+        <button
+          type="button"
+          class="tool-button validate-button"
+          :title="
+            hasBackground
+              ? '用本地 OpenCV 从底图提取元素候选'
+              : '先导入底图或从照片校正底图'
+          "
+          :disabled="!hasBackground"
+          @click="openCandidateTab"
+        >
+          提取
+          <span v-if="candidates.length" class="issue-badge candidate">
+            {{ candidates.length }}
+          </span>
+        </button>
         <button type="button" class="tool-button" @click="exportMap">
           导出
         </button>
@@ -2416,6 +2998,10 @@ onBeforeUnmount(() => {
           :create-on-empty="createOnEmpty"
           :background="backgroundImage"
           :background-editable="backgroundEditable"
+          :candidates="candidates"
+          :show-candidates="candidateVisible"
+          :selected-candidate-ids="selectedCandidateIds"
+          :candidate-mode="sidebarTab === 'extract'"
           :measure-pending="measurePending"
           :measure-type="measureType"
           :line-draft="lineDraftPoints"
@@ -2428,10 +3014,14 @@ onBeforeUnmount(() => {
           @select-line="selectLine"
           @select-measurement="selectMeasurement"
           @clear-selection="clearSelection"
+          @select-candidate="selectCandidate"
+          @select-candidates="selectCandidates"
           @cancel-connect="cancelConnect"
           @add-node="addNodeAt"
           @add-line="onAddLine"
           @finish-line="finishLine"
+          @settle-line="settleLine"
+          @close-line="finishLineClosed"
           @connect-node="connectNode"
           @measure-point="onMeasurePoint"
           @text-drag-start="onTextDragStart"
@@ -2483,6 +3073,9 @@ onBeforeUnmount(() => {
           @line-control-drag-start="onLineControlDragStart"
           @line-control-drag-move="moveLineControlPoint"
           @line-control-drag-end="endDrag"
+          @area-point-start="onAreaPointStart"
+          @area-point-move="onAreaPointMove"
+          @area-point-end="endDrag"
         />
 
         <div v-if="mode === 'connect'" class="connect-banner">
@@ -2537,102 +3130,7 @@ onBeforeUnmount(() => {
             <span><strong>{{ doc.edges.length }}</strong> 连接</span>
             <span class="schema">schema v{{ SCHEMA_VERSION }}</span>
           </div>
-          <div v-if="backgroundImage" class="bg-panel">
-            <div class="bg-indicator">
-              <span class="bg-dot" aria-hidden="true"></span>
-              <span class="bg-name" :title="backgroundImage.name">
-                {{ backgroundImage.name }}
-              </span>
-              <button
-                type="button"
-                class="bg-move-toggle"
-                :class="{ active: backgroundEditable }"
-                :aria-pressed="backgroundEditable"
-                :title="
-                  backgroundEditable
-                    ? '底图可编辑：在画布上拖动底图移动、拖 8 个手柄缩放、拖上边中点外侧的圆形标记旋转（再点一次锁定）'
-                    : '底图已锁定：不会被误拖动；透明度 / 饱和度仍可调（点一下解锁）'
-                "
-                @click="toggleBackgroundEditable"
-              >
-                <span>移动/缩放</span>
-                <span class="snap-switch" aria-hidden="true"><i></i></span>
-              </button>
-              <button
-                type="button"
-                class="bg-remove"
-                title="移除底图"
-                @click="clearBackground"
-              >
-                ×
-              </button>
-            </div>
-            <label class="bg-opacity">
-              <span>透明度 {{ Math.round((backgroundImage.opacity ?? 1) * 100) }}%</span>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                :value="Math.round((backgroundImage.opacity ?? 1) * 100)"
-                @input="setBackgroundOpacity"
-                @change="saveBackgroundNow"
-              />
-            </label>
-            <label class="bg-opacity">
-              <span>饱和度 {{ Math.round(backgroundImage.saturation ?? 100) }}%</span>
-              <input
-                type="range"
-                min="0"
-                max="200"
-                step="1"
-                :value="Math.round(backgroundImage.saturation ?? 100)"
-                @input="setBackgroundSaturation"
-                @change="saveBackgroundNow"
-              />
-            </label>
-            <div class="bg-tools">
-              <button
-                type="button"
-                class="bg-tool"
-                :class="{ active: backgroundImage.pixelated }"
-                :aria-pressed="!!backgroundImage.pixelated"
-                title="像素风：放大或单向拉伸时保持方块硬边，不做模糊插值。适合低分辨率像素棋盘；关闭后按浏览器默认平滑缩放。"
-                @click="toggleBackgroundPixelated"
-              >
-                <span class="bg-tool-badge" aria-hidden="true">!</span>
-                <span>像素风</span>
-                <span class="snap-switch" aria-hidden="true"><i></i></span>
-              </button>
-              <button
-                type="button"
-                class="bg-tool"
-                title="宽度不变，按原图宽高比重算高度，中心保持不动"
-                @click="restoreBackgroundAspect"
-              >
-                恢复原比例
-              </button>
-            </div>
-            <p class="bg-tool-note">
-              <span class="bg-tool-badge" aria-hidden="true">!</span>
-              <span>
-                像素风开启后，放大或单向拉伸都不会被插值糊掉（保留方块边缘）；关闭则使用浏览器默认的平滑缩放。误拉伸了图，用「恢复原比例」一键拉回。
-              </span>
-            </p>
-            <p class="bg-hint">
-              底图固定在最底层。开关打开后：拖底图本体可移动、拖 8 个手柄缩放（四角等比、四边单向伸缩，按住 Shift 保持原比例）、拖上边中点外侧的圆形标记旋转；关闭后底图锁定，点击会穿透到画布（透明度 / 饱和度始终可调）。
-            </p>
-            <button
-              type="button"
-              class="bg-delete block"
-              title="删除底图"
-              @click="clearBackground"
-            >
-              删除底图
-            </button>
-          </div>
         </div>
-
         <div class="sidebar-tabs" role="tablist" aria-label="侧栏">
           <button
             type="button"
@@ -2642,6 +3140,15 @@ onBeforeUnmount(() => {
             @click="openInspectorTab"
           >
             属性
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="sidebarTab === 'background'"
+            :class="{ active: sidebarTab === 'background' }"
+            @click="openBackgroundTab"
+          >
+            底图
           </button>
           <button
             type="button"
@@ -2671,11 +3178,37 @@ onBeforeUnmount(() => {
           >
             测量
           </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="sidebarTab === 'extract'"
+            :class="{ active: sidebarTab === 'extract' }"
+            @click="openCandidateTab"
+          >
+            候选
+            <span v-if="candidates.length" class="tab-badge candidate">{{
+              candidates.length
+            }}</span>
+          </button>
         </div>
 
         <div class="sidebar-body">
+          <BackgroundPanel
+            v-if="sidebarTab === 'background'"
+            :background="backgroundImage"
+            :editable="backgroundEditable"
+            @import-background="triggerBackgroundImport"
+            @recalibrate="openPhotoDialog"
+            @remove="clearBackground"
+            @toggle-editable="toggleBackgroundEditable"
+            @opacity="updateBackgroundOpacity"
+            @saturation="updateBackgroundSaturation"
+            @toggle-pixelated="toggleBackgroundPixelated"
+            @restore-aspect="restoreBackgroundAspect"
+            @save="saveBackgroundNow"
+          />
           <InspectorPanel
-            v-if="sidebarTab === 'inspector'"
+            v-else-if="sidebarTab === 'inspector'"
             :doc="doc"
             :selection="selection"
             @field-focus="beginFieldEdit"
@@ -2721,6 +3254,32 @@ onBeforeUnmount(() => {
             @set-type="setMeasureType"
             @clear-pending="clearMeasurePending"
             @delete-selected="deleteSelectedMeasurement"
+          />
+          <CandidatePanel
+            v-else-if="sidebarTab === 'extract'"
+            :candidates="candidates"
+            :extracting="candidateExtracting"
+            :has-background="hasBackground"
+            :background-name="backgroundImage?.name ?? ''"
+            :visible="candidateVisible"
+            :error="candidateError"
+            :aliases="classAliases"
+            :profile-hint="profileHint"
+            :selected-ids="selectedCandidateIds"
+            :color-segmentation="colorSegmentationEnabled"
+            @run="runCandidateExtraction"
+            @clear="clearCandidates"
+            @toggle-visible="toggleCandidateVisibility"
+            @select="selectCandidate"
+            @accept-selected="acceptSelectedCandidates"
+            @reject-selected="rejectSelectedCandidates"
+            @accept="acceptCandidate"
+            @reject="rejectCandidate"
+            @accept-all="acceptAllCandidates"
+            @remove-all="clearCandidates"
+            @export-profile="exportProfile"
+            @set-alias="setClassAlias"
+            @toggle-color-segmentation="colorSegmentationEnabled = !colorSegmentationEnabled"
           />
         </div>
       </aside>
@@ -2778,6 +3337,23 @@ onBeforeUnmount(() => {
       accept="image/*"
       hidden
       @change="onBackgroundFileChange"
+    />
+    <input
+      ref="profileFileInputRef"
+      type="file"
+      accept=".json,application/json"
+      hidden
+      @change="onProfileFileChange"
+    />
+
+    <PhotoRegisterDialog
+      v-if="photoDialogOpen"
+      :canonical-size="photoCanonicalSize"
+      :initial-photo="photoInitialPhoto"
+      :initial-corners="photoInitialCorners"
+      @close="closePhotoDialog"
+      @apply="onPhotoApplied"
+      @apply-raw="applyRawBackground"
     />
 
     <ToastStack :toasts="toasts" @dismiss="dismissToast" />
@@ -3307,6 +3883,23 @@ onBeforeUnmount(() => {
   line-height: 1;
   padding: 0 0.2rem;
   cursor: pointer;
+}
+
+.bg-recalibrate {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  padding: 0.15rem 0.3rem;
+  cursor: pointer;
+}
+
+.bg-recalibrate:hover {
+  border-color: var(--accent);
+  color: var(--accent-dark);
 }
 
 .bg-remove:hover {

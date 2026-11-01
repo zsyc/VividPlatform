@@ -836,7 +836,8 @@ export function validateMap(map: BoardMap): ValidationResult {
       isFiniteNumber(line.to.x) &&
       isFiniteNumber(line.to.y) &&
       line.from.x === line.to.x &&
-      line.from.y === line.to.y
+      line.from.y === line.to.y &&
+      line.route.points.length === 0
     ) {
       add('warning', 'zero-length-line', `线条 ${line.id} 的两个端点重合。`)
     }
