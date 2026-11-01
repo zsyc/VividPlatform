@@ -3,13 +3,17 @@ import { computed } from 'vue'
 import {
   CANDIDATE_CLASSES,
   CANDIDATE_COLORS,
+  CANDIDATE_SHAPES,
   type CandidateClass,
+  type CandidateFilters,
+  type CandidateShape,
   type ClassAliases,
   type ExtractedCandidate,
 } from '../types/candidate'
 
 const props = defineProps<{
   candidates: ExtractedCandidate[]
+  totalCount: number
   extracting: boolean
   hasBackground: boolean
   backgroundName: string
@@ -19,6 +23,10 @@ const props = defineProps<{
   profileHint: string
   selectedIds: string[]
   colorSegmentation: boolean
+  extractShapes: CandidateShape[]
+  extractElements: boolean
+  extractPaths: boolean
+  filters: CandidateFilters
 }>()
 
 const emit = defineEmits<{
@@ -35,6 +43,12 @@ const emit = defineEmits<{
   exportProfile: []
   setAlias: [cls: CandidateClass, value: string]
   toggleColorSegmentation: []
+  toggleExtractShape: [shape: CandidateShape]
+  toggleExtractElements: []
+  toggleExtractPaths: []
+  toggleFilterShape: [shape: CandidateShape]
+  toggleFilterKind: [kind: 'element' | 'path']
+  updateFilters: [patch: Partial<CandidateFilters>]
 }>()
 
 const selectedCandidates = computed(() => {
@@ -63,6 +77,36 @@ function label(value: CandidateClass): string {
     region: '区域',
   }[value]
 }
+
+function shapeLabel(value: CandidateShape): string {
+  return {
+    rectangle: '矩形',
+    'rounded-rectangle': '圆角矩形',
+    circle: '圆',
+    ellipse: '椭圆',
+    semicircle: '半圆',
+    polygon: '多边形',
+    irregular: '不规则',
+  }[value]
+}
+
+function setFilterNumber(
+  field: 'minArea' | 'maxArea' | 'minAspect' | 'maxAspect',
+  event: Event,
+): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  emit('updateFilters', { [field]: Number.isFinite(value) ? value : 0 })
+}
+
+function isPath(candidate: ExtractedCandidate): boolean {
+  return candidate.visualClass === 'path'
+}
+
+function candidateTitle(candidate: ExtractedCandidate): string {
+  return isPath(candidate)
+    ? '连线 · 开放路径'
+    : `${label(candidate.visualClass)} · ${shapeLabel(candidate.shape)}`
+}
 </script>
 
 <template>
@@ -75,14 +119,22 @@ function label(value: CandidateClass): string {
           {{ hasBackground ? backgroundName : '请先导入底图或从照片校正底图' }}
         </p>
       </div>
-      <span class="count">{{ candidates.length }}</span>
+      <span class="count">
+        {{ candidates.length }}
+        <small v-if="totalCount !== candidates.length">/{{ totalCount }}</small>
+      </span>
     </header>
 
     <div class="actions">
       <button
         type="button"
         class="button primary"
-        :disabled="!hasBackground || extracting"
+        :disabled="
+          !hasBackground ||
+          extracting ||
+          (!extractElements && !extractPaths) ||
+          (extractElements && extractShapes.length === 0)
+        "
         @click="emit('run')"
       >
         {{ extracting ? '识别中…' : candidates.length ? '重新提取' : '开始提取' }}
@@ -96,6 +148,48 @@ function label(value: CandidateClass): string {
         清空
       </button>
     </div>
+
+    <div class="kind-toggles">
+      <label class="kind-toggle">
+        <input
+          type="checkbox"
+          :checked="extractElements"
+          @change="emit('toggleExtractElements')"
+        />
+        封闭元素
+      </label>
+      <label class="kind-toggle">
+        <input
+          type="checkbox"
+          :checked="extractPaths"
+          @change="emit('toggleExtractPaths')"
+        />
+        开放路径 / 水流
+      </label>
+    </div>
+
+    <details class="shape-config" open>
+      <summary>
+        提取形状偏好
+        <span>{{ extractShapes.length }} / {{ CANDIDATE_SHAPES.length }}</span>
+      </summary>
+      <div class="chip-grid" :class="{ disabled: !extractElements }">
+        <button
+          v-for="shape in CANDIDATE_SHAPES"
+          :key="`extract-${shape}`"
+          type="button"
+          class="shape-chip"
+          :class="{ active: extractShapes.includes(shape) }"
+          :disabled="!extractElements"
+          @click="emit('toggleExtractShape', shape)"
+        >
+          {{ shapeLabel(shape) }}
+        </button>
+      </div>
+      <p class="config-note">
+        只生成勾选形状的封闭元素；路径候选使用独立检测，不受形状勾选影响。
+      </p>
+    </details>
 
     <div class="toggles">
       <label class="toggle">
@@ -153,6 +247,9 @@ function label(value: CandidateClass): string {
 
     <div v-if="candidates.length === 0" class="empty">
       <p v-if="!hasBackground">先导入一张棋盘底图，再运行提取。</p>
+      <p v-else-if="totalCount > 0">
+        当前过滤条件没有匹配候选。放宽形状、置信度、面积或长宽比即可恢复。
+      </p>
       <p v-else>还没有候选。点击「开始提取」让 OpenCV 生成可审查的候选。</p>
       <p class="empty-note">
         提取结果只是候选，不会自动写入地图；接受后会变成普通节点 / 区域 / 线条，
@@ -171,6 +268,105 @@ function label(value: CandidateClass): string {
           {{ label(cls) }} {{ counts[cls] }}
         </span>
       </div>
+
+      <details class="filter-config" open>
+        <summary>
+          过滤结果
+          <span>{{ candidates.length }} / {{ totalCount }}</span>
+        </summary>
+        <div class="chip-grid">
+          <button
+            type="button"
+            class="shape-chip"
+            :class="{ active: filters.kinds.includes('element') }"
+            @click="emit('toggleFilterKind', 'element')"
+          >
+            封闭元素
+          </button>
+          <button
+            type="button"
+            class="shape-chip"
+            :class="{ active: filters.kinds.includes('path') }"
+            @click="emit('toggleFilterKind', 'path')"
+          >
+            连线路径
+          </button>
+        </div>
+        <div class="chip-grid" :class="{ disabled: !filters.kinds.includes('element') }">
+          <button
+            v-for="shape in CANDIDATE_SHAPES"
+            :key="`filter-${shape}`"
+            type="button"
+            class="shape-chip"
+            :class="{ active: filters.shapes.includes(shape) }"
+            :disabled="!filters.kinds.includes('element')"
+            @click="emit('toggleFilterShape', shape)"
+          >
+            {{ shapeLabel(shape) }}
+          </button>
+        </div>
+        <label class="filter-range">
+          <span>最低置信度 {{ Math.round(filters.minConfidence * 100) }}%</span>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            :value="Math.round(filters.minConfidence * 100)"
+            @input="
+              emit('updateFilters', {
+                minConfidence:
+                  Number(($event.target as HTMLInputElement).value) / 100,
+              })
+            "
+          />
+        </label>
+        <div class="filter-numbers">
+          <label>
+            面积 ≥
+            <input
+              type="number"
+              min="0"
+              :value="filters.minArea"
+              @input="setFilterNumber('minArea', $event)"
+            />
+          </label>
+          <label>
+            面积 ≤
+            <input
+              type="number"
+              min="0"
+              :value="filters.maxArea"
+              placeholder="0=不限"
+              @input="setFilterNumber('maxArea', $event)"
+            />
+          </label>
+        </div>
+        <div class="filter-numbers">
+          <label>
+            长宽比 ≥
+            <input
+              type="number"
+              min="0"
+              step="0.1"
+              :value="filters.minAspect"
+              placeholder="0=不限"
+              @input="setFilterNumber('minAspect', $event)"
+            />
+          </label>
+          <label>
+            长宽比 ≤
+            <input
+              type="number"
+              min="0"
+              step="0.1"
+              :value="filters.maxAspect"
+              placeholder="0=不限"
+              @input="setFilterNumber('maxAspect', $event)"
+            />
+          </label>
+        </div>
+      </details>
 
       <div class="bulk-actions">
         <button type="button" class="button" @click="emit('acceptAll')">
@@ -199,9 +395,14 @@ function label(value: CandidateClass): string {
             :style="{ background: CANDIDATE_COLORS[candidate.visualClass] }"
           ></i>
           <div class="candidate-text">
-            <strong>{{ label(candidate.visualClass) }}</strong>
+            <strong>{{ candidateTitle(candidate) }}</strong>
             <span>
               {{ candidate.id }} · {{ Math.round(candidate.confidence * 100) }}%
+              <template v-if="!isPath(candidate)">
+                · 面积 {{ Math.round(candidate.area) }} · 比
+                {{ candidate.aspect.toFixed(2) }}
+              </template>
+              <template v-else> · 路径</template>
             </span>
           </div>
           <button
@@ -295,6 +496,112 @@ function label(value: CandidateClass): string {
   background: var(--surface-2);
   color: var(--muted);
   font-size: 11px;
+}
+.count small {
+  font-size: 9px;
+  margin-left: 1px;
+}
+.shape-config,
+.filter-config {
+  margin-bottom: 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  padding: 0.45rem 0.55rem;
+}
+.kind-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 0.7rem;
+  font-size: 11px;
+  color: var(--ink-2);
+}
+.kind-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.chip-grid.disabled {
+  opacity: 0.45;
+}
+.shape-config summary,
+.filter-config summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.shape-config summary span,
+.filter-config summary span {
+  color: var(--muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 0.5rem;
+}
+.shape-chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  padding: 0.22rem 0.45rem;
+  cursor: pointer;
+}
+.shape-chip:hover {
+  border-color: #94a3b8;
+}
+.shape-chip.active {
+  border-color: var(--accent);
+  background: #eef2ff;
+  color: var(--accent-dark);
+  font-weight: 600;
+}
+.config-note {
+  margin: 0.45rem 0 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.5;
+}
+.filter-range {
+  display: grid;
+  gap: 0.2rem;
+  margin-top: 0.5rem;
+  font-size: 10px;
+  color: var(--muted);
+}
+.filter-range input[type='range'] {
+  width: 100%;
+}
+.filter-numbers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 0.35rem;
+}
+.filter-numbers label {
+  display: grid;
+  gap: 0.15rem;
+  font-size: 9px;
+  color: var(--muted);
+}
+.filter-numbers input {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.2rem 0.3rem;
+  font: inherit;
+  font-size: 10px;
+  color: var(--ink);
 }
 .actions,
 .bulk-actions {

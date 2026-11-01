@@ -10,8 +10,29 @@ export const CANDIDATE_CLASSES = [
 
 export type CandidateClass = (typeof CANDIDATE_CLASSES)[number]
 
-/** Geometry hint for small candidates; area classes ignore it. */
-export type CandidateShapeHint = 'rect' | 'circle'
+/** Broad geometric families used by extraction and post-extraction filtering. */
+export const CANDIDATE_SHAPES = [
+  'rectangle',
+  'rounded-rectangle',
+  'circle',
+  'ellipse',
+  'semicircle',
+  'polygon',
+  'irregular',
+] as const
+export type CandidateShape = (typeof CANDIDATE_SHAPES)[number]
+
+export type CandidateKind = 'element' | 'path'
+
+export interface CandidateFilters {
+  kinds: CandidateKind[]
+  shapes: CandidateShape[]
+  minConfidence: number
+  minArea: number
+  maxArea: number
+  minAspect: number
+  maxAspect: number
+}
 
 export interface ExtractedCandidate {
   id: string
@@ -21,8 +42,12 @@ export interface ExtractedCandidate {
   confidence: number
   /** Sampled dominant colour of the element, as #rrggbb. */
   color?: string
-  /** Best-effort shape for spot objects. */
-  shapeHint?: CandidateShapeHint
+  /** Best-effort geometric family. */
+  shape: CandidateShape
+  /** World-space polygon area. */
+  area: number
+  /** Long side / short side of the bounding box. */
+  aspect: number
 }
 
 export interface PhotoRegistration {

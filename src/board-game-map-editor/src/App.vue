@@ -44,11 +44,14 @@ import type {
   ToastMessage,
   ToastTone,
 } from './types/ui'
-import type {
-  ClassAliases,
-  ExtractedCandidate,
-  PhotoRegistration,
-  SourceFingerprint,
+import {
+  CANDIDATE_SHAPES,
+  type CandidateFilters,
+  type CandidateShape,
+  type ClassAliases,
+  type ExtractedCandidate,
+  type PhotoRegistration,
+  type SourceFingerprint,
 } from './types/candidate'
 import { detectCandidates } from './core/candidates'
 import { loadOpenCv } from './core/opencv'
@@ -192,6 +195,18 @@ const photoRegistration = ref<PhotoRegistration | null>(null)
 const candidates = ref<ExtractedCandidate[]>([])
 const candidateVisible = ref(true)
 const colorSegmentationEnabled = ref(false)
+const extractShapes = ref<CandidateShape[]>([...CANDIDATE_SHAPES])
+const extractElements = ref(true)
+const extractPaths = ref(false)
+const candidateFilters = ref<CandidateFilters>({
+  kinds: ['element', 'path'],
+  shapes: [...CANDIDATE_SHAPES],
+  minConfidence: 0,
+  minArea: 0,
+  maxArea: 0,
+  minAspect: 0,
+  maxAspect: 0,
+})
 const selectedCandidateIds = ref<string[]>([])
 const selectedRoutePoint = ref<{
   target: 'edge' | 'line'
@@ -206,6 +221,21 @@ const photoFingerprint = ref<SourceFingerprint | null>(null)
 const classAliases = ref<ClassAliases>({})
 const profileFileInputRef = ref<HTMLInputElement | null>(null)
 const hasBackground = computed(() => Boolean(backgroundImage.value))
+const filteredCandidates = computed(() => {
+  const filters = candidateFilters.value
+  return candidates.value.filter((candidate) => {
+    const kind = candidate.visualClass === 'path' ? 'path' : 'element'
+    if (!filters.kinds.includes(kind)) return false
+    if (candidate.confidence < filters.minConfidence) return false
+    if (kind === 'path') return true
+    if (!filters.shapes.includes(candidate.shape)) return false
+    if (filters.minArea > 0 && candidate.area < filters.minArea) return false
+    if (filters.maxArea > 0 && candidate.area > filters.maxArea) return false
+    if (filters.minAspect > 0 && candidate.aspect < filters.minAspect) return false
+    if (filters.maxAspect > 0 && candidate.aspect > filters.maxAspect) return false
+    return true
+  })
+})
 const photoCanonicalSize = computed(() => {
   const registration = photoRegistration.value
   if (!registration) return null
@@ -593,6 +623,13 @@ watch(
 )
 
 watch(candidates, (list) => {
+  const available = new Set(list.map((candidate) => candidate.id))
+  selectedCandidateIds.value = selectedCandidateIds.value.filter((id) =>
+    available.has(id),
+  )
+})
+
+watch(filteredCandidates, (list) => {
   const available = new Set(list.map((candidate) => candidate.id))
   selectedCandidateIds.value = selectedCandidateIds.value.filter((id) =>
     available.has(id),
@@ -2203,6 +2240,14 @@ async function runCandidateExtraction(): Promise<void> {
     if (!background) addToast('请先导入底图或从照片校正底图', 'warning')
     return
   }
+  if (!extractElements.value && !extractPaths.value) {
+    addToast('至少选择“封闭元素”或“开放路径”', 'warning')
+    return
+  }
+  if (extractElements.value && extractShapes.value.length === 0) {
+    addToast('至少选择一种要提取的形状', 'warning')
+    return
+  }
   candidateExtracting.value = true
   candidateError.value = ''
   try {
@@ -2212,8 +2257,19 @@ async function runCandidateExtraction(): Promise<void> {
       background,
       cv as unknown as Record<string, any>,
       colorSegmentationEnabled.value,
+      extractShapes.value,
+      extractElements.value,
+      extractPaths.value,
     )
     candidates.value = detected
+    candidateFilters.value = {
+      ...candidateFilters.value,
+      kinds: [
+        ...(extractElements.value ? (['element'] as const) : []),
+        ...(extractPaths.value ? (['path'] as const) : []),
+      ],
+      shapes: [...extractShapes.value],
+    }
     selectedCandidateIds.value = []
     candidateVisible.value = true
     sidebarTab.value = 'extract'
@@ -2255,6 +2311,43 @@ function rejectSelectedCandidates(): void {
 
 function toggleCandidateVisibility(): void {
   candidateVisible.value = !candidateVisible.value
+}
+
+function toggleExtractShape(shape: CandidateShape): void {
+  const current = extractShapes.value
+  extractShapes.value = current.includes(shape)
+    ? current.filter((item) => item !== shape)
+    : [...current, shape]
+}
+
+function toggleExtractElements(): void {
+  extractElements.value = !extractElements.value
+}
+
+function toggleExtractPaths(): void {
+  extractPaths.value = !extractPaths.value
+}
+
+function toggleFilterKind(kind: 'element' | 'path'): void {
+  const current = candidateFilters.value.kinds
+  updateCandidateFilters({
+    kinds: current.includes(kind)
+      ? current.filter((item) => item !== kind)
+      : [...current, kind],
+  })
+}
+
+function updateCandidateFilters(patch: Partial<CandidateFilters>): void {
+  candidateFilters.value = { ...candidateFilters.value, ...patch }
+}
+
+function toggleFilterShape(shape: CandidateShape): void {
+  const current = candidateFilters.value.shapes
+  updateCandidateFilters({
+    shapes: current.includes(shape)
+      ? current.filter((item) => item !== shape)
+      : [...current, shape],
+  })
 }
 
 function setClassAlias(
@@ -2307,6 +2400,12 @@ function invertedHex(color: string | undefined): string {
   if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return '#111827'
   const value = Number.parseInt(color.slice(1), 16)
   return `#${(0xffffff ^ value).toString(16).padStart(6, '0')}`
+}
+
+function spotShapeFor(candidate: ExtractedCandidate): MapNode['shape'] {
+  if (candidate.shape === 'circle') return 'circle'
+  if (candidate.shape === 'ellipse') return 'ellipse'
+  return 'rect'
 }
 
 function acceptCandidates(ids: string[]): void {
@@ -2362,8 +2461,7 @@ function acceptCandidates(ids: string[]): void {
         doc.value.nodes.push(node)
         newNodeIds.push(node.id)
       } else {
-        const shape =
-          candidate.shapeHint === 'circle' ? 'circle' : 'rect'
+        const shape = spotShapeFor(candidate)
         const spotWidth =
           shape === 'circle'
             ? Math.max(bounds.width, bounds.height)
@@ -3077,7 +3175,7 @@ onBeforeUnmount(() => {
           :create-on-empty="createOnEmpty"
           :background="backgroundImage"
           :background-editable="backgroundEditable"
-          :candidates="candidates"
+          :candidates="filteredCandidates"
           :show-candidates="candidateVisible"
           :selected-candidate-ids="selectedCandidateIds"
           :candidate-mode="sidebarTab === 'extract'"
@@ -3338,7 +3436,7 @@ onBeforeUnmount(() => {
           />
           <CandidatePanel
             v-else-if="sidebarTab === 'extract'"
-            :candidates="candidates"
+            :candidates="filteredCandidates"
             :extracting="candidateExtracting"
             :has-background="hasBackground"
             :background-name="backgroundImage?.name ?? ''"
@@ -3348,9 +3446,20 @@ onBeforeUnmount(() => {
             :profile-hint="profileHint"
             :selected-ids="selectedCandidateIds"
             :color-segmentation="colorSegmentationEnabled"
+            :extract-shapes="extractShapes"
+            :extract-elements="extractElements"
+            :extract-paths="extractPaths"
+            :filters="candidateFilters"
+            :total-count="candidates.length"
             @run="runCandidateExtraction"
             @clear="clearCandidates"
             @toggle-visible="toggleCandidateVisibility"
+            @toggle-extract-shape="toggleExtractShape"
+            @toggle-extract-elements="toggleExtractElements"
+            @toggle-extract-paths="toggleExtractPaths"
+            @update-filters="updateCandidateFilters"
+            @toggle-filter-shape="toggleFilterShape"
+            @toggle-filter-kind="toggleFilterKind"
             @select="selectCandidate"
             @accept-selected="acceptSelectedCandidates"
             @reject-selected="rejectSelectedCandidates"

@@ -1,9 +1,10 @@
 ﻿import type { BackgroundImage } from '../types/ui'
 import type { Point } from '../types/map'
-import type {
-  CandidateClass,
-  CandidateShapeHint,
-  ExtractedCandidate,
+import {
+  CANDIDATE_SHAPES,
+  type CandidateClass,
+  type CandidateShape,
+  type ExtractedCandidate,
 } from '../types/candidate'
 import { rotatePoint } from './geometry'
 
@@ -214,6 +215,98 @@ function sanitizePolygon(points: Point[]): Point[] {
   return clean
 }
 
+function polygonAreaOf(points: Point[]): number {
+  let sum = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    sum += current.x * next.y - next.x * current.y
+  }
+  return Math.abs(sum) / 2
+}
+
+/**
+ * Heuristic family classification from contour geometry. Shapes are hints, not
+ * a guarantee; the panel exposes them as editable filters.
+ */
+function classifyShape(
+  vertices: number,
+  extent: number,
+  circularity: number,
+  aspect: number,
+): CandidateShape {
+  if (aspect >= 0.8 && aspect <= 1.25 && circularity >= 0.86) {
+    return 'circle'
+  }
+  if (
+    aspect >= 1.15 &&
+    aspect <= 3 &&
+    circularity >= 0.78 &&
+    extent >= 0.6
+  ) {
+    return 'ellipse'
+  }
+  if (
+    aspect >= 1.35 &&
+    aspect <= 2.6 &&
+    extent >= 0.5 &&
+    extent <= 0.74 &&
+    circularity >= 0.55 &&
+    circularity <= 0.84 &&
+    vertices <= 6
+  ) {
+    return 'semicircle'
+  }
+  if (vertices <= 5 && extent >= 0.86) {
+    return 'rectangle'
+  }
+  if (vertices >= 6 && extent >= 0.62 && extent < 0.84) {
+    return 'polygon'
+  }
+  if (extent >= 0.72 && vertices <= 10) {
+    return 'rounded-rectangle'
+  }
+  if (extent >= 0.62) {
+    return 'polygon'
+  }
+  return 'irregular'
+}
+
+function pointDistance(a: Point, b: Point): number {
+  return Math.hypot(a.x - b.x, a.y - b.y)
+}
+
+function pointSegmentDistance(point: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lengthSq = dx * dx + dy * dy
+  if (lengthSq === 0) return pointDistance(point, a)
+  const t = Math.max(
+    0,
+    Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq),
+  )
+  return pointDistance(point, { x: a.x + dx * t, y: a.y + dy * t })
+}
+
+function simplifyPolyline(points: Point[], epsilon: number): Point[] {
+  if (points.length <= 2) return points
+  let maxDistance = 0
+  let index = 0
+  const first = points[0]
+  const last = points[points.length - 1]
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const distance = pointSegmentDistance(points[i], first, last)
+    if (distance > maxDistance) {
+      maxDistance = distance
+      index = i
+    }
+  }
+  if (maxDistance <= epsilon) return [first, last]
+  const left = simplifyPolyline(points.slice(0, index + 1), epsilon)
+  const right = simplifyPolyline(points.slice(index), epsilon)
+  return [...left.slice(0, -1), ...right]
+}
+
 /**
  * Share of the bounding box covered by its most common coarse colour.
  * Filled areas score high; outlines and printed line art score low.
@@ -281,6 +374,9 @@ export async function detectCandidates(
   background: BackgroundImage,
   cv: CvLike,
   enableColorSegmentation = false,
+  enabledShapes: CandidateShape[] = [...CANDIDATE_SHAPES],
+  includeElements = true,
+  includePaths = false,
 ): Promise<ExtractedCandidate[]> {
   const image = await loadImage(imageSource)
   const { canvas, scale } = canvasForImage(image)
@@ -366,10 +462,13 @@ export async function detectCandidates(
               perimeter > 0
                 ? (4 * Math.PI * area) / (perimeter * perimeter)
                 : 0
-            const shapeHint: CandidateShapeHint =
-              aspect >= 0.8 && aspect <= 1.3 && circularity > 0.86
-                ? 'circle'
-                : 'rect'
+            const shape = classifyShape(
+              count,
+              extent,
+              circularity,
+              aspect,
+            )
+            if (!enabledShapes.includes(shape)) continue
             const fillRatio = dominantFillRatio(
               imageData.data,
               canvas.width,
@@ -422,7 +521,9 @@ export async function detectCandidates(
                 canvas.height,
                 rect,
               ),
-              shapeHint,
+              shape,
+              area: polygonAreaOf(worldPoints),
+              aspect,
             })
           } finally {
             approx.delete()
@@ -441,6 +542,160 @@ export async function detectCandidates(
     cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY)
     cv.GaussianBlur(gray, gray, new cv.Size(3, 3), 0)
 
+    const collectPaths = (): void => {
+      const shortSide = Math.min(canvas.width, canvas.height)
+      const pathSource = new cv.Mat()
+      const labels = new cv.Mat()
+      const stats = new cv.Mat()
+      const centroids = new cv.Mat()
+      try {
+        const topHatKernel = cv.getStructuringElement(
+          cv.MORPH_ELLIPSE,
+          new cv.Size(15, 15),
+        )
+        cv.morphologyEx(gray, pathSource, cv.MORPH_TOPHAT, topHatKernel)
+        topHatKernel.delete()
+        cv.threshold(pathSource, pathSource, 18, 255, cv.THRESH_BINARY)
+        const pathKernel = cv.getStructuringElement(
+          cv.MORPH_ELLIPSE,
+          new cv.Size(3, 3),
+        )
+        cv.morphologyEx(pathSource, pathSource, cv.MORPH_CLOSE, pathKernel)
+        pathKernel.delete()
+        cv.connectedComponentsWithStats(
+          pathSource,
+          labels,
+          stats,
+          centroids,
+          8,
+          cv.CV_32S,
+        )
+        const components: Array<{
+          label: number
+          x: number
+          y: number
+          width: number
+          height: number
+          area: number
+          aspect: number
+        }> = []
+        for (let label = 1; label < stats.rows; label += 1) {
+          const offset = label * 5
+          const x = stats.data32S[offset]
+          const y = stats.data32S[offset + 1]
+          const width = stats.data32S[offset + 2]
+          const height = stats.data32S[offset + 3]
+          const area = stats.data32S[offset + 4]
+          if (
+            area < Math.max(250, imageArea * 0.00012) ||
+            area > imageArea * 0.08 ||
+            width < 18 ||
+            height < 18
+          ) {
+            continue
+          }
+          const aspect =
+            Math.max(width, height) / Math.max(1, Math.min(width, height))
+          if (aspect < 1.8 || Math.max(width, height) < shortSide * 0.1) {
+            continue
+          }
+          components.push({ label, x, y, width, height, area, aspect })
+        }
+        components.sort((a, b) => b.area - a.area)
+        const candidates = components.slice(0, 24)
+        const minPathLength = shortSide * 0.09
+        let pathIndex = 0
+        for (const component of candidates) {
+          const chain: Point[] = []
+          const steps = 30
+          if (component.width >= component.height) {
+            for (let step = 0; step <= steps; step += 1) {
+              const x = Math.min(
+                component.x + component.width - 1,
+                component.x + Math.round((step * (component.width - 1)) / steps),
+              )
+              let sum = 0
+              let count = 0
+              for (let y = component.y; y < component.y + component.height; y += 1) {
+                if (labels.data32S[y * labels.cols + x] === component.label) {
+                  sum += y
+                  count += 1
+                }
+              }
+              if (count > 0) chain.push({ x, y: sum / count })
+            }
+          } else {
+            for (let step = 0; step <= steps; step += 1) {
+              const y = Math.min(
+                component.y + component.height - 1,
+                component.y +
+                  Math.round((step * (component.height - 1)) / steps),
+              )
+              let sum = 0
+              let count = 0
+              for (let x = component.x; x < component.x + component.width; x += 1) {
+                if (labels.data32S[y * labels.cols + x] === component.label) {
+                  sum += x
+                  count += 1
+                }
+              }
+              if (count > 0) chain.push({ x: sum / count, y })
+            }
+          }
+          const simplified = simplifyPolyline(chain, 2.5)
+          if (simplified.length < 2) continue
+          const length = simplified.reduce(
+            (sum, point, index) =>
+              index === 0 ? sum : sum + pointDistance(point, simplified[index - 1]),
+            0,
+          )
+          if (length < minPathLength) continue
+          const worldPoints = simplified.map((point) =>
+            sourcePointToWorld(
+              { x: point.x / scale, y: point.y / scale },
+              image.naturalWidth,
+              image.naturalHeight,
+              background,
+            ),
+          )
+          const first = simplified[0]
+          const last = simplified[simplified.length - 1]
+          const mid = {
+            x: (first.x + last.x) / 2,
+            y: (first.y + last.y) / 2,
+          }
+          const aspect =
+            Math.max(component.width, component.height) /
+            Math.max(1, Math.min(component.width, component.height))
+          raw.push({
+            id: '',
+            visualClass: 'path',
+            worldPoints,
+            confidence: Math.min(
+              0.72,
+              0.22 + Math.min(1, length / (shortSide / 2)) * 0.42,
+            ),
+            color: colorAt(
+              imageData.data,
+              canvas.width,
+              canvas.height,
+              mid,
+            ),
+            shape: 'irregular',
+            area: polygonAreaOf(worldPoints),
+            aspect,
+          })
+          pathIndex += 1
+          if (pathIndex >= 24) break
+        }
+      } finally {
+        pathSource.delete()
+        labels.delete()
+        stats.delete()
+        centroids.delete()
+      }
+    }
+
     // Pass 1: outlines. Closing reconnects broken printed borders.
     cv.Canny(gray, edges, 40, 110)
     const edgeKernel = cv.getStructuringElement(
@@ -449,30 +704,32 @@ export async function detectCandidates(
     )
     cv.morphologyEx(edges, edges, cv.MORPH_CLOSE, edgeKernel)
     edgeKernel.delete()
-    collect(edges, 'edge')
+    if (includeElements) collect(edges, 'edge')
 
     // Pass 2: dark/light regions. This finds large containers whose border is
     // too broken for edge tracing, without assuming where they are.
-    cv.adaptiveThreshold(
-      gray,
-      adaptive,
-      255,
-      cv.ADAPTIVE_THRESH_GAUSSIAN_C,
-      cv.THRESH_BINARY_INV,
-      31,
-      7,
-    )
-    const regionKernel = cv.getStructuringElement(
-      cv.MORPH_ELLIPSE,
-      new cv.Size(5, 5),
-    )
-    cv.morphologyEx(adaptive, adaptive, cv.MORPH_CLOSE, regionKernel)
-    regionKernel.delete()
-    collect(adaptive, 'region')
+    if (includeElements) {
+      cv.adaptiveThreshold(
+        gray,
+        adaptive,
+        255,
+        cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv.THRESH_BINARY_INV,
+        31,
+        7,
+      )
+      const regionKernel = cv.getStructuringElement(
+        cv.MORPH_ELLIPSE,
+        new cv.Size(5, 5),
+      )
+      cv.morphologyEx(adaptive, adaptive, cv.MORPH_CLOSE, regionKernel)
+      regionKernel.delete()
+      collect(adaptive, 'region')
+    }
 
     // Pass 3: colour segmentation in hue bands. It is a supplement for
     // containers whose border is too faint for the first two passes.
-    if (enableColorSegmentation) {
+    if (enableColorSegmentation && includeElements) {
       cv.cvtColor(src, hsv, cv.COLOR_RGBA2HSV)
       for (let hue = 0; hue < 180; hue += 20) {
       const low = new cv.Mat(
@@ -529,6 +786,7 @@ export async function detectCandidates(
         neutralHigh.delete()
       }
     }
+    if (includePaths) collectPaths()
   } finally {
     src.delete()
     gray.delete()
