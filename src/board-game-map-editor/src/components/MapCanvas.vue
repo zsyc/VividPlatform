@@ -97,6 +97,12 @@ const props = defineProps<{
   selectedCandidateIds: string[]
   /** 候选选项卡：右键框选只选择候选，不选择正式对象。 */
   candidateMode: boolean
+  /** 当前选中的路径角点；只对折线 / 正交线有效。 */
+  selectedRoutePoint: {
+    target: 'edge' | 'line'
+    id: string
+    index: number
+  } | null
   /** 测量模式：已放置的待确认点（世界坐标），用于预览。 */
   measurePending: Point[]
   /** 测量类型：决定跟随线旁边实时显示距离还是角度。 */
@@ -118,6 +124,7 @@ const emit = defineEmits<{
   'clear-selection': []
   'select-candidate': [id: string, additive: boolean]
   'select-candidates': [ids: string[], additive: boolean]
+  'select-control': [target: 'edge' | 'line', id: string, index: number]
   'cancel-connect': []
   'add-node': [x: number, y: number]
   'add-line': [x: number, y: number]
@@ -2054,6 +2061,9 @@ function onControlDown(
   event.preventDefault()
   const point = edge.route.points[index]
   if (!point) return
+  if (edge.route.type === 'polyline' || edge.route.type === 'orthogonal') {
+    emit('select-control', 'edge', edge.id, index)
+  }
   startControlDrag(event, 'edge', edge.id, index, point)
 }
 
@@ -2067,6 +2077,9 @@ function onLineControlDown(
   event.preventDefault()
   const point = line.route.points[index]
   if (!point) return
+  if (line.route.type === 'polyline' || line.route.type === 'orthogonal') {
+    emit('select-control', 'line', line.id, index)
+  }
   startControlDrag(event, 'line', line.id, index, point)
 }
 
@@ -3289,6 +3302,12 @@ defineExpose({ fitView, zoomBy })
           v-for="(point, index) in lineControlHandles.controls"
           :key="`${lineControlHandles.line.id}-${index}`"
           class="control"
+          :class="{
+            selected:
+              selectedRoutePoint?.target === 'line' &&
+              selectedRoutePoint.id === lineControlHandles.line.id &&
+              selectedRoutePoint.index === index,
+          }"
           @pointerdown="onLineControlDown($event, lineControlHandles.line, index)"
         >
           <circle class="control-hit" :cx="point.x" :cy="point.y" r="12" />
@@ -3480,6 +3499,12 @@ defineExpose({ fitView, zoomBy })
           v-for="(point, index) in showHandles.controls"
           :key="`${showHandles.edge.id}-${index}`"
           class="control"
+          :class="{
+            selected:
+              selectedRoutePoint?.target === 'edge' &&
+              selectedRoutePoint.id === showHandles.edge.id &&
+              selectedRoutePoint.index === index,
+          }"
           @pointerdown="
             onControlDown($event, showHandles.edge, index)
           "
@@ -4044,6 +4069,17 @@ defineExpose({ fitView, zoomBy })
 
 .control {
   cursor: grab;
+}
+
+.control.selected .control-dot {
+  fill: var(--accent);
+  stroke: #ffffff;
+  stroke-width: 2.5;
+  filter: drop-shadow(0 0 4px rgba(79, 70, 229, 0.55));
+}
+
+.control.selected .control-hit {
+  cursor: pointer;
 }
 
 .resize-overlay {

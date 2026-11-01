@@ -193,6 +193,11 @@ const candidates = ref<ExtractedCandidate[]>([])
 const candidateVisible = ref(true)
 const colorSegmentationEnabled = ref(false)
 const selectedCandidateIds = ref<string[]>([])
+const selectedRoutePoint = ref<{
+  target: 'edge' | 'line'
+  id: string
+  index: number
+} | null>(null)
 const candidateExtracting = ref(false)
 const candidateError = ref('')
 /** 当前照片原图（会话内保留；Profile 只保存配准元数据）。 */
@@ -598,6 +603,14 @@ watch(
   selection,
   (value) => {
     if (!isSelectionEmpty(value)) selectedCandidateIds.value = []
+    const point = selectedRoutePoint.value
+    if (point) {
+      const stillSelected =
+        point.target === 'edge'
+          ? value.edges.includes(point.id)
+          : value.lines.includes(point.id)
+      if (!stillSelected) selectedRoutePoint.value = null
+    }
   },
   { deep: true },
 )
@@ -859,6 +872,7 @@ function clearSelection(): void {
   commitPendingFieldEdit()
   selection.value = emptySelection()
   selectedCandidateIds.value = []
+  selectedRoutePoint.value = null
 }
 
 function cancelConnect(): void {
@@ -1194,6 +1208,7 @@ function deleteSelection(): void {
     connectStartId.value = null
   }
   selection.value = emptySelection()
+  selectedRoutePoint.value = null
   const count = nodes.length + edges.length + lines.length + measurements.length
   addToast(`已删除 ${count} 个对象`, 'success')
 }
@@ -1660,6 +1675,50 @@ function moveLineControlPoint(
   point.y = y
 }
 
+function selectRoutePoint(
+  target: 'edge' | 'line',
+  id: string,
+  index: number,
+): void {
+  const route =
+    target === 'edge'
+      ? findEdge(doc.value, id)?.route
+      : findLine(doc.value, id)?.route
+  if (!route || !route.points[index]) return
+  if (route.type !== 'polyline' && route.type !== 'orthogonal') return
+  selectedRoutePoint.value = { target, id, index }
+}
+
+/**
+ * Delete only the selected corner, then let the neighbouring points connect.
+ * Endpoints are owned by nodes / line ends, so only route waypoints are eligible.
+ */
+function deleteSelectedRoutePoint(): boolean {
+  const selected = selectedRoutePoint.value
+  if (!selected) return false
+  const route =
+    selected.target === 'edge'
+      ? findEdge(doc.value, selected.id)?.route
+      : findLine(doc.value, selected.id)?.route
+  if (!route || !route.points[selected.index]) return false
+  const targetId = selected.id
+  const target = selected.target
+  transact(() => {
+    const currentRoute =
+      target === 'edge'
+        ? findEdge(doc.value, targetId)?.route
+        : findLine(doc.value, targetId)?.route
+    if (!currentRoute) return
+    currentRoute.points.splice(selected.index, 1)
+    if (currentRoute.type === 'polyline' && currentRoute.points.length === 0) {
+      currentRoute.type = 'straight'
+    }
+  })
+  selectedRoutePoint.value = null
+  addToast('已删除角点，前后点已直接连接', 'success')
+  return true
+}
+
 /** 批量切换路线类型：每条对象各自做一次形状转换，全部记为一步。 */
 function setRouteType(
   target: 'edge' | 'line',
@@ -1686,6 +1745,12 @@ function setRouteType(
     }
   })
   if (changed === 0) return
+  if (
+    selectedRoutePoint.value?.target === target &&
+    ids.includes(selectedRoutePoint.value.id)
+  ) {
+    selectedRoutePoint.value = null
+  }
   addToast(`路线已切换为${ROUTE_NAMES[type]}`, 'success')
 }
 
@@ -1711,6 +1776,12 @@ function resetRoute(target: 'edge' | 'line', ids: string[]): void {
     }
   })
   if (changed === 0) return
+  if (
+    selectedRoutePoint.value?.target === target &&
+    ids.includes(selectedRoutePoint.value.id)
+  ) {
+    selectedRoutePoint.value = null
+  }
   addToast('已重置路线形状', 'success')
 }
 
@@ -1739,6 +1810,7 @@ function createNewMap(): void {
   photoSourceDataUrl.value = ''
   photoFingerprint.value = null
   selectedCandidateIds.value = []
+  selectedRoutePoint.value = null
   saveStoredBackground(null)
   candidates.value = []
   candidateError.value = ''
@@ -2714,6 +2786,8 @@ function onKeyDown(event: KeyboardEvent): void {
     if (lineDraftPoints.value.length > 0) {
       // 多段绘制：放弃最后一个点，并固定已经成形的线条。
       settleLine()
+    } else if (selectedRoutePoint.value) {
+      selectedRoutePoint.value = null
     } else if (connectStartId.value) {
       connectStartId.value = null
     } else if (backgroundEditable.value) {
@@ -2743,6 +2817,11 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (selectedRoutePoint.value) {
+      event.preventDefault()
+      deleteSelectedRoutePoint()
+      return
+    }
     if (!isSelectionEmpty(selection.value)) {
       event.preventDefault()
       deleteSelection()
@@ -3002,6 +3081,7 @@ onBeforeUnmount(() => {
           :show-candidates="candidateVisible"
           :selected-candidate-ids="selectedCandidateIds"
           :candidate-mode="sidebarTab === 'extract'"
+          :selected-route-point="selectedRoutePoint"
           :measure-pending="measurePending"
           :measure-type="measureType"
           :line-draft="lineDraftPoints"
@@ -3016,6 +3096,7 @@ onBeforeUnmount(() => {
           @clear-selection="clearSelection"
           @select-candidate="selectCandidate"
           @select-candidates="selectCandidates"
+          @select-control="selectRoutePoint"
           @cancel-connect="cancelConnect"
           @add-node="addNodeAt"
           @add-line="onAddLine"

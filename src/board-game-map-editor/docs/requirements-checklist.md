@@ -158,6 +158,7 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 | P22 | 接受候选后作为白色遮罩（opacity 0.6），边框取底色反色；area 选中显示顶点拖动点 | `App.acceptCandidates`、`MapCanvas.area-point-*` | 手工/headless：接受后检查样式；选中 area 后拖动顶点，points 和代表坐标同步变化 |
 | P23 | 候选多边形去重、去首尾重复点；检测到边自相交时回退到凸包，进入地图前保持简单闭合多边形 | `core/candidates.ts` 的 `sanitizePolygon` | 单元/手工：候选 SVG polygon 不自相交；导出 map 的 area points 不重复首点 |
 | P24 | 候选选项卡右键框选多个候选，Ctrl / Shift 追加；选中条支持一键「接受选中 / 丢弃选中」，Delete 丢弃整组 | `MapCanvas` 的候选 marquee、`App.selectCandidates` / `acceptSelectedCandidates` / `rejectSelectedCandidates` | headless：右键框选 5 个、一键丢弃、Ctrl 选 2 个一键接受、Delete 丢弃整组 |
+| P25 | 折线 / 正交线的中间角点可单独选中；Delete 只删除该角点并连接前后点；端点不可删；最后一角点删除后退化为直线 | `App.selectRoutePoint` / `deleteSelectedRoutePoint`、`MapCanvas` 的 `.control.selected` | headless：角点选中、删除后点数 -1 / 端点不变、最后角点变 straight、Ctrl+Z 恢复 |
 
 手工回归步骤：
 
