@@ -530,6 +530,7 @@ function undo(): void {
   }
   redoStack.value.push(cloneMap(doc.value))
   doc.value = previous
+  selectedRoutePoint.value = null
   normalizeSelection()
 }
 
@@ -543,6 +544,7 @@ function redo(): void {
   }
   undoStack.value.push(cloneMap(doc.value))
   doc.value = next
+  selectedRoutePoint.value = null
   normalizeSelection()
 }
 
@@ -1724,6 +1726,75 @@ function selectRoutePoint(
   if (!route || !route.points[index]) return
   if (route.type !== 'polyline' && route.type !== 'orthogonal') return
   selectedRoutePoint.value = { target, id, index }
+}
+
+function distanceToSegment(
+  point: Point,
+  a: Point,
+  b: Point,
+): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lengthSq = dx * dx + dy * dy
+  if (lengthSq === 0) return Math.hypot(point.x - a.x, point.y - a.y)
+  const t = Math.max(
+    0,
+    Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq),
+  )
+  return Math.hypot(point.x - (a.x + dx * t), point.y - (a.y + dy * t))
+}
+
+function insertPathPoint(
+  target: 'edge' | 'line',
+  id: string,
+  x: number,
+  y: number,
+): void {
+  const item =
+    target === 'edge' ? findEdge(doc.value, id) : findLine(doc.value, id)
+  if (!item) return
+  const route = item.route
+  if (route.type === 'bezier') {
+    addToast('贝塞尔曲线的控制柄不能作为角点插入', 'warning')
+    return
+  }
+  let from: Point
+  let to: Point
+  if (target === 'edge') {
+    const edge = item as MapEdge
+    const fromNode = findNode(doc.value, edge.from)
+    const toNode = findNode(doc.value, edge.to)
+    if (!fromNode || !toNode) return
+    from = fromNode
+    to = toNode
+  } else {
+    const line = item as MapLine
+    from = line.from
+    to = line.to
+  }
+  const vertices = [from, ...route.points, to]
+  let insertIndex = 0
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (let index = 0; index < vertices.length - 1; index += 1) {
+    const distance = distanceToSegment(
+      { x, y },
+      vertices[index],
+      vertices[index + 1],
+    )
+    if (distance < bestDistance) {
+      bestDistance = distance
+      insertIndex = index
+    }
+  }
+  transact(() => {
+    if (route.type === 'straight') route.type = 'polyline'
+    route.points.splice(insertIndex, 0, {
+      x: roundCoord(x),
+      y: roundCoord(y),
+    })
+  })
+  selectedRoutePoint.value = { target, id, index: insertIndex }
+  addToast('已插入连接点，可拖动或按 Delete 删除', 'success')
 }
 
 /**
@@ -3195,6 +3266,7 @@ onBeforeUnmount(() => {
           @select-candidate="selectCandidate"
           @select-candidates="selectCandidates"
           @select-control="selectRoutePoint"
+          @insert-path-point="insertPathPoint"
           @cancel-connect="cancelConnect"
           @add-node="addNodeAt"
           @add-line="onAddLine"

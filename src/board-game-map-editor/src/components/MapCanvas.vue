@@ -125,6 +125,12 @@ const emit = defineEmits<{
   'select-candidate': [id: string, additive: boolean]
   'select-candidates': [ids: string[], additive: boolean]
   'select-control': [target: 'edge' | 'line', id: string, index: number]
+  'insert-path-point': [
+    target: 'edge' | 'line',
+    id: string,
+    x: number,
+    y: number,
+  ]
   'cancel-connect': []
   'add-node': [x: number, y: number]
   'add-line': [x: number, y: number]
@@ -296,6 +302,7 @@ watch(
   (next) => {
     if (next !== 'measure') measureCursor.value = null
     if (next !== 'measure' && next !== 'line') snapPreview.value = null
+    insertPointPreview.value = null
   },
 )
 watch(
@@ -309,6 +316,7 @@ watch(
   () => {
     if (snapPreview.value) snapPreview.value = null
     if (measureCursor.value) measureCursor.value = null
+    insertPointPreview.value = null
   },
 )
 
@@ -652,6 +660,12 @@ const height = ref(600)
 const hoverWorld = ref<Point | null>(null)
 const hoveredNodeId = ref<string | null>(null)
 const drag = ref<DragState | null>(null)
+const insertPointPreview = ref<{
+  target: 'edge' | 'line'
+  id: string
+  screen: Point
+  world: Point
+} | null>(null)
 
 /** 当前按下的触摸指针（只登记 touch，鼠标/笔不参与双指手势）。 */
 const touchPointers = new Map<number, Point>()
@@ -1647,6 +1661,105 @@ function onCandidateDown(event: PointerEvent, id: string): void {
   )
 }
 
+function closestPointOnPath(
+  path: SVGPathElement,
+  point: Point,
+): { screen: Point; distance: number } | null {
+  let length = 0
+  try {
+    length = path.getTotalLength()
+  } catch {
+    return null
+  }
+  if (!Number.isFinite(length) || length <= 0) return null
+  const steps = Math.max(24, Math.min(240, Math.ceil(length / 10)))
+  let best: { screen: Point; distance: number } | null = null
+  for (let step = 0; step <= steps; step += 1) {
+    const current = path.getPointAtLength((step / steps) * length)
+    const candidate = { x: current.x, y: current.y }
+    const distance = Math.hypot(candidate.x - point.x, candidate.y - point.y)
+    if (!best || distance < best.distance) {
+      best = { screen: candidate, distance }
+    }
+  }
+  return best
+}
+
+function updateInsertPointPreview(clientX: number, clientY: number): void {
+  if (
+    props.mode !== 'select' ||
+    drag.value ||
+    props.backgroundEditable
+  ) {
+    insertPointPreview.value = null
+    return
+  }
+  const lineId = selectedLineId.value
+  const edgeId = selectedEdgeId.value
+  if (!lineId && !edgeId) {
+    insertPointPreview.value = null
+    return
+  }
+  const target = lineId ? 'line' : 'edge'
+  const id = lineId ?? edgeId
+  if (!id) return
+  const path = svgRef.value?.querySelector<SVGPathElement>(
+    lineId
+      ? `path[data-line-id="${lineId}"]`
+      : `path[data-edge-id="${edgeId}"]`,
+  )
+  if (!path) {
+    insertPointPreview.value = null
+    return
+  }
+  const pointer = clientToScreenXY(clientX, clientY)
+  const closest = closestPointOnPath(path, pointer)
+  if (!closest || closest.distance > 14) {
+    insertPointPreview.value = null
+    return
+  }
+  const handles = lineId
+    ? lineControlHandles.value
+    : showHandles.value
+  const nearbyHandle =
+    handles &&
+    [
+      handles.start,
+      handles.end,
+      ...handles.controls,
+    ].some(
+      (handle) =>
+        Math.hypot(handle.x - closest.screen.x, handle.y - closest.screen.y) <
+        18,
+    )
+  if (nearbyHandle) {
+    insertPointPreview.value = null
+    return
+  }
+  insertPointPreview.value = {
+    target,
+    id,
+    screen: closest.screen,
+    world: screenToWorld(closest.screen, props.viewport),
+  }
+}
+
+function onInsertPointDown(event: PointerEvent): void {
+  if (event.button !== 0) return
+  const preview = insertPointPreview.value
+  if (!preview) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit(
+    'insert-path-point',
+    preview.target,
+    preview.id,
+    roundCoord(preview.world.x),
+    roundCoord(preview.world.y),
+  )
+  insertPointPreview.value = null
+}
+
 function onBackgroundDown(event: PointerEvent): void {
   const placing = isPlacementPress(event)
   if (!placing && event.button === 2) {
@@ -2121,6 +2234,7 @@ function flushPointerMove(): void {
 
 function applyPointerMove(move: PointerSnapshot): void {
   const screen = clientToScreenXY(move.clientX, move.clientY)
+  updateInsertPointPreview(move.clientX, move.clientY)
   // 只有需要「跟随指针的预览」时才记录世界坐标：
   // 否则每次移动都会更新响应式状态，让整块画布白重渲染一次。
   const world = screenToWorld(screen, props.viewport)
@@ -2727,6 +2841,7 @@ function onPointerLeave(): void {
     hoverWorld.value = null
     snapPreview.value = null
   }
+  insertPointPreview.value = null
 }
 
 function onWheel(event: WheelEvent): void {
@@ -2932,6 +3047,7 @@ defineExpose({ fitView, zoomBy })
           />
           <path
             class="edge-line"
+            :data-edge-id="view.edge.id"
             :class="{ selected: selectedEdgeSet.has(view.edge.id) }"
             :d="view.d"
             :style="{
@@ -2986,6 +3102,7 @@ defineExpose({ fitView, zoomBy })
           />
           <path
             class="line-body"
+            :data-line-id="view.line.id"
             :d="view.d"
             :style="{
               '--line-color': view.color,
@@ -3534,6 +3651,18 @@ defineExpose({ fitView, zoomBy })
         </g>
       </g>
 
+      <g
+        v-if="insertPointPreview"
+        class="path-insert-marker"
+        :transform="`translate(${insertPointPreview.screen.x} ${insertPointPreview.screen.y})`"
+        @pointerdown.stop.prevent="onInsertPointDown"
+      >
+        <title>在路径上插入连接点</title>
+        <circle class="path-insert-hit" r="14" />
+        <circle class="path-insert-dot" r="7" />
+        <path class="path-insert-plus" d="M -3 0 H 3 M 0 -3 V 3" />
+      </g>
+
       <g v-if="connectPreview" class="connect-preview">
         <line
           :x1="connectPreview.start.x"
@@ -4012,6 +4141,29 @@ defineExpose({ fitView, zoomBy })
   fill: #fff;
   stroke: var(--accent);
   stroke-width: 2;
+}
+
+.path-insert-marker {
+  cursor: copy;
+}
+
+.path-insert-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+
+.path-insert-dot {
+  fill: var(--accent);
+  stroke: #fff;
+  stroke-width: 2;
+  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.3));
+}
+
+.path-insert-plus {
+  stroke: #fff;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  pointer-events: none;
 }
 
 .node.connect-source .node-body {

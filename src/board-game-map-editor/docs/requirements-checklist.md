@@ -163,6 +163,7 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 | P27 | 提取后可按形状、最低置信度、面积区间、长宽比区间过滤；过滤同时作用于画布和列表，并清理已隐藏候选的选中状态 | `App.filteredCandidates` / `candidateFilters`、`CandidatePanel` 过滤区 | headless：关闭多边形后画布与列表同步减少；置信度 70% 后 74→9 |
 | P28 | 路径 / 水流作为独立候选类型：提取对象可分别选择「封闭元素」和「开放路径」；路径不受形状勾选影响，可按类型单独过滤 | `CandidatePanel` 的提取对象与过滤类型、`candidates.ts` 的 `collectPaths` | headless：路径开启后生成路径候选；路径可单独过滤；仅路径提取时无元素候选 |
 | P29 | 路径候选由亮区连通分量生成中心线，简化为多段线；接受后成为 `MapLine`，不自动写成 `MapEdge` | `core/candidates.ts` 的 `collectPaths`、`App.acceptCandidates` 的 path 分支 | headless：接受路径后 `.line-body` +1，节点数不变 |
+| P30 | 选中线 / 连线后，鼠标靠近路径显示插入标记；点击在最近段插入角点并选中；直线插入后转为 polyline；可拖动、Delete 删除并连接前后点 | `MapCanvas.updateInsertPointPreview` / `onInsertPointDown`、`App.insertPathPoint` | headless：多段线、直线、连线上插入均成功，删除与撤销正确 |
 
 手工回归步骤：
 
