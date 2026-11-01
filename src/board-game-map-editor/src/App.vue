@@ -365,9 +365,9 @@ const modeHint = computed(() => {
   if (mode.value === 'line') {
     const count = lineDraftPoints.value.length
     if (count > 0) {
-      return `线条模式：已放 ${count} 个点 · 继续点击添加 · 双击结束 · Esc 放弃最后一点并固定 · 按住 Ctrl 关吸附`
+      return `线条模式：已放 ${count} 个点 · 继续点击添加 · 双击闭合 · 右键结束（保留全部点）· Esc 放弃最后一点并固定 · 按住 Ctrl 关吸附`
     }
-    return '线条模式：依次点击放点（可点在几何上，自动吸附）· 双击结束 · Esc 取消'
+    return '线条模式：依次点击放点（可点在几何上，自动吸附）· 双击或右键结束 · Esc 取消'
   }
   return createOnEmpty.value
     ? '编辑模式（开）：点空白新建节点 · 点节点选中/拖动 · 右键框选 · Ctrl+点击多选'
@@ -2042,7 +2042,7 @@ function startBranch(
   lineDraftPoints.value = [{ x: roundCoord(x), y: roundCoord(y) }]
   branchDraftSource.value = { target, id, index }
   addToast(
-    '从连接点画分支：左键追加，右键 / Esc 落地，双击闭合',
+    '从连接点画分支：左键追加，右键结束，双击闭合，Esc 放弃最后一点',
     'info',
   )
 }
@@ -2052,14 +2052,15 @@ function insertPathPoint(
   id: string,
   x: number,
   y: number,
-): void {
+  silent = false,
+): number | null {
   const item =
     target === 'edge' ? findEdge(doc.value, id) : findLine(doc.value, id)
-  if (!item) return
+  if (!item) return null
   const route = item.route
   if (route.type === 'bezier') {
-    addToast('贝塞尔曲线的控制柄不能作为角点插入', 'warning')
-    return
+    if (!silent) addToast('贝塞尔曲线的控制柄不能作为角点插入', 'warning')
+    return null
   }
   let from: Point
   let to: Point
@@ -2067,7 +2068,7 @@ function insertPathPoint(
     const edge = item as MapEdge
     const fromNode = findNode(doc.value, edge.from)
     const toNode = findNode(doc.value, edge.to)
-    if (!fromNode || !toNode) return
+    if (!fromNode || !toNode) return null
     from = fromNode
     to = toNode
   } else {
@@ -2098,7 +2099,21 @@ function insertPathPoint(
     })
   })
   selectedRoutePoint.value = { target, id, index: insertIndex }
-  addToast('已插入连接点，可拖动或按 Delete 删除', 'success')
+  if (!silent) addToast('已插入连接点，可拖动或按 Delete 删除', 'success')
+  return insertIndex
+}
+
+function branchAtPath(
+  target: 'edge' | 'line',
+  id: string,
+  x: number,
+  y: number,
+): void {
+  const index = insertPathPoint(target, id, x, y, true)
+  if (index === null) return
+  const point = sourceRoutePoint(target, id, index)
+  if (!point) return
+  startBranch(target, id, index, point.x, point.y)
 }
 
 /**
@@ -3590,12 +3605,12 @@ onBeforeUnmount(() => {
           @select-candidates="selectCandidates"
           @select-control="selectRoutePoint"
           @insert-path-point="insertPathPoint"
+          @branch-at-path="branchAtPath"
           @start-branch="startBranch"
           @cancel-connect="cancelConnect"
           @add-node="addNodeAt"
           @add-line="onAddLine"
           @finish-line="finishLine"
-          @settle-line="settleLine"
           @close-line="finishLineClosed"
           @connect-node="connectNode"
           @measure-point="onMeasurePoint"

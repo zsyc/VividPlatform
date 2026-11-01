@@ -245,6 +245,105 @@ function candidateTitle(candidate: ExtractedCandidate): string {
 
     <p v-if="error" class="error">{{ error }}</p>
 
+    <details v-if="totalCount > 0" class="filter-config" open>
+      <summary>
+        过滤结果
+        <span>{{ candidates.length }} / {{ totalCount }}</span>
+      </summary>
+      <div class="chip-grid">
+        <button
+          type="button"
+          class="shape-chip"
+          :class="{ active: filters.kinds.includes('element') }"
+          @click="emit('toggleFilterKind', 'element')"
+        >
+          封闭元素
+        </button>
+        <button
+          type="button"
+          class="shape-chip"
+          :class="{ active: filters.kinds.includes('path') }"
+          @click="emit('toggleFilterKind', 'path')"
+        >
+          连线路径
+        </button>
+      </div>
+      <div class="chip-grid" :class="{ disabled: !filters.kinds.includes('element') }">
+        <button
+          v-for="shape in CANDIDATE_SHAPES"
+          :key="`filter-${shape}`"
+          type="button"
+          class="shape-chip"
+          :class="{ active: filters.shapes.includes(shape) }"
+          :disabled="!filters.kinds.includes('element')"
+          @click="emit('toggleFilterShape', shape)"
+        >
+          {{ shapeLabel(shape) }}
+        </button>
+      </div>
+      <label class="filter-range">
+        <span>最低置信度 {{ Math.round(filters.minConfidence * 100) }}%</span>
+        <input
+          type="range"
+          min="0"
+          max="100"
+          step="1"
+          :value="Math.round(filters.minConfidence * 100)"
+          @input="
+            emit('updateFilters', {
+              minConfidence:
+                Number(($event.target as HTMLInputElement).value) / 100,
+            })
+          "
+        />
+      </label>
+      <div class="filter-numbers">
+        <label>
+          面积 ≥
+          <input
+            type="number"
+            min="0"
+            :value="filters.minArea"
+            @input="setFilterNumber('minArea', $event)"
+          />
+        </label>
+        <label>
+          面积 ≤
+          <input
+            type="number"
+            min="0"
+            :value="filters.maxArea"
+            placeholder="0=不限"
+            @input="setFilterNumber('maxArea', $event)"
+          />
+        </label>
+      </div>
+      <div class="filter-numbers">
+        <label>
+          长宽比 ≥
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            :value="filters.minAspect"
+            placeholder="0=不限"
+            @input="setFilterNumber('minAspect', $event)"
+          />
+        </label>
+        <label>
+          长宽比 ≤
+          <input
+            type="number"
+            min="0"
+            step="0.1"
+            :value="filters.maxAspect"
+            placeholder="0=不限"
+            @input="setFilterNumber('maxAspect', $event)"
+          />
+        </label>
+      </div>
+    </details>
+
     <div v-if="candidates.length === 0" class="empty">
       <p v-if="!hasBackground">先导入一张棋盘底图，再运行提取。</p>
       <p v-else-if="totalCount > 0">
@@ -268,105 +367,6 @@ function candidateTitle(candidate: ExtractedCandidate): string {
           {{ label(cls) }} {{ counts[cls] }}
         </span>
       </div>
-
-      <details class="filter-config" open>
-        <summary>
-          过滤结果
-          <span>{{ candidates.length }} / {{ totalCount }}</span>
-        </summary>
-        <div class="chip-grid">
-          <button
-            type="button"
-            class="shape-chip"
-            :class="{ active: filters.kinds.includes('element') }"
-            @click="emit('toggleFilterKind', 'element')"
-          >
-            封闭元素
-          </button>
-          <button
-            type="button"
-            class="shape-chip"
-            :class="{ active: filters.kinds.includes('path') }"
-            @click="emit('toggleFilterKind', 'path')"
-          >
-            连线路径
-          </button>
-        </div>
-        <div class="chip-grid" :class="{ disabled: !filters.kinds.includes('element') }">
-          <button
-            v-for="shape in CANDIDATE_SHAPES"
-            :key="`filter-${shape}`"
-            type="button"
-            class="shape-chip"
-            :class="{ active: filters.shapes.includes(shape) }"
-            :disabled="!filters.kinds.includes('element')"
-            @click="emit('toggleFilterShape', shape)"
-          >
-            {{ shapeLabel(shape) }}
-          </button>
-        </div>
-        <label class="filter-range">
-          <span>最低置信度 {{ Math.round(filters.minConfidence * 100) }}%</span>
-          <input
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            :value="Math.round(filters.minConfidence * 100)"
-            @input="
-              emit('updateFilters', {
-                minConfidence:
-                  Number(($event.target as HTMLInputElement).value) / 100,
-              })
-            "
-          />
-        </label>
-        <div class="filter-numbers">
-          <label>
-            面积 ≥
-            <input
-              type="number"
-              min="0"
-              :value="filters.minArea"
-              @input="setFilterNumber('minArea', $event)"
-            />
-          </label>
-          <label>
-            面积 ≤
-            <input
-              type="number"
-              min="0"
-              :value="filters.maxArea"
-              placeholder="0=不限"
-              @input="setFilterNumber('maxArea', $event)"
-            />
-          </label>
-        </div>
-        <div class="filter-numbers">
-          <label>
-            长宽比 ≥
-            <input
-              type="number"
-              min="0"
-              step="0.1"
-              :value="filters.minAspect"
-              placeholder="0=不限"
-              @input="setFilterNumber('minAspect', $event)"
-            />
-          </label>
-          <label>
-            长宽比 ≤
-            <input
-              type="number"
-              min="0"
-              step="0.1"
-              :value="filters.maxAspect"
-              placeholder="0=不限"
-              @input="setFilterNumber('maxAspect', $event)"
-            />
-          </label>
-        </div>
-      </details>
 
       <div class="bulk-actions">
         <button type="button" class="button" @click="emit('acceptAll')">

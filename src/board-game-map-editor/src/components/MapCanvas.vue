@@ -132,6 +132,12 @@ const emit = defineEmits<{
     x: number,
     y: number,
   ]
+  'branch-at-path': [
+    target: 'edge' | 'line',
+    id: string,
+    x: number,
+    y: number,
+  ]
   'start-branch': [
     target: 'edge' | 'line',
     id: string,
@@ -143,7 +149,6 @@ const emit = defineEmits<{
   'add-node': [x: number, y: number]
   'add-line': [x: number, y: number]
   'finish-line': []
-  'settle-line': []
   'close-line': []
   'connect-node': [id: string]
   'measure-point': [x: number, y: number]
@@ -1722,15 +1727,29 @@ function closestPointOnPath(
   return best
 }
 
+function pointerInActionZone(clientX: number, clientY: number): boolean {
+  const preview = insertPointPreview.value
+  if (!preview) return false
+  const pointer = clientToScreenXY(clientX, clientY)
+  const barY = preview.screen.y - 34
+  return (
+    pointer.x >= preview.screen.x - 72 &&
+    pointer.x <= preview.screen.x + 72 &&
+    pointer.y >= barY - 22 &&
+    pointer.y <= preview.screen.y + 18
+  )
+}
+
 function updateInsertPointPreview(clientX: number, clientY: number): void {
-  if (
-    props.mode !== 'select' ||
-    drag.value ||
-    props.backgroundEditable
-  ) {
+  const editingPath =
+    props.mode === 'select' ||
+    (props.mode === 'line' && props.lineDraft.length === 0)
+  if (!editingPath || drag.value || props.backgroundEditable) {
     insertPointPreview.value = null
     return
   }
+  // Keep the action bar still while the pointer moves toward its buttons.
+  if (pointerInActionZone(clientX, clientY)) return
   const lineId = selectedLineId.value
   const edgeId = selectedEdgeId.value
   if (!lineId && !edgeId) {
@@ -1751,7 +1770,7 @@ function updateInsertPointPreview(clientX: number, clientY: number): void {
   }
   const pointer = clientToScreenXY(clientX, clientY)
   const closest = closestPointOnPath(path, pointer)
-  if (!closest || closest.distance > 14) {
+  if (!closest || closest.distance > 60) {
     insertPointPreview.value = null
     return
   }
@@ -1797,6 +1816,22 @@ function onInsertPointDown(event: PointerEvent): void {
   insertPointPreview.value = null
 }
 
+function onBranchAtPath(event: PointerEvent): void {
+  if (event.button !== 0) return
+  const preview = insertPointPreview.value
+  if (!preview) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit(
+    'branch-at-path',
+    preview.target,
+    preview.id,
+    roundCoord(preview.world.x),
+    roundCoord(preview.world.y),
+  )
+  insertPointPreview.value = null
+}
+
 function onStartBranch(event: PointerEvent): void {
   if (event.button !== 0) return
   const anchor = branchAnchor.value
@@ -1818,7 +1853,7 @@ function onBackgroundDown(event: PointerEvent): void {
   if (!placing && event.button === 2) {
     if (props.mode === 'line' && props.lineDraft.length > 0) {
       event.preventDefault()
-      emit('settle-line')
+      emit('finish-line')
       return
     }
     event.preventDefault()
@@ -1848,12 +1883,12 @@ function onBackgroundDown(event: PointerEvent): void {
 }
 
 function onSvgPointerDown(event: PointerEvent): void {
-  // 右键从任意表面开始框选；线条绘制中右键改为「放弃最后一点并落地」。
+  // 右键从任意表面开始框选；线条绘制中右键改为「保留全部点并落地」。
   if (isPlacementPress(event)) return
   if (event.button === 2) {
     if (props.mode === 'line' && props.lineDraft.length > 0) {
       event.preventDefault()
-      emit('settle-line')
+      emit('finish-line')
       return
     }
     event.preventDefault()
@@ -3722,13 +3757,31 @@ defineExpose({ fitView, zoomBy })
       <g
         v-if="insertPointPreview"
         class="path-insert-marker"
-        :transform="`translate(${insertPointPreview.screen.x} ${insertPointPreview.screen.y})`"
-        @pointerdown.stop.prevent="onInsertPointDown"
+        :transform="`translate(${insertPointPreview.screen.x} ${insertPointPreview.screen.y - 34})`"
       >
-        <title>在路径上插入连接点</title>
-        <circle class="path-insert-hit" r="14" />
-        <circle class="path-insert-dot" r="7" />
-        <path class="path-insert-plus" d="M -3 0 H 3 M 0 -3 V 3" />
+        <rect class="path-action-bg" x="-60" y="-13" width="120" height="26" rx="13" />
+        <g
+          class="path-insert-action"
+          @pointerdown.stop.prevent="onInsertPointDown"
+        >
+          <title>在路径上插入角点</title>
+          <rect class="path-action-hit" x="-58" y="-11" width="56" height="22" rx="11" />
+          <text class="path-action-text insert" x="-30" y="0">+ 插点</text>
+        </g>
+        <g
+          class="path-branch-action"
+          @pointerdown.stop.prevent="onBranchAtPath"
+        >
+          <title>从此处创建分支</title>
+          <rect class="path-action-hit" x="2" y="-11" width="56" height="22" rx="11" />
+          <text class="path-action-text branch" x="30" y="0">分支</text>
+        </g>
+        <circle
+          class="path-action-anchor"
+          cx="0"
+          cy="34"
+          r="3.5"
+        />
       </g>
 
       <g
@@ -4224,7 +4277,40 @@ defineExpose({ fitView, zoomBy })
 }
 
 .path-insert-marker {
-  cursor: copy;
+  cursor: default;
+}
+.path-action-bg {
+  fill: #fff;
+  stroke: #cbd5e1;
+  stroke-width: 1;
+  filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.18));
+}
+.path-action-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+.path-insert-action,
+.path-branch-action {
+  cursor: pointer;
+}
+.path-action-text {
+  font-size: 11px;
+  font-weight: 600;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+.path-action-text.insert {
+  fill: var(--accent-dark);
+}
+.path-action-text.branch {
+  fill: #0f766e;
+}
+.path-action-anchor {
+  fill: var(--accent);
+  stroke: #fff;
+  stroke-width: 1.5;
+  pointer-events: none;
 }
 
 .junction-layer {
@@ -4238,25 +4324,6 @@ defineExpose({ fitView, zoomBy })
 }
 .junction-core {
   fill: #0f766e;
-}
-
-.path-insert-hit {
-  fill: transparent;
-  pointer-events: all;
-}
-
-.path-insert-dot {
-  fill: var(--accent);
-  stroke: #fff;
-  stroke-width: 2;
-  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.3));
-}
-
-.path-insert-plus {
-  stroke: #fff;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  pointer-events: none;
 }
 
 .branch-start-marker {

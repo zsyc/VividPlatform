@@ -152,7 +152,7 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 | P16 | 底图控制独立成侧栏「底图」选项卡；无底图时显示导入入口，不再占用标题下方空间 | `components/BackgroundPanel.vue`、`App.openBackgroundTab` | headless：`.background-panel` 可见、`.map-meta .bg-panel` 不存在 |
 | P17 | 候选统一白底（80%）黑边；接受后 opacity 0.5、描边取区域主色；area 选中显示额外虚线选框 | `MapCanvas.candidate-layer`、`App.acceptCandidates`、`.area-selection-ring` | headless：候选 fill/stroke、接受后对象透明度/颜色、DOM 形状 |
 | P18 | 小元素按轮廓圆度与长宽比决定 `rect` / `circle`，非正方形不能强制成正圆 | `core/candidates.ts` 的 `shapeHint`、`App.acceptCandidates` | headless：长宽比 >1.35 的 icon 接受后是 `<rect>` |
-| P19 | 折线：右键 = Esc，放弃最后一个点并落地剩余部分；双击自动连回首点闭合 | `MapCanvas.onSvgPointerDown` / `onDoubleClick`、`App.settleLine` / `finishLineClosed` | headless：右键生成 3 点折线；双击生成 from=to 的闭合折线；`zero-length-line` 不误报 |
+| P19 | 折线：右键结束并保留全部点；Esc 放弃最后一个点并落地剩余部分；双击自动连回首点闭合 | `MapCanvas.onSvgPointerDown` / `onDoubleClick`、`App.finishLine` / `settleLine` / `finishLineClosed` | headless：右键生成保留末点的折线；双击生成 from=to 的闭合折线；`zero-length-line` 不误报 |
 | P20 | 新建地图同时清除底图、配准信息、来源指纹与候选层 | `App.createNewMap` | 手工/headless：有底图时新建后画布无底图、底图状态为空 |
 | P21 | 颜色分割默认关闭，仅作为候选面板里的实验性补漏开关；默认结果不包含背景纹理分割 | `App.colorSegmentationEnabled`、`CandidatePanel`、`detectCandidates(..., enableColorSegmentation)` | headless：默认运行仍为边缘/区域结果；开启后才运行 HSV 色相与中性色分割 |
 | P22 | 接受候选后作为白色遮罩（opacity 0.6），边框取底色反色；area 选中显示顶点拖动点 | `App.acceptCandidates`、`MapCanvas.area-point-*` | 手工/headless：接受后检查样式；选中 area 后拖动顶点，points 和代表坐标同步变化 |
@@ -164,11 +164,12 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 | P28 | 路径 / 水流作为独立候选类型：提取对象可分别选择「封闭元素」和「开放路径」；路径不受形状勾选影响，可按类型单独过滤 | `CandidatePanel` 的提取对象与过滤类型、`candidates.ts` 的 `collectPaths` | headless：路径开启后生成路径候选；路径可单独过滤；仅路径提取时无元素候选 |
 | P29 | 路径候选由亮区连通分量生成中心线，简化为多段线；接受后成为 `MapLine`，不自动写成 `MapEdge` | `core/candidates.ts` 的 `collectPaths`、`App.acceptCandidates` 的 path 分支 | headless：接受路径后 `.line-body` +1，节点数不变 |
 | P30 | 选中线 / 连线后，鼠标靠近路径显示插入标记；点击在最近段插入角点并选中；直线插入后转为 polyline；可拖动、Delete 删除并连接前后点 | `MapCanvas.updateInsertPointPreview` / `onInsertPointDown`、`App.insertPathPoint` | headless：多段线、直线、连线上插入均成功，删除与撤销正确 |
-| P31 | 选中路径角点后出现分支手柄；点击从该点开始画新线，右键 / Esc / 双击沿用线条规则；新线记录 branchFrom / branchTarget / branchIndex | `MapCanvas` 的 `branchAnchor` / `start-branch`、`App.startBranch` / `createLine` | headless：分支起点与角点完全一致，新线 role=branch，Props 指向主线 |
+| P31 | 选中路径角点后出现分支手柄；点击从该点开始画新线；右键结束 / Esc 放弃最后一点 / 双击闭合；新线记录 branchFrom / branchTarget / branchIndex | `MapCanvas` 的 `branchAnchor` / `start-branch`、`App.startBranch` / `createLine` | headless：分支起点与角点完全一致，新线 role=branch，Props 指向主线 |
 | P32 | 分支起点跟随源角点拖动；源角点删除、源线条删除或路线类型重置时分支自动脱离为独立线条；插入角点时同步 branchIndex | `App.syncBranchesForSource` / `detachBranchesForSource` / `shiftBranchIndices` | headless：拖动主线角点后分支 from 同步；删除源角点后分支保留且 role/props 清除 |
 | P33 | 新建分支末端靠近节点 / 线条端点时自动绑定；绑定端点随目标移动；目标删除或分支被单独移动时解除绑定但保留线条 | `App.bindBranchEnd` / `syncBranchEndsForNode` / `syncBranchEndsForLine` / `detachBranchEnd` | headless：分支末端绑定节点、拖动节点同步、删除节点后分支保留并清除 branchTo* |
 | P34 | 拓扑层从分支元数据实时推导 Junction 与连接关系；校验面板显示连接点/分支数量，断开的源/目标产生 warning 并可定位到线条 | `core/topology.ts` 的 `buildTopology`、`core/validation.ts`、`ValidationPanel` | `topology.test.ts`；headless：绑定分支后校验面板显示 1 个连接点 |
 | P35 | Profile JSON 持久化拓扑快照（junctions / connections / 图节点 / 图边）；旧 Profile 缺少快照时从 map 重新推导；画布显示拓扑连接点 | `types/topology.ts`、`core/profile.ts`、`MapCanvas.junction-layer` | `profile.test.ts`、`topology.test.ts`；headless：绑定分支后出现 junction marker |
+| P36 | 悬停线条 / 连线任意位置可「插入角点」或「从此处创建分支」；分支操作自动插入连接点并立即进入画线状态 | `MapCanvas` 的 `path-insert-marker` / `path-branch-action`、`App.branchAtPath` | headless：直线任意位置分支后主线路转 polyline 且 branchIndex 指向新角点 |
 
 手工回归步骤：
 
@@ -179,4 +180,4 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 5. 「导出 Profile」→ 检查 JSON 含 `profileVersion`、`registration`、`sourceFingerprint.sha256`、`classAliases`、`map`。
 6. 新建地图 → 导入该 Profile → 点底图选项卡「校正」导入新照片，确认底图尺寸沿用 Profile 的世界尺寸。
 7. 再导入一张已校正图片，点「直接使用原图」，确认底图按原图尺寸加载。
-8. 线条模式：左键逐点；右键或 Esc 放弃最后一点并落地；双击自动回到首点闭合。
+8. 线条模式：左键逐点；右键结束并保留全部点；Esc 放弃最后一点并落地；双击自动回到首点闭合。
