@@ -10,6 +10,10 @@
 - 设计与验收计划：[`docs/board-game-map-editor-plan.md`](docs/board-game-map-editor-plan.md)
 - 需求与回归清单：[`docs/requirements-checklist.md`](docs/requirements-checklist.md)
 
+## 底图视觉要求（后续需求）
+
+实体版图照片只作为结构录入和视觉参考，不能直接作为最终电子版图的发布底图。最终底图需要经过电子化处理，以保持产品整体风格一致；具体采用何种处理方式暂未确定。无论采用何种方式，都不得改变已确认的地图结构、比例和坐标。
+
 ## 在新电脑上运行测试版
 
 要求 Node.js 20+（本项目在 Node 20.11 / npm 10 上验证）和 Git。仓库是私有的，需要配置 SSH key，或使用 HTTPS + GitHub Token。

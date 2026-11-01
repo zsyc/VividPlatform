@@ -59,6 +59,7 @@
 | B02 | 底图四边手柄单向拉伸（`preserveAspectRatio="none"`），按住 Shift 保持起始宽高比 | `resize.ts` 的 `keepAspect`、`MapCanvas` 传 `shiftKey` | `resize.test.ts`（3 条：单轴、横向 Shift、纵向 Shift、最小尺寸） |
 | B03 | 像素风开关：`image-rendering: pixelated`，随底图保存/导出（localStorage + zip） | `BackgroundImage.pixelated`、`storage.ts`、`archive.ts` | `storage.test.ts`、`archive.test.ts` |
 | B04 | 「恢复原比例」：宽度不变、按原图宽高比重算高度、中心不动 | `App.restoreBackgroundAspect` | 手工：单向拉伸后点一下 |
+| B05 | 最终电子版图不直接使用实体版图照片作为底图；照片仅作为结构录入和视觉参考，后续需形成风格一致的电子化底图，具体方式待定 | 后续需求，暂未实现 | 待方案确认 |
 | E07 | 旋转标记每个对象只保留一个（节点挂在顶点、线条/连线挂在终点） | `nodeRotationHandles` / `lineRotationHandles` / `edgeRotationHandles` | 手工目视 |
 | E08 | 选中的线条/连线用沿路径描边高亮，不再画包围盒 | `selectedPathOutlines` | 手工目视：曲线选中态 |
 
