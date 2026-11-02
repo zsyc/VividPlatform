@@ -118,3 +118,40 @@ describe('resolveEmptyClick', () => {
     expect(resolveEmptyClick(false, false)).toBe('none')
   })
 })
+
+describe('boxSelect geometry adapters', () => {
+  it('selects a large area when the box intersects its polygon even if the center is outside', () => {
+    const map = createEmptyMap('area box')
+    map.nodes = [
+      {
+        id: 'area',
+        label: 'A',
+        x: 500,
+        y: 500,
+        primitive: 'area',
+        points: [
+          { x: 0, y: 0 },
+          { x: 200, y: 0 },
+          { x: 200, y: 200 },
+          { x: 0, y: 200 },
+        ],
+      },
+    ]
+    const result = boxSelect(map, { minX: 10, minY: 10, maxX: 40, maxY: 40 })
+    expect(result.nodes).toEqual(['area'])
+  })
+
+  it('selects a polyline when only its middle segment crosses the box', () => {
+    const map = createEmptyMap('polyline box')
+    map.lines = [
+      {
+        id: 'l',
+        from: { x: -100, y: 100 },
+        to: { x: 200, y: 100 },
+        route: { type: 'polyline', points: [{ x: 20, y: 20 }] },
+      },
+    ]
+    const result = boxSelect(map, { minX: 0, minY: 0, maxX: 40, maxY: 50 })
+    expect(result.lines).toEqual(['l'])
+  })
+})

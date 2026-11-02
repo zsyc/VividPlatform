@@ -1,5 +1,6 @@
 import type { BoardMap } from '../types/map'
-import { measurementDefaultLabel } from './geometry'
+import { measurementDefaultLabel, routeSamplePoints } from './geometry'
+import { adapterFor, geometryRefForNode } from './geometry-adapters'
 
 export interface Box {
   minX: number
@@ -27,6 +28,19 @@ export interface BoxSelectOptions {
 function pointInBox(x: number, y: number, box: Box): boolean {
   return (
     x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY
+  )
+}
+
+/** 包围盒与选择框是否相交（边界接触也算）。 */
+function boundsHitBox(
+  bounds: { minX: number; minY: number; maxX: number; maxY: number },
+  box: Box,
+): boolean {
+  return !(
+    bounds.maxX < box.minX ||
+    bounds.minX > box.maxX ||
+    bounds.maxY < box.minY ||
+    bounds.minY > box.maxY
   )
 }
 
@@ -91,11 +105,21 @@ function lineHitsBox(
   )
 }
 
+/** 折线任一段命中选择框。 */
+function polylineHitsBox(points: { x: number; y: number }[], box: Box): boolean {
+  if (points.length === 0) return false
+  if (points.length === 1) return pointInBox(points[0].x, points[0].y, box)
+  for (let index = 1; index < points.length; index += 1) {
+    if (lineHitsBox(points[index - 1], points[index], box)) return true
+  }
+  return false
+}
+
 /**
  * 框选：框里有什么就选中什么。
- * - 节点：中心点在框内
- * - 线条：端点在框内，或线段穿过框
- * - 连线：两个端点节点都在框内
+ * - 节点：几何包围盒与框相交（边界接触也算；旋转/凹面用各自的精确包围盒）
+ * - 线条：包围盒先剪枝，再按路径采样点判定端点入框或线段穿框
+ * - 连线：两个端点节点都被框选中（节点的包围盒与框相交即算）
  * - 测量（仅 measurements 模式）：任一端点/标签在框内，或线段穿过框
  */
 export function boxSelect(
@@ -126,12 +150,27 @@ export function boxSelect(
   }
 
   const nodes = doc.nodes
-    .filter((node) => pointInBox(node.x, node.y, box))
+    .filter((node) => {
+      const ref = geometryRefForNode(node)
+      const bounds = adapterFor(ref).bounds(ref)
+      return bounds ? boundsHitBox(bounds, box) : false
+    })
     .map((node) => node.id)
   const nodeSet = new Set(nodes)
 
   const lines = doc.lines
-    .filter((line) => lineHitsBox(line.from, line.to, box))
+    .filter((line) => {
+      const ref = { kind: 'line-route' as const, line }
+      const bounds = adapterFor(ref).bounds(ref)
+      if (!bounds || !boundsHitBox(bounds, box)) return false
+      const polyline = routeSamplePoints(
+        line.from,
+        line.route.points,
+        line.to,
+        line.route,
+      )
+      return polylineHitsBox(polyline, box)
+    })
     .map((line) => line.id)
 
   const edges = doc.edges

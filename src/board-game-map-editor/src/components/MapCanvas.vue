@@ -36,12 +36,10 @@ import {
   interiorAngleDeg,
   measurementDefaultLabel,
   nodeBoundaryPoint,
-  nodeBounds,
   nodeHeight,
   nodeSides,
   nodeShape,
   nodeWidth,
-  polygonVertices,
   routeEndAngleDeg,
   routeEndDirection,
   routePathD,
@@ -65,6 +63,13 @@ import { pinchViewport } from '../core/gesture'
 import type { BackgroundImage } from '../types/ui'
 import type { ExtractedCandidate } from '../types/candidate'
 import { snapLabel, snapPoint, type SnapKind } from '../core/snap'
+import {
+  adapterFor,
+  edgeRenderEndpoints,
+  geometryRefForNode,
+  selfLoopRoute,
+} from '../core/geometry-adapters'
+import { selectionBounds } from '../core/selection-transform'
 import { mapContentBounds } from '../core/fit'
 import {
   HANDLE_CURSORS,
@@ -124,6 +129,7 @@ const emit = defineEmits<{
   'select-line': [id: string]
   'select-measurement': [id: string]
   'clear-selection': []
+  'cancel-drag': []
   'select-candidate': [id: string, additive: boolean]
   'select-candidates': [ids: string[], additive: boolean]
   'select-control': [target: 'edge' | 'line', id: string, index: number]
@@ -199,6 +205,9 @@ const emit = defineEmits<{
   'resize-group-start': []
   'resize-group-move': [scale: number, anchorX: number, anchorY: number]
   'resize-group-end': []
+  'group-rotate-start': []
+  'group-rotate-move': [delta: number]
+  'group-rotate-end': []
   'control-drag-start': [edgeId: string, index: number]
   'control-drag-move': [edgeId: string, index: number, x: number, y: number]
   'control-drag-end': []
@@ -261,11 +270,16 @@ function snapRadiusWorld(): number {
 }
 
 /** 吸附总开关（顶栏按钮 + Ctrl 临时抑制）由上层统一给出。 */
-function resolveSnap(world: Point, insideCenter = true) {
+function resolveSnap(
+  world: Point,
+  insideCenter = true,
+  excludePathIds?: ReadonlySet<string>,
+) {
   if (!props.snapOn) return null
   return snapPoint(props.doc, world, {
     radius: snapRadiusWorld(),
     insideCenter,
+    excludePathIds,
   })
 }
 
@@ -353,6 +367,14 @@ function dashArrayFor(
   return null
 }
 
+function boundaryOfNode(node: MapNode, direction: Point): Point {
+  const ref = geometryRefForNode(node)
+  return (
+    adapterFor(ref).boundaryPoint?.(ref, direction) ??
+    nodeBoundaryPoint(node, direction)
+  )
+}
+
 const edgeViews = computed<EdgeView[]>(() => {
   const views: EdgeView[] = []
   for (const edge of props.doc.edges) {
@@ -368,16 +390,12 @@ const edgeViews = computed<EdgeView[]>(() => {
     let d: string
 
     if (edge.from === edge.to) {
-      // 自环：绕节点右侧画一个默认环。
-      const radius = Math.max(nodeWidth(from), nodeHeight(from)) / 2
+      // 自环：绕节点右侧画一个默认环；合成几何与适配层共用同一份。
+      const loop = selfLoopRoute(from)
       const startDirection = unitVector({ x: 1, y: -0.6 })
-      const endDirection = unitVector({ x: 1, y: 0.6 })
-      startWorld = nodeBoundaryPoint(from, startDirection)
-      endWorld = nodeBoundaryPoint(from, endDirection)
-      routeControls = [
-        { x: from.x + radius * 2.4, y: from.y - radius * 0.9 },
-        { x: from.x + radius * 2.4, y: from.y + radius * 0.9 },
-      ]
+      startWorld = loop.start
+      endWorld = loop.end
+      routeControls = loop.controls
       startAngle =
         (Math.atan2(-startDirection.y, -startDirection.x) * 180) / Math.PI
       endAngle = routeEndAngleDeg(from, routeControls, to, 'bezier')
@@ -395,11 +413,11 @@ const edgeViews = computed<EdgeView[]>(() => {
         edge.route.type,
       )
       const endDirection = routeEndDirection(from, controls, to, edge.route.type)
-      startWorld = nodeBoundaryPoint(from, startDirection)
-      endWorld = nodeBoundaryPoint(to, {
-        x: -endDirection.x,
-        y: -endDirection.y,
-      })
+      const endpoints = edgeRenderEndpoints(edge, from, to)
+      startWorld = endpoints?.start ?? boundaryOfNode(from, startDirection)
+      endWorld =
+        endpoints?.end ??
+        boundaryOfNode(to, { x: -endDirection.x, y: -endDirection.y })
       startAngle =
         (Math.atan2(-startDirection.y, -startDirection.x) * 180) / Math.PI
       endAngle = (Math.atan2(endDirection.y, endDirection.x) * 180) / Math.PI
@@ -601,7 +619,7 @@ interface MeasurementRotateDrag {
 interface RotateDrag {
   kind: 'rotate'
   pointerId: number
-  target: 'node' | 'line' | 'edge' | 'background'
+  target: 'node' | 'line' | 'edge' | 'group' | 'background'
   id?: string
   /** 旋转中心（世界坐标）。 */
   center: Point
@@ -721,23 +739,29 @@ const nodeViews = computed(() =>
     const width = nodeWidth(node)
     const height = nodeHeight(node)
     const sides = nodeSides(node)
-    const isArea = node.primitive === 'area'
-    // area 的几何是 points（世界坐标），与 width/height/shape/rotation 无关。
-    const areaPoints =
-      isArea && Array.isArray(node.points)
-        ? node.points
-            .map((point) => {
-              const pointScreen = worldToScreen(point, props.viewport)
-              return `${pointScreen.x},${pointScreen.y}`
-            })
-            .join(' ')
-        : ''
+    const geometryRef = geometryRefForNode(node)
+    const adapter = adapterFor(geometryRef)
+    const renderMode = adapter.renderMode?.(geometryRef) ?? 'shape'
+    const isPolygon = renderMode === 'polygon'
+    const resizeMode = adapter.resizeMode(geometryRef)
+    const outline = adapter.outlinePoints?.(geometryRef) ?? []
+    const vertices = adapter.vertexHandles?.(geometryRef) ?? []
+    // polygon 的几何是 points（世界坐标），与 width/height/shape/rotation 无关。
+    const areaPoints = isPolygon
+      ? outline
+          .map((point) => {
+            const pointScreen = worldToScreen(point, props.viewport)
+            return `${pointScreen.x},${pointScreen.y}`
+          })
+          .join(' ')
+      : ''
     return {
       node,
       x: screen.x,
       y: screen.y,
       shape,
-      isArea,
+      isPolygon,
+      resizeMode,
       areaPoints,
       w: width * props.viewport.k,
       h: height * props.viewport.k,
@@ -745,12 +769,10 @@ const nodeViews = computed(() =>
       rotation: node.rotation ?? 0,
       pathD: shapePathD(shape, width, height, props.viewport.k, sides),
       bodyStyle: nodeStyle(node),
-      areaPointViews: isArea && Array.isArray(node.points)
-        ? node.points.map((point, index) => ({
-            index,
-            point: worldToScreen(point, props.viewport),
-          }))
-        : [],
+      areaPointViews: vertices.map((point, index) => ({
+        index,
+        point: worldToScreen(point, props.viewport),
+      })),
     }
   }),
 )
@@ -760,6 +782,17 @@ const selectedEdgeIds = computed<string[]>(() => props.selection.edges)
 const selectedLineIds = computed<string[]>(() => props.selection.lines)
 const selectedMeasurementIds = computed<string[]>(
   () => props.selection.measurements,
+)
+/** 单选几何对象时显示单体手柄；多选只显示组变换手柄，避免两套手柄重叠。 */
+const geometrySelectionCount = computed(
+  () =>
+    selectedNodeIds.value.length +
+    selectedEdgeIds.value.length +
+    selectedLineIds.value.length +
+    selectedMeasurementIds.value.length,
+)
+const singleGeometrySelection = computed(
+  () => geometrySelectionCount.value === 1,
 )
 /**
  * 渲染热路径上的成员判断必须 O(1)：
@@ -775,9 +808,19 @@ const selectedEdgeId = computed(() =>
   props.selection.edges.length === 1 ? props.selection.edges[0] : null,
 )
 
-/** 编辑态 = 选择模式或线条模式；两者共享同一套选中框、缩放与旋转手柄。 */
+/** 编辑态 = 选择 / 线条 / 面模式；它们共享同一套选中框、缩放与旋转手柄。 */
 const editActive = computed(
-  () => props.mode === 'select' || props.mode === 'line',
+  () =>
+    props.mode === 'select' ||
+    props.mode === 'line' ||
+    props.mode === 'area',
+)
+
+/** 是否正在多点草稿中（线条或面）。 */
+const draftActive = computed(
+  () =>
+    (props.mode === 'line' || props.mode === 'area') &&
+    props.lineDraft.length > 0,
 )
 
 const selectedEdgeView = computed(() =>
@@ -786,6 +829,8 @@ const selectedEdgeView = computed(() =>
 
 const showHandles = computed(() =>
   editActive.value &&
+  props.mode === 'select' &&
+  singleGeometrySelection.value &&
   selectedEdgeView.value &&
   selectedEdgeView.value.edge.from !== selectedEdgeView.value.edge.to
     ? selectedEdgeView.value
@@ -794,12 +839,20 @@ const showHandles = computed(() =>
 
 /** 选中节点在画布上的包围盒与 8 个拉伸手柄位置（屏幕坐标）。仅单选时显示。 */
 const selectedResize = computed(() => {
-  if (!editActive.value || selectedNodeIds.value.length !== 1) return null
+  if (
+    !editActive.value ||
+    props.mode !== 'select' ||
+    !singleGeometrySelection.value ||
+    selectedNodeIds.value.length !== 1
+  ) {
+    return null
+  }
   const id = selectedNodeIds.value[0]
   const node = nodeMap.value.get(id)
   if (!node) return null
-  // area 没有 width/height/rotation 语义，S1 不给它拉伸手柄。
-  if (node.primitive === 'area') return null
+  const ref = geometryRefForNode(node)
+  // 由适配器声明缩放方式：普通几何用外接框，面节点用顶点。
+  if (adapterFor(ref).resizeMode(ref) !== 'box') return null
   const screen = worldToScreen(node, props.viewport)
   const w = nodeWidth(node) * props.viewport.k
   const h = nodeHeight(node) * props.viewport.k
@@ -817,28 +870,42 @@ const selectedResize = computed(() => {
   return { node, x: screen.x, y: screen.y, w, h, rotation, handles }
 })
 
-/** 多节点组缩放：轴对齐包围盒 + 8 个等比手柄。 */
+/** 多对象组变换：轴对齐包围盒 + 8 个缩放手柄 + 1 个旋转手柄。 */
 const selectedGroupResize = computed<{
   bounds: GroupBounds
   box: { x: number; y: number; width: number; height: number }
   minScale: number
   handles: { key: ResizeHandleKey; x: number; y: number }[]
+  centerWorld: Point
+  rotateHandle: Point
 } | null>(() => {
-  if (!editActive.value || selectedNodeIds.value.length < 2) return null
+  const totalSelected =
+    selectedNodeIds.value.length +
+    selectedEdgeIds.value.length +
+    selectedLineIds.value.length
+  if (
+    !editActive.value ||
+    props.mode !== 'select' ||
+    totalSelected < 2
+  ) {
+    return null
+  }
+  const bounds = selectionBounds(props.doc, props.selection)
+  if (!bounds) return null
   const nodes = props.doc.nodes.filter((node) =>
     selectedNodeSet.value.has(node.id),
   )
-  if (nodes.length < 2) return null
-  const bounds = nodeBounds(nodes)
-  if (!bounds) return null
-  const minScale = Math.max(
-    ...nodes.map((node) =>
-      Math.max(
-        MIN_NODE_SIZE / Math.max(nodeWidth(node), 1),
-        MIN_NODE_SIZE / Math.max(nodeHeight(node), 1),
-      ),
-    ),
-  )
+  const minScale =
+    nodes.length > 0
+      ? Math.max(
+          ...nodes.map((node) =>
+            Math.max(
+              MIN_NODE_SIZE / Math.max(nodeWidth(node), 1),
+              MIN_NODE_SIZE / Math.max(nodeHeight(node), 1),
+            ),
+          ),
+        )
+      : 0.05
   const centerX = (bounds.minX + bounds.maxX) / 2
   const centerY = (bounds.minY + bounds.maxY) / 2
   const positions: Record<ResizeHandleKey, Point> = {
@@ -863,6 +930,10 @@ const selectedGroupResize = computed<{
     { x: bounds.maxX, y: bounds.maxY },
     props.viewport,
   )
+  const topCenter = worldToScreen(
+    { x: centerX, y: bounds.minY },
+    props.viewport,
+  )
   return {
     bounds,
     box: {
@@ -873,6 +944,8 @@ const selectedGroupResize = computed<{
     },
     minScale,
     handles,
+    centerWorld: { x: centerX, y: centerY },
+    rotateHandle: { x: topCenter.x, y: topCenter.y - 28 },
   }
 })
 
@@ -897,10 +970,12 @@ const connectPreview = computed(() => {
 })
 
 /**
- * 线条模式：多段绘制。已确定的点连成实线，最后一点到指针画虚线预览。
+ * 线条 / 面模式：多段绘制。已确定的点连成实线，最后一点到指针画虚线预览。
+ * 面模式额外显示闭合预览。
  */
 const lineDraftPreview = computed(() => {
-  if (props.mode !== 'line' || props.lineDraft.length === 0) return null
+  const draftMode = props.mode === 'line' || props.mode === 'area'
+  if (!draftMode || props.lineDraft.length === 0) return null
   const points = props.lineDraft.map((point) =>
     worldToScreen(point, props.viewport),
   )
@@ -911,6 +986,8 @@ const lineDraftPreview = computed(() => {
       ? worldToScreen(hoverWorld.value, props.viewport)
       : null,
     last: points[points.length - 1],
+    area: props.mode === 'area',
+    closeTo: points[0],
   }
 })
 
@@ -929,34 +1006,23 @@ const marqueeRect = computed(() => {
 const nodeRotationHandles = computed<
   { id: string; x: number; y: number; center: Point; rotation: number }[] | null
 >(() => {
-  if (!editActive.value || selectedNodeIds.value.length !== 1) return null
+  if (
+    !editActive.value ||
+    props.mode !== 'select' ||
+    !singleGeometrySelection.value ||
+    selectedNodeIds.value.length !== 1
+  ) {
+    return null
+  }
   const id = selectedNodeIds.value[0]
   const node = nodeMap.value.get(id)
   if (!node) return null
-  // area 不参与旋转，也就没有旋转标记。
-  if (node.primitive === 'area') return null
-  const shape = nodeShape(node)
-  const w = nodeWidth(node)
-  const h = nodeHeight(node)
-  const sides = nodeSides(node)
-  let anchor: Point
-  if (shape === 'triangle' || shape === 'polygon') {
-    // polygonVertices 的第一个点就在正上方，作为旋转把手最直观。
-    anchor = polygonVertices(w, h, shape === 'triangle' ? 3 : sides)[0]
-  } else if (shape === 'rect') {
-    anchor = { x: -w / 2, y: -h / 2 }
-  } else {
-    // 圆 / 椭圆没有顶点：取正上方边界。
-    anchor = { x: 0, y: -h / 2 }
-  }
+  const ref = geometryRefForNode(node)
+  const world = adapterFor(ref).rotationAnchor?.(ref)
+  if (!world) return null
   const center = { x: node.x, y: node.y }
   const rotation = node.rotation ?? 0
   const centerScreen = worldToScreen(center, props.viewport)
-  const world = rotatePoint(
-    { x: center.x + anchor.x, y: center.y + anchor.y },
-    center,
-    rotation,
-  )
   const s = worldToScreen(world, props.viewport)
   const dx = s.x - centerScreen.x
   const dy = s.y - centerScreen.y
@@ -976,7 +1042,14 @@ const nodeRotationHandles = computed<
 const lineRotationHandles = computed<
   { id: string; x: number; y: number; center: Point }[] | null
 >(() => {
-  if (!editActive.value || !selectedLineId.value) return null
+  if (
+    !editActive.value ||
+    props.mode !== 'select' ||
+    !singleGeometrySelection.value ||
+    !selectedLineId.value
+  ) {
+    return null
+  }
   const line = props.doc.lines.find((item) => item.id === selectedLineId.value)
   if (!line) return null
   const start = worldToScreen(line.from, props.viewport)
@@ -1002,7 +1075,14 @@ const lineRotationHandles = computed<
 const edgeRotationHandles = computed<
   { id: string; x: number; y: number; center: Point }[] | null
 >(() => {
-  if (!editActive.value || !selectedEdgeView.value) return null
+  if (
+    !editActive.value ||
+    props.mode !== 'select' ||
+    !singleGeometrySelection.value ||
+    !selectedEdgeView.value
+  ) {
+    return null
+  }
   const view = selectedEdgeView.value
   if (view.edge.route.points.length === 0) return null
   const points = [view.start, ...view.controls, view.end]
@@ -1454,7 +1534,9 @@ const lineHandles = computed<{
   widthHandle: Point
 } | null>(() => {
   if (
-    (props.mode !== 'select' && props.mode !== 'line') ||
+    !editActive.value ||
+    props.mode !== 'select' ||
+    !singleGeometrySelection.value ||
     !selectedLineView.value
   ) {
     return null
@@ -1486,7 +1568,8 @@ const lineControlHandles = computed<{
   controls: Point[]
 } | null>(() => {
   if (
-    (props.mode !== 'select' && props.mode !== 'line') ||
+    !editActive.value ||
+    props.mode !== 'select' ||
     !selectedLineView.value
   ) {
     return null
@@ -1528,7 +1611,7 @@ const cursorClass = computed(() => {
   if (drag.value?.kind === 'pan') return 'cursor-panning'
   if (props.mode === 'connect') return 'cursor-connect'
   if (props.mode === 'measure') return 'cursor-measure'
-  if (props.mode === 'line') return 'cursor-line'
+  if (props.mode === 'line' || props.mode === 'area') return 'cursor-line'
   return 'cursor-select'
 })
 
@@ -1690,7 +1773,7 @@ function isPlacementPress(event: PointerEvent): boolean {
   if (event.button === 0) return true
   if (event.button !== 2) return false
   if (!(event.ctrlKey || event.metaKey)) return false
-  return props.mode === 'measure' || props.mode === 'line'
+  return props.mode === 'measure' || props.mode === 'line' || props.mode === 'area'
 }
 
 function onCandidateDown(event: PointerEvent, id: string): void {
@@ -1854,7 +1937,7 @@ function onStartBranch(event: PointerEvent): void {
 function onBackgroundDown(event: PointerEvent): void {
   const placing = isPlacementPress(event)
   if (!placing && event.button === 2) {
-    if (props.mode === 'line' && props.lineDraft.length > 0) {
+    if (draftActive.value) {
       event.preventDefault()
       emit('finish-line')
       return
@@ -1889,7 +1972,7 @@ function onSvgPointerDown(event: PointerEvent): void {
   // 右键从任意表面开始框选；线条绘制中右键改为「保留全部点并落地」。
   if (isPlacementPress(event)) return
   if (event.button === 2) {
-    if (props.mode === 'line' && props.lineDraft.length > 0) {
+    if (draftActive.value) {
       event.preventDefault()
       emit('finish-line')
       return
@@ -1912,6 +1995,14 @@ function onTextDown(
   textKey: NodeTextKey | 'line' | number,
 ): void {
   if (event.button !== 0) return
+  // 线条 / 面模式下，文字层不能吞掉取点：与几何点击一致，优先落一个点。
+  if (props.mode === 'line' || props.mode === 'area') {
+    event.stopPropagation()
+    event.preventDefault()
+    const point = snapPointFor(clientToWorld(event))
+    emit('add-line', roundCoord(point.x), roundCoord(point.y))
+    return
+  }
   if (target === 'node' && !selectedNodeSet.value.has(id)) return
   if (target === 'line' && !selectedLineSet.value.has(id)) return
   event.stopPropagation()
@@ -1936,8 +2027,8 @@ function onNodeDown(event: PointerEvent, node: MapNode): void {
   event.stopPropagation()
   event.preventDefault()
 
-  // 正在画多段线时，点几何也只当作下一个点，不切换成选择。
-  if (props.mode === 'line' && props.lineDraft.length > 0) {
+  // 线条 / 面模式：点已有几何也作为取点，草稿为空时同样成立。
+  if (props.mode === 'line' || props.mode === 'area') {
     // 与测量完全一致的吸附：几何顶点 / 中心 / 轮廓 / 端点和路径。
     const point = snapPointFor(clientToWorld(event))
     emit('add-line', roundCoord(point.x), roundCoord(point.y))
@@ -1962,7 +2053,7 @@ function onNodeDown(event: PointerEvent, node: MapNode): void {
   if (!selectedNodeSet.value.has(node.id)) {
     emit('select-node', node.id)
   }
-  if (props.mode === 'select' || props.mode === 'line') {
+  if (editActive.value) {
     startNodeDrag(event, node)
   }
 }
@@ -1971,7 +2062,7 @@ function onEdgeDown(event: PointerEvent, edge: MapEdge): void {
   if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
-  if (props.mode === 'line' && props.lineDraft.length > 0) {
+  if (props.mode === 'line' || props.mode === 'area') {
     // 与测量完全一致的吸附：几何顶点 / 中心 / 轮廓 / 端点和路径。
     const point = snapPointFor(clientToWorld(event))
     emit('add-line', roundCoord(point.x), roundCoord(point.y))
@@ -1995,7 +2086,7 @@ function onLineDown(event: PointerEvent, line: MapLine): void {
   if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
-  if (props.mode === 'line' && props.lineDraft.length > 0) {
+  if (props.mode === 'line' || props.mode === 'area') {
     // 与测量完全一致的吸附：几何顶点 / 中心 / 轮廓 / 端点和路径。
     const point = snapPointFor(clientToWorld(event))
     emit('add-line', roundCoord(point.x), roundCoord(point.y))
@@ -2007,7 +2098,7 @@ function onLineDown(event: PointerEvent, line: MapLine): void {
     emit('measure-point', roundCoord(point.x), roundCoord(point.y))
     return
   }
-  if (props.mode !== 'select' && props.mode !== 'line') return
+  if (!editActive.value) return
   // 若线条已在选择中（多选/混选），保留选择以便整体拖动；否则单选它。
   if (!selectedLineSet.value.has(line.id)) {
     emit('select-line', line.id)
@@ -2074,6 +2165,12 @@ function onMeasurementLabelDown(
   if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
+  // 线条 / 面模式下，测量层不能吞掉取点。
+  if (props.mode === 'line' || props.mode === 'area') {
+    const placement = snapPointFor(clientToWorld(event))
+    emit('add-line', roundCoord(placement.x), roundCoord(placement.y))
+    return
+  }
   if (props.mode === 'measure') {
     // 测量模式下点击标签 = 继续放测量点（同样参与吸附）。
     const point = snapPointFor(clientToWorld(event))
@@ -2101,6 +2198,12 @@ function onMeasurementDown(
   if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
+  // 线条 / 面模式下，测量层不能吞掉取点。
+  if (props.mode === 'line' || props.mode === 'area') {
+    const placement = snapPointFor(clientToWorld(event))
+    emit('add-line', roundCoord(placement.x), roundCoord(placement.y))
+    return
+  }
   if (props.mode === 'measure') {
     const point = snapPointFor(clientToWorld(event))
     emit('measure-point', roundCoord(point.x), roundCoord(point.y))
@@ -2166,7 +2269,7 @@ function onMeasurementRotateDown(
 /** 开始绕 center 旋转（节点 / 线条 / 连线 / 底图）。 */
 function onRotateDown(
   event: PointerEvent,
-  target: 'node' | 'line' | 'edge' | 'background',
+  target: 'node' | 'line' | 'edge' | 'group' | 'background',
   id: string | undefined,
   center: Point,
   baseRotation: number,
@@ -2335,7 +2438,7 @@ function applyPointerMove(move: PointerSnapshot): void {
   const world = screenToWorld(screen, props.viewport)
   if (props.mode === 'connect' && props.connectStartId) {
     hoverWorld.value = world
-  } else if (props.mode === 'line') {
+  } else if (props.mode === 'line' || props.mode === 'area') {
     // 线条与测量共用同一套吸附：预览线终点也落在吸附点上，做到所见即所得。
     const candidate = resolveSnap(world)
     publishSnap(candidate)
@@ -2445,7 +2548,11 @@ function applyPointerMove(move: PointerSnapshot): void {
     }
     const world = screenToWorld(screen, props.viewport)
     // 线条端点拖动与测量端点拖动同源：同一套吸附、同一套「内部不强制取中心」。
-    const candidate = resolveSnap(world, false)
+    const candidate = resolveSnap(
+      world,
+      false,
+      new Set([current.lineId]),
+    )
     publishSnap(candidate)
     const target = candidate
       ? candidate.point
@@ -2572,6 +2679,7 @@ function applyPointerMove(move: PointerSnapshot): void {
       if (current.target === 'node') emit('node-rotate-start', current.id ?? '')
       else if (current.target === 'line') emit('line-rotate-start', current.id ?? '')
       else if (current.target === 'edge') emit('edge-rotate-start', current.id ?? '')
+      else if (current.target === 'group') emit('group-rotate-start')
       else emit('background-rotate-start')
     }
     const world = screenToWorld(screen, props.viewport)
@@ -2584,6 +2692,8 @@ function applyPointerMove(move: PointerSnapshot): void {
       emit('line-rotate-move', current.id ?? '', roundCoord(delta))
     } else if (current.target === 'edge') {
       emit('edge-rotate-move', current.id ?? '', roundCoord(delta))
+    } else if (current.target === 'group') {
+      emit('group-rotate-move', roundCoord(delta))
     } else {
       emit('background-rotate-move', roundCoord(rotation))
     }
@@ -2694,10 +2804,14 @@ function finishDrag(event: PointerEvent, cancelled: boolean): void {
 
 /** 结束一个拖拽状态；第二指落下时也会用到（cancelled=true 不触发点击/新建）。 */
 function completeDrag(current: DragState, cancelled: boolean): void {
+  if (cancelled && current.kind !== 'pan' && current.kind !== 'marquee') {
+    emit('cancel-drag')
+    return
+  }
   if (current.kind === 'pan') {
     if (!cancelled && !current.moved) {
-      // 线条模式：空白单击永远作为“一个点”，不因当前有选中而变成取消选中。
-      if (current.place && props.mode === 'line') {
+      // 线条 / 面模式：空白单击永远作为“一个点”，不因当前有选中而变成取消选中。
+      if (current.place && (props.mode === 'line' || props.mode === 'area')) {
         const point = snapPointFor(current.world)
         emit('add-line', roundCoord(point.x), roundCoord(point.y))
         return
@@ -2814,6 +2928,7 @@ function completeDrag(current: DragState, cancelled: boolean): void {
       if (current.target === 'node') emit('node-rotate-end')
       else if (current.target === 'line') emit('line-rotate-end')
       else if (current.target === 'edge') emit('edge-rotate-end')
+      else if (current.target === 'group') emit('group-rotate-end')
       else emit('background-rotate-end')
     }
     return
@@ -2843,10 +2958,14 @@ function onPointerCancel(event: PointerEvent): void {
   finishDrag(event, true)
 }
 
-/** 双击结束多段线；按下时的点已由 -down 处理，这里只负责收尾。 */
+/** 双击结束多段线 / 面；按下时的点已由 -down 处理，这里只负责收尾。 */
 function onDoubleClick(event: MouseEvent): void {
-  if (props.mode !== 'line' || props.lineDraft.length === 0) return
+  if (!draftActive.value) return
   event.preventDefault()
+  if (props.mode === 'area') {
+    emit('finish-line')
+    return
+  }
   emit('close-line')
 }
 
@@ -3279,10 +3398,10 @@ defineExpose({ fitView, zoomBy })
             selected: selectedNodeSet.has(view.node.id),
             'connect-source': view.node.id === connectStartId,
             hovered: view.node.id === hoveredNodeId,
-            'area-node': view.isArea,
+            'area-node': view.isPolygon,
           }"
           :transform="
-            view.isArea
+            view.isPolygon
               ? undefined
               : `translate(${view.x} ${view.y}) rotate(${view.rotation})`
           "
@@ -3296,7 +3415,7 @@ defineExpose({ fitView, zoomBy })
           </title>
           <rect
             v-if="
-              !view.isArea &&
+              !view.isPolygon &&
               (selectedNodeSet.has(view.node.id) ||
                 view.node.id === connectStartId)
             "
@@ -3307,37 +3426,7 @@ defineExpose({ fitView, zoomBy })
             :height="view.h + 14"
           />
           <polygon
-            v-if="view.isArea && selectedNodeSet.has(view.node.id)"
-            class="area-selection-ring"
-            :points="view.areaPoints"
-          />
-          <g
-            v-if="view.isArea && selectedNodeSet.has(view.node.id)"
-            class="area-point-handles"
-          >
-            <circle
-              v-for="handle in view.areaPointViews"
-              :key="`area-point-${view.node.id}-${handle.index}`"
-              class="area-point-hit"
-              :cx="handle.point.x"
-              :cy="handle.point.y"
-              r="11"
-              @pointerdown="
-                startAreaPointDrag($event, view.node, handle.index, view.node.points![handle.index])
-              "
-            />
-            <circle
-              v-for="handle in view.areaPointViews"
-              :key="`area-point-dot-${view.node.id}-${handle.index}`"
-              class="area-point-dot"
-              :cx="handle.point.x"
-              :cy="handle.point.y"
-              r="4"
-              pointer-events="none"
-            />
-          </g>
-          <polygon
-            v-if="view.isArea"
+            v-if="view.isPolygon"
             class="node-body"
             :points="view.areaPoints"
             :style="view.bodyStyle"
@@ -3370,6 +3459,40 @@ defineExpose({ fitView, zoomBy })
             :d="view.pathD ?? ''"
             :style="view.bodyStyle"
           />
+          <g
+            v-if="
+              view.resizeMode === 'vertices' &&
+              selectedNodeSet.has(view.node.id) &&
+              singleGeometrySelection &&
+              mode === 'select' &&
+              !draftActive
+            "
+            class="area-overlay"
+          >
+            <polygon class="area-selection-ring" :points="view.areaPoints" />
+            <g class="area-point-handles">
+              <circle
+                v-for="handle in view.areaPointViews"
+                :key="`area-point-${view.node.id}-${handle.index}`"
+                class="area-point-hit"
+                :cx="handle.point.x"
+                :cy="handle.point.y"
+                r="11"
+                @pointerdown="
+                  startAreaPointDrag($event, view.node, handle.index, view.node.points![handle.index])
+                "
+              />
+              <circle
+                v-for="handle in view.areaPointViews"
+                :key="`area-point-dot-${view.node.id}-${handle.index}`"
+                class="area-point-dot"
+                :cx="handle.point.x"
+                :cy="handle.point.y"
+                r="4"
+                pointer-events="none"
+              />
+            </g>
+          </g>
         </g>
       </g>
 
@@ -3472,6 +3595,24 @@ defineExpose({ fitView, zoomBy })
             height="10"
             rx="2"
           />
+        </g>
+        <g
+          class="rotate-marker"
+          :transform="`translate(${selectedGroupResize.rotateHandle.x} ${selectedGroupResize.rotateHandle.y})`"
+          @pointerdown="
+            onRotateDown(
+              $event,
+              'group',
+              undefined,
+              selectedGroupResize.centerWorld,
+              0,
+            )
+          "
+        >
+          <title>旋转整个选择</title>
+          <circle class="rotate-marker-hit" r="11" />
+          <circle class="rotate-marker-dot" r="6" />
+          <path class="rotate-marker-icon" d="M -3 -2 A 3.5 3.5 0 1 1 3 2" />
         </g>
       </g>
 
@@ -3814,10 +3955,23 @@ defineExpose({ fitView, zoomBy })
       </g>
 
       <g v-if="lineDraftPreview" class="line-draft">
+        <polygon
+          v-if="lineDraftPreview.area && lineDraftPreview.points.length >= 3"
+          class="area-draft-fill"
+          :points="lineDraftPreview.joined"
+        />
         <polyline
           v-if="lineDraftPreview.points.length > 1"
           class="line-draft-path"
           :points="lineDraftPreview.joined"
+        />
+        <line
+          v-if="lineDraftPreview.area && lineDraftPreview.points.length >= 3"
+          class="line-draft-preview area-draft-closing"
+          :x1="lineDraftPreview.last.x"
+          :y1="lineDraftPreview.last.y"
+          :x2="lineDraftPreview.closeTo.x"
+          :y2="lineDraftPreview.closeTo.y"
         />
         <line
           v-if="lineDraftPreview.cursor"
@@ -4483,6 +4637,15 @@ defineExpose({ fitView, zoomBy })
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.area-draft-fill {
+  fill: rgba(15, 118, 110, 0.14);
+  stroke: none;
+}
+
+.area-draft-closing {
+  stroke-dasharray: 3 4;
 }
 
 .line-draft-start {

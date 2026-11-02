@@ -44,9 +44,9 @@ const ICONS: Record<ToastTone, string> = {
 
 <style scoped>
 .toast-stack {
-  position: fixed;
+  position: absolute;
   left: 50%;
-  bottom: 48px;
+  top: 64px;
   transform: translateX(-50%);
   z-index: 60;
   display: flex;
@@ -54,11 +54,11 @@ const ICONS: Record<ToastTone, string> = {
   align-items: center;
   gap: 0.4rem;
   pointer-events: none;
-  width: min(92vw, 500px);
+  width: min(92%, 500px);
 }
 
 .toast {
-  pointer-events: auto;
+  pointer-events: none;
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
@@ -101,6 +101,7 @@ const ICONS: Record<ToastTone, string> = {
 }
 
 .toast-close {
+  pointer-events: auto;
   flex: none;
   border: 0;
   background: transparent;
@@ -124,6 +125,6 @@ const ICONS: Record<ToastTone, string> = {
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateY(-6px);
 }
 </style>

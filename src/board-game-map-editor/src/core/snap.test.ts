@@ -427,11 +427,46 @@ describe('area nodes', () => {
     expect(result?.point).toEqual({ x: 50, y: 50 })
   })
 
-  it('does not invent an outline for an area', () => {
+  it('snaps to the nearest area boundary', () => {
     const result = snapPoint(mapOf({ nodes: [area] }), { x: 102, y: 50 }, {
       radius: 4,
     })
-    expect(result).toBeNull()
+    expect(result?.kind).toBe('outline')
+    expect(result?.point).toEqual({ x: 100, y: 50 })
+  })
+
+  it('prefers the area boundary over a far center when the pointer is inside', () => {
+    const result = snapPoint(mapOf({ nodes: [area] }), { x: 97, y: 50 }, {
+      radius: 4,
+    })
+    expect(result?.kind).toBe('outline')
+    expect(result?.point).toEqual({ x: 100, y: 50 })
+  })
+
+  it('is independent of node order when spot center and area fallback overlap', () => {
+    const spot: MapNode = { id: 'spot', label: 'S', x: 200, y: 40, width: 40, height: 40 }
+    const largeArea: MapNode = {
+      ...area,
+      x: 200,
+      y: 200,
+      points: [
+        { x: 0, y: 0 },
+        { x: 400, y: 0 },
+        { x: 400, y: 400 },
+        { x: 0, y: 400 },
+      ],
+    }
+    const pointer = { x: 200, y: 40 }
+    const first = snapPoint(mapOf({ nodes: [spot, largeArea] }), pointer, {
+      radius: 30,
+    })
+    const second = snapPoint(mapOf({ nodes: [largeArea, spot] }), pointer, {
+      radius: 30,
+    })
+    expect(first?.kind).toBe('center')
+    expect(first?.targetId).toBe('spot')
+    expect(second?.kind).toBe('center')
+    expect(second?.targetId).toBe('spot')
   })
 
   it('works on a concave area', () => {

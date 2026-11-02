@@ -1,41 +1,20 @@
-import type {
-  BoardMap,
-  MapEdge,
-  MapLine,
-  MapNode,
-  Point,
-  RouteShape,
-} from '../types/map'
+import type { BoardMap, Point } from '../types/map'
+import { distance } from './geometry'
 import {
-  distance,
-  nodeBoundaryPoint,
-  nodeExtent,
-  nodeHeight,
-  nodeShape,
-  nodeSides,
-  nodeWidth,
-  pointInPolygon,
-  polygonVertices,
-  rotateVector,
-  routeEndDirection,
-  routeSamplePoints,
-  routeStartDirection,
-} from './geometry'
+  type GeometryBounds,
+  type SnapKind,
+  SNAP_PRIORITY,
+} from './geometry-primitives'
+import { adapterFor, geometryRefs } from './geometry-adapters'
 
-/**
- * 吸附类型，数组顺序即优先级：
- * 顶点 > 中心 > 端点 > 拐点 > 几何轮廓 > 连线/线条路径。
- * 点状目标（顶点/中心/端点/拐点）优先于连续目标（轮廓/路径），避免沿路径滑动。
- */
-export const SNAP_PRIORITY = [
-  'vertex',
-  'center',
-  'endpoint',
-  'corner',
-  'outline',
-  'edge',
-] as const
-export type SnapKind = (typeof SNAP_PRIORITY)[number]
+export { SNAP_PRIORITY } from './geometry-primitives'
+export type { SnapKind } from './geometry-primitives'
+export {
+  closestPointOnSegment,
+  nodeVertices,
+  pointInNode,
+  routeCorners,
+} from './geometry-primitives'
 
 export interface SnapCandidate {
   kind: SnapKind
@@ -62,191 +41,22 @@ export interface SnapOptions {
   insideCenter?: boolean
 }
 
-/** area 顶点的包围盒（不含非法点）。 */
-function areaBounds(points: Point[]): {
-  minX: number
-  minY: number
-  maxX: number
-  maxY: number
-} {
-  let minX = Number.POSITIVE_INFINITY
-  let minY = Number.POSITIVE_INFINITY
-  let maxX = Number.NEGATIVE_INFINITY
-  let maxY = Number.NEGATIVE_INFINITY
-  for (const point of points) {
-    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
-      continue
-    }
-    if (point.x < minX) minX = point.x
-    if (point.y < minY) minY = point.y
-    if (point.x > maxX) maxX = point.x
-    if (point.y > maxY) maxY = point.y
-  }
-  return { minX, minY, maxX, maxY }
-}
-
-/** 点到线段最近点（线段两端点包含在内）。 */
-export function closestPointOnSegment(point: Point, a: Point, b: Point): Point {
-  const dx = b.x - a.x
-  const dy = b.y - a.y
-  const lengthSquared = dx * dx + dy * dy
-  if (lengthSquared < 1e-9) return { x: a.x, y: a.y }
-  const t = Math.max(
-    0,
-    Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared),
-  )
-  return { x: a.x + dx * t, y: a.y + dy * t }
-}
-
-/** 点在节点形状内（用于「点节点 = 取中心」）。area 走 point-in-polygon。 */
-export function pointInNode(node: MapNode, point: Point): boolean {
-  if (node.primitive === 'area') {
-    return pointInPolygon(node.points ?? [], point)
-  }
-  const local = rotateVector(
-    { x: point.x - node.x, y: point.y - node.y },
-    -(node.rotation ?? 0),
-  )
-  const halfWidth = nodeWidth(node) / 2
-  const halfHeight = nodeHeight(node) / 2
-  const shape = nodeShape(node)
-  const epsilon = 1e-6
-
-  if (shape === 'circle') {
-    // 渲染时圆的半径取宽度的一半，高度不参与。
-    return local.x * local.x + local.y * local.y <= (halfWidth + epsilon) ** 2
-  }
-  if (shape === 'ellipse') {
-    const nx = local.x / Math.max(halfWidth, epsilon)
-    const ny = local.y / Math.max(halfHeight, epsilon)
-    return nx * nx + ny * ny <= 1 + epsilon
-  }
-  if (shape === 'rect') {
-    return (
-      Math.abs(local.x) <= halfWidth + epsilon &&
-      Math.abs(local.y) <= halfHeight + epsilon
-    )
-  }
-  const sides = shape === 'triangle' ? 3 : nodeSides(node)
-  return pointInPolygon(
-    polygonVertices(nodeWidth(node), nodeHeight(node), sides),
-    local,
-  )
-}
-
-/** 节点可吸附的顶点（本地坐标顶点旋转 + 平移后的世界坐标）；area 直接返回其顶点。 */
-export function nodeVertices(node: MapNode): Point[] {
-  if (node.primitive === 'area') {
-    return (node.points ?? [])
-      .filter(
-        (point) =>
-          point && Number.isFinite(point.x) && Number.isFinite(point.y),
-      )
-      .map((point) => ({ x: point.x, y: point.y }))
-  }
-  const shape = nodeShape(node)
-  let local: Point[]
-  if (shape === 'rect') {
-    const halfWidth = nodeWidth(node) / 2
-    const halfHeight = nodeHeight(node) / 2
-    local = [
-      { x: -halfWidth, y: -halfHeight },
-      { x: halfWidth, y: -halfHeight },
-      { x: halfWidth, y: halfHeight },
-      { x: -halfWidth, y: halfHeight },
-    ]
-  } else if (shape === 'triangle') {
-    local = polygonVertices(nodeWidth(node), nodeHeight(node), 3)
-  } else if (shape === 'polygon') {
-    local = polygonVertices(nodeWidth(node), nodeHeight(node), nodeSides(node))
-  } else {
-    // 圆 / 椭圆没有顶点，靠「轮廓」层吸附。
-    return []
-  }
-  const rotation = node.rotation ?? 0
-  return local.map((vertex) => {
-    const rotated = rotateVector(vertex, rotation)
-    return { x: node.x + rotated.x, y: node.y + rotated.y }
-  })
-}
-
-function pushPoint(points: Point[], point: Point): void {
-  const last = points[points.length - 1]
-  if (last && Math.abs(last.x - point.x) < 1e-9 && Math.abs(last.y - point.y) < 1e-9) {
-    return
-  }
-  points.push(point)
-}
-
-/** 最近点是否落在「这条路线画出来的地方」。 */
-function nearestOnPolyline(point: Point, points: Point[]): Point | null {
-  if (points.length < 2) return null
-  let best: Point | null = null
-  let bestDistance = Number.POSITIVE_INFINITY
-  for (let index = 1; index < points.length; index += 1) {
-    const candidate = closestPointOnSegment(point, points[index - 1], points[index])
-    const currentDistance = distance(point, candidate)
-    if (currentDistance < bestDistance) {
-      bestDistance = currentDistance
-      best = candidate
-    }
-  }
-  return best
-}
-
-/**
- * 路线上的「拐点」：折线的每个控制点都是真正的转角；
- * 正交的 waypoint 也会被路径穿过。贝塞尔的控制柄在曲线外，不能当拐点。
- */
-export function routeCorners(route: RouteShape): Point[] {
-  if (route.type === 'polyline' || route.type === 'orthogonal') {
-    return route.points
-  }
-  return []
-}
-
-/** 连线被裁剪后的两个端点（与画布渲染保持一致）。 */
-function edgeEndpoints(
-  edge: MapEdge,
-  from: MapNode,
-  to: MapNode,
-): { start: Point; end: Point } | null {
-  if (edge.from === edge.to) return null
-  const startDirection = routeStartDirection(
-    from,
-    edge.route.points,
-    to,
-    edge.route.type,
-  )
-  const endDirection = routeEndDirection(from, edge.route.points, to, edge.route.type)
-  return {
-    start: nodeBoundaryPoint(from, startDirection),
-    end: nodeBoundaryPoint(to, { x: -endDirection.x, y: -endDirection.y }),
-  }
-}
-
-function withinBounds(point: Point, points: Point[], radius: number): boolean {
-  let minX = Number.POSITIVE_INFINITY
-  let minY = Number.POSITIVE_INFINITY
-  let maxX = Number.NEGATIVE_INFINITY
-  let maxY = Number.NEGATIVE_INFINITY
-  for (const item of points) {
-    if (item.x < minX) minX = item.x
-    if (item.y < minY) minY = item.y
-    if (item.x > maxX) maxX = item.x
-    if (item.y > maxY) maxY = item.y
-  }
+function withinBounds(
+  point: Point,
+  bounds: GeometryBounds,
+  radius: number,
+): boolean {
   return (
-    point.x >= minX - radius &&
-    point.x <= maxX + radius &&
-    point.y >= minY - radius &&
-    point.y <= maxY + radius
+    point.x >= bounds.minX - radius &&
+    point.x <= bounds.maxX + radius &&
+    point.y >= bounds.minY - radius &&
+    point.y <= bounds.maxY + radius
   )
 }
 
 /**
  * 求最佳吸附点：按 SNAP_PRIORITY 分档，档内取最近。
- * 指针落在节点内部时「中心」无条件入选（保留「点节点 = 取中心」的习惯）。
+ * 几何候选由 geometry-adapters 提供；这里只负责半径过滤、优先级和强制中心规则。
  */
 export function snapPoint(
   map: BoardMap,
@@ -255,107 +65,72 @@ export function snapPoint(
 ): SnapCandidate | null {
   const radius = Math.max(0, options.radius)
   const best = new Map<SnapKind, SnapCandidate>()
+  /** 每个 kind 当前候选的来源：always / fallback / 普通。 */
+  const forceModes = new Map<SnapKind, 'always' | 'fallback' | undefined>()
 
-  const consider = (
-    kind: SnapKind,
-    target: 'node' | 'edge' | 'line',
-    candidate: Point,
-    targetId: string,
-    force = false,
-  ): void => {
-    const currentDistance = distance(point, candidate)
-    if (!force && currentDistance > radius) return
-    const previous = best.get(kind)
-    if (previous && previous.distance <= currentDistance) return
-    best.set(kind, {
-      kind,
-      point: candidate,
-      distance: currentDistance,
-      targetId,
-      target,
-    })
-  }
-
-  for (const node of map.nodes) {
-    if (options.excludeNodeIds?.has(node.id)) continue
-    const isArea =
-      node.primitive === 'area' &&
-      Array.isArray(node.points) &&
-      node.points.length >= 3
-    // area 的包围盒来自顶点；用 width/height 的缺省会把它整块筛掉。
-    const box = isArea
-      ? areaBounds(node.points as Point[])
-      : (() => {
-          const extent = nodeExtent(node)
-          return {
-            minX: node.x - extent.x,
-            minY: node.y - extent.y,
-            maxX: node.x + extent.x,
-            maxY: node.y + extent.y,
-          }
-        })()
-    if (
-      point.x < box.minX - radius ||
-      point.x > box.maxX + radius ||
-      point.y < box.minY - radius ||
-      point.y > box.maxY + radius
-    ) {
+  for (const ref of geometryRefs(map)) {
+    if (ref.kind === 'spot-node' || ref.kind === 'area-node') {
+      if (options.excludeNodeIds?.has(ref.node.id)) continue
+    } else if (ref.kind === 'edge-route') {
+      if (options.excludePathIds?.has(ref.edge.id)) continue
+    } else if (options.excludePathIds?.has(ref.line.id)) {
       continue
     }
 
-    for (const vertex of nodeVertices(node)) {
-      consider('vertex', 'node', vertex, node.id)
-    }
-    const forceCenter =
-      options.insideCenter !== false && pointInNode(node, point)
-    consider('center', 'node', { x: node.x, y: node.y }, node.id, forceCenter)
-    if (!isArea) {
-      // area 没有「形状轮廓」，跳过用默认圆算出来的伪轮廓。
-      const direction = { x: point.x - node.x, y: point.y - node.y }
-      consider('outline', 'node', nodeBoundaryPoint(node, direction), node.id)
+    const adapter = adapterFor(ref)
+    const bounds = adapter.prefilterBounds?.(ref) ?? adapter.bounds(ref)
+    if (!bounds || !withinBounds(point, bounds, radius)) continue
+
+    for (const target of adapter.snapTargets(ref, point)) {
+      const mode = target.force
+      const forceEnabled =
+        mode !== undefined && options.insideCenter !== false
+      const isAlways = mode === 'always' && forceEnabled
+      const isFallback = mode === 'fallback' && forceEnabled
+      const currentDistance = distance(point, target.point)
+      if (!forceEnabled && currentDistance > radius) continue
+
+      const previous = best.get(target.kind)
+      const previousMode = forceModes.get(target.kind)
+      const rank = isAlways ? 2 : isFallback ? 0 : 1
+      const previousRank =
+        previousMode === 'always' ? 2 : previousMode === 'fallback' ? 0 : 1
+      if (
+        previous &&
+        (rank < previousRank ||
+          (rank === previousRank && previous.distance <= currentDistance))
+      ) {
+        continue
+      }
+      best.set(target.kind, {
+        kind: target.kind,
+        point: target.point,
+        distance: currentDistance,
+        targetId: target.targetId,
+        target: target.target,
+      })
+      if (isAlways) forceModes.set(target.kind, 'always')
+      else if (isFallback) forceModes.set(target.kind, 'fallback')
+      else forceModes.delete(target.kind)
     }
   }
 
-  const nodeById = new Map(map.nodes.map((node) => [node.id, node]))
-  for (const edge of map.edges) {
-    if (options.excludePathIds?.has(edge.id)) continue
-    const from = nodeById.get(edge.from)
-    const to = nodeById.get(edge.to)
-    if (!from || !to) continue
-    const endpoints = edgeEndpoints(edge, from, to)
-    if (!endpoints) continue
-    for (const corner of routeCorners(edge.route)) {
-      consider('corner', 'edge', corner, edge.id)
-    }
-    const polyline = routeSamplePoints(
-      endpoints.start,
-      edge.route.points,
-      endpoints.end,
-      edge.route,
-    )
-    if (!withinBounds(point, polyline, radius)) continue
-    const nearest = nearestOnPolyline(point, polyline)
-    if (nearest) consider('edge', 'edge', nearest, edge.id)
-  }
-
-  for (const line of map.lines as MapLine[]) {
-    if (options.excludePathIds?.has(line.id)) continue
-    // 线条端点是自由坐标，单独作为点状目标（与顶点同级体验）。
-    consider('endpoint', 'line', line.from, line.id)
-    consider('endpoint', 'line', line.to, line.id)
-    // 多段线的每个转角点同样是点状目标。
-    for (const corner of routeCorners(line.route)) {
-      consider('corner', 'line', corner, line.id)
-    }
-    const polyline = routeSamplePoints(line.from, line.route.points, line.to, line.route)
-    if (!withinBounds(point, polyline, radius)) continue
-    const nearest = nearestOnPolyline(point, polyline)
-    if (nearest) consider('edge', 'line', nearest, line.id)
-  }
-
+  // fallback 中心只有在附近没有任何非 fallback 候选时才允许兜底。
+  const hasNonFallbackNearby = [...best.entries()].some(
+    ([kind, candidate]) =>
+      candidate.distance <= radius && forceModes.get(kind) !== 'fallback',
+  )
   for (const kind of SNAP_PRIORITY) {
     const candidate = best.get(kind)
-    if (candidate) return candidate
+    if (!candidate) continue
+    if (
+      forceModes.get(kind) === 'fallback' &&
+      candidate.distance > radius &&
+      hasNonFallbackNearby
+    ) {
+      continue
+    }
+    return candidate
   }
   return null
 }
@@ -381,6 +156,16 @@ export function snapLabel(candidate: SnapCandidate): string {
 /** 调试/测试用：把点列去重（保持首尾）。 */
 export function dedupePoints(points: Point[]): Point[] {
   const result: Point[] = []
-  for (const point of points) pushPoint(result, point)
+  for (const point of points) {
+    const last = result[result.length - 1]
+    if (
+      last &&
+      Math.abs(last.x - point.x) < 1e-9 &&
+      Math.abs(last.y - point.y) < 1e-9
+    ) {
+      continue
+    }
+    result.push(point)
+  }
   return result
 }

@@ -834,3 +834,170 @@ export function nodeBounds(nodes: MapNode[]): Bounds | null {
   }
   return { minX, minY, maxX, maxY }
 }
+
+/** 多边形绝对面积（鞋带公式）。顶点顺序不限，首尾不重复。 */
+export function polygonArea(points: Point[]): number {
+  if (points.length < 3) return 0
+  let sum = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const a = points[index]
+    const b = points[(index + 1) % points.length]
+    sum += a.x * b.y - b.x * a.y
+  }
+  return Math.abs(sum) / 2
+}
+
+/**
+ * 面节点的拓扑代表点：优先外接框中心，其次面积质心，最后在包围盒内网格搜索。
+ * 保证返回点尽量落在多边形内部；凹面/质心在面外时也能得到稳定锚点。
+ */
+export function polygonRepresentativePoint(points: Point[]): Point | null {
+  if (points.length < 3) return null
+  const bounds = points.reduce(
+    (acc, point) => ({
+      minX: Math.min(acc.minX, point.x),
+      minY: Math.min(acc.minY, point.y),
+      maxX: Math.max(acc.maxX, point.x),
+      maxY: Math.max(acc.maxY, point.y),
+    }),
+    {
+      minX: Number.POSITIVE_INFINITY,
+      minY: Number.POSITIVE_INFINITY,
+      maxX: Number.NEGATIVE_INFINITY,
+      maxY: Number.NEGATIVE_INFINITY,
+    },
+  )
+  const center = {
+    x: (bounds.minX + bounds.maxX) / 2,
+    y: (bounds.minY + bounds.maxY) / 2,
+  }
+  if (pointInPolygon(points, center)) return center
+
+  let crossSum = 0
+  let cx = 0
+  let cy = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const a = points[index]
+    const b = points[(index + 1) % points.length]
+    const cross = a.x * b.y - b.x * a.y
+    crossSum += cross
+    cx += (a.x + b.x) * cross
+    cy += (a.y + b.y) * cross
+  }
+  if (Math.abs(crossSum) > 1e-9) {
+    const centroid = { x: cx / (3 * crossSum), y: cy / (3 * crossSum) }
+    if (pointInPolygon(points, centroid)) return centroid
+  }
+
+  let best: Point | null = null
+  let bestDistance = Number.POSITIVE_INFINITY
+  const steps = 32
+  for (let row = 1; row < steps; row += 1) {
+    for (let column = 1; column < steps; column += 1) {
+      const candidate = {
+        x: bounds.minX + ((bounds.maxX - bounds.minX) * column) / steps,
+        y: bounds.minY + ((bounds.maxY - bounds.minY) * row) / steps,
+      }
+      if (!pointInPolygon(points, candidate)) continue
+      const current = Math.hypot(
+        candidate.x - center.x,
+        candidate.y - center.y,
+      )
+      if (current < bestDistance) {
+        bestDistance = current
+        best = candidate
+      }
+    }
+  }
+  return best ?? { ...points[0] }
+}
+
+const POLYGON_EPSILON = 1e-9
+
+function cross(a: Point, b: Point, c: Point): number {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+function pointOnSegment(
+  point: Point,
+  a: Point,
+  b: Point,
+  epsilon: number,
+): boolean {
+  return (
+    Math.min(a.x, b.x) - epsilon <= point.x &&
+    point.x <= Math.max(a.x, b.x) + epsilon &&
+    Math.min(a.y, b.y) - epsilon <= point.y &&
+    point.y <= Math.max(a.y, b.y) + epsilon
+  )
+}
+
+function segmentsIntersect(
+  a: Point,
+  b: Point,
+  c: Point,
+  d: Point,
+): boolean {
+  const d1 = cross(a, b, c)
+  const d2 = cross(a, b, d)
+  const d3 = cross(c, d, a)
+  const d4 = cross(c, d, b)
+  if (
+    ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+    ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+  ) {
+    return true
+  }
+  if (
+    Math.abs(d1) <= POLYGON_EPSILON &&
+    pointOnSegment(c, a, b, POLYGON_EPSILON)
+  ) {
+    return true
+  }
+  if (
+    Math.abs(d2) <= POLYGON_EPSILON &&
+    pointOnSegment(d, a, b, POLYGON_EPSILON)
+  ) {
+    return true
+  }
+  if (
+    Math.abs(d3) <= POLYGON_EPSILON &&
+    pointOnSegment(a, c, d, POLYGON_EPSILON)
+  ) {
+    return true
+  }
+  if (
+    Math.abs(d4) <= POLYGON_EPSILON &&
+    pointOnSegment(b, c, d, POLYGON_EPSILON)
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * 是否为简单多边形：至少 3 个不同顶点，且任意两条不相邻边不相交、不重叠。
+ * 用于手工绘制面节点；自相交的轮廓必须拒绝，而不是静默修正。
+ */
+export function isSimplePolygon(points: Point[]): boolean {
+  if (points.length < 3) return false
+  if (polygonArea(points) <= POLYGON_EPSILON) return false
+  for (let i = 0; i < points.length; i += 1) {
+    for (let j = i + 1; j < points.length; j += 1) {
+      if (distance(points[i], points[j]) <= POLYGON_EPSILON) return false
+    }
+  }
+  const count = points.length
+  for (let i = 0; i < count; i += 1) {
+    const a = points[i]
+    const b = points[(i + 1) % count]
+    for (let j = i + 1; j < count; j += 1) {
+      // 相邻边共享端点，跳过；首尾两条边也属于相邻边。
+      if (j === i + 1 || (i === 0 && j === count - 1)) continue
+      const c = points[j]
+      const d = points[(j + 1) % count]
+      if (segmentsIntersect(a, b, c, d)) return false
+    }
+  }
+  return true
+}

@@ -26,6 +26,9 @@ import {
   shapePathD,
   rotatePoint,
   signedDistanceToLine,
+  isSimplePolygon,
+  polygonArea,
+  polygonRepresentativePoint,
   worldToScreen,
 } from './geometry'
 import type { Point } from '../types/map'
@@ -489,5 +492,82 @@ describe('pointInPolygon', () => {
         { x: 1, y: 1 },
       ),
     ).toBe(false)
+  })
+})
+
+describe('polygon helpers', () => {
+  it('computes absolute area regardless of winding', () => {
+    const square = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+      { x: 0, y: 10 },
+    ]
+    expect(polygonArea(square)).toBe(100)
+    expect(polygonArea([...square].reverse())).toBe(100)
+    expect(polygonArea(square.slice(0, 2))).toBe(0)
+  })
+
+  it('accepts a simple polygon and rejects self-intersection', () => {
+    expect(
+      isSimplePolygon([
+        { x: 0, y: 0 },
+        { x: 40, y: 0 },
+        { x: 40, y: 40 },
+        { x: 0, y: 40 },
+      ]),
+    ).toBe(true)
+    expect(
+      isSimplePolygon([
+        { x: 0, y: 0 },
+        { x: 40, y: 40 },
+        { x: 40, y: 0 },
+        { x: 0, y: 40 },
+      ]),
+    ).toBe(false)
+  })
+
+  it('rejects duplicate vertices and degenerate polygons', () => {
+    expect(
+      isSimplePolygon([
+        { x: 0, y: 0 },
+        { x: 20, y: 0 },
+        { x: 20, y: 0 },
+        { x: 0, y: 20 },
+      ]),
+    ).toBe(false)
+    expect(
+      isSimplePolygon([
+        { x: 0, y: 0 },
+        { x: 10, y: 10 },
+        { x: 20, y: 20 },
+      ]),
+    ).toBe(false)
+  })
+
+  it('picks an interior representative point for a concave polygon', () => {
+    const points = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 40 },
+      { x: 40, y: 40 },
+      { x: 40, y: 100 },
+      { x: 0, y: 100 },
+    ]
+    const point = polygonRepresentativePoint(points)
+    expect(point).toBeTruthy()
+    if (!point) return
+    let inside = false
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+      const a = points[i]
+      const b = points[j]
+      if (
+        a.y > point.y !== b.y > point.y &&
+        point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x
+      ) {
+        inside = !inside
+      }
+    }
+    expect(inside).toBe(true)
   })
 })

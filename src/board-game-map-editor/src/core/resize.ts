@@ -1,9 +1,7 @@
-import type { MapEdge, MapNode, NodeShape, Point } from '../types/map'
+import type { MapNode, NodeShape, Point } from '../types/map'
 import {
   MIN_NODE_SIZE,
-  nodeHeight,
   nodeShape,
-  nodeWidth,
   rotatePoint,
   rotateVector,
 } from './geometry'
@@ -390,51 +388,4 @@ export function groupResizeTransform(
   return { scale, anchor }
 }
 
-export interface GroupScaleResult {
-  nodes: Map<string, { x: number; y: number; width: number; height: number }>
-  /** 只有两端都在组内的连线才会出现在这里。 */
-  edgePoints: Map<string, Point[]>
-}
 
-/**
- * 以 anchor 为中心等比缩放一组节点。
- * 节点位置、宽高按同一比例变化，旋转角不变；
- * 只有两端都在组内的连线控制点一起缩放。
- */
-export function scaleGroup(
-  nodes: MapNode[],
-  edges: MapEdge[],
-  ids: ReadonlySet<string>,
-  anchor: Point,
-  scale: number,
-): GroupScaleResult {
-  const result: GroupScaleResult = {
-    nodes: new Map(),
-    edgePoints: new Map(),
-  }
-  const transform = (point: Point): Point => ({
-    x: anchor.x + (point.x - anchor.x) * scale,
-    y: anchor.y + (point.y - anchor.y) * scale,
-  })
-
-  for (const node of nodes) {
-    if (!ids.has(node.id)) continue
-    const position = transform(node)
-    result.nodes.set(node.id, {
-      x: position.x,
-      y: position.y,
-      width: nodeWidth(node) * scale,
-      height: nodeHeight(node) * scale,
-    })
-  }
-
-  for (const edge of edges) {
-    if (!ids.has(edge.from) || !ids.has(edge.to)) continue
-    result.edgePoints.set(
-      edge.id,
-      edge.route.points.map((point) => transform(point)),
-    )
-  }
-
-  return result
-}

@@ -10,7 +10,6 @@ import {
   NODE_TEXT_KEYS,
   OBJECT_STATUSES,
   PRIMITIVES,
-  ROUTE_TYPES,
   type BoardMap,
   type MapEdge,
   type MapLine,
@@ -21,9 +20,12 @@ import {
   type ObjectStatus,
   type Primitive,
   type PropValue,
-  type RouteShape,
 } from '../types/map'
-import { MAX_CORNER_RADIUS } from './geometry'
+import {
+  validateAreaGeometry,
+  validateRouteGeometry,
+  type GeometryIssue,
+} from './geometry-adapters'
 import { TEXT_SIZE_MAX, TEXT_SIZE_MIN } from './text'
 import { buildTopology } from './topology'
 
@@ -275,51 +277,7 @@ function validateNodeSemantics(
     )
   }
   if (isArea) {
-    if (!Array.isArray(node.points) || node.points.length < 3) {
-      add(
-        'error',
-        'area-points-count',
-        `${subject}是 area，points 必须是至少 3 个顶点的数组。`,
-        target,
-      )
-    } else {
-      const invalid = node.points.some(
-        (point) =>
-          !point || !isFiniteNumber(point.x) || !isFiniteNumber(point.y),
-      )
-      if (invalid) {
-        add(
-          'error',
-          'area-point-invalid',
-          `${subject}的 area 顶点包含无效数值。`,
-          target,
-        )
-      }
-    }
-    if (node.shape !== undefined || node.sides !== undefined) {
-      add(
-        'error',
-        'area-shape-conflict',
-        `${subject}是 area，不能再设置 shape / sides。`,
-        target,
-      )
-    }
-    if (node.width !== undefined || node.height !== undefined) {
-      add(
-        'warning',
-        'area-size-ignored',
-        `${subject}是 area，width / height 会被忽略。`,
-        target,
-      )
-    }
-    if (node.rotation !== undefined && node.rotation !== 0) {
-      add(
-        'warning',
-        'area-rotation-ignored',
-        `${subject}是 area，rotation 会被忽略。`,
-        target,
-      )
-    }
+    addGeometryIssues(validateAreaGeometry(node), subject, target, add)
   }
 
   if (
@@ -402,77 +360,15 @@ function validateNodeSemantics(
 }
 
 /** 连线和独立线条共用的路线校验。 */
-function validateRouteShape(
-  route: RouteShape | undefined,
+function addGeometryIssues(
+  issues: GeometryIssue[],
   subject: string,
-  target: { edgeId?: string },
+  target: { nodeId?: string; edgeId?: string; lineId?: string },
   add: AddIssue,
-): boolean {
-  if (!route || !ROUTE_TYPES.includes(route.type)) {
-    add('error', 'invalid-route-type', `${subject}的路线类型无效。`, target)
-    return false
+): void {
+  for (const issue of issues) {
+    add(issue.severity, issue.code, `${subject}${issue.message}`, target)
   }
-  if (!Array.isArray(route.points)) {
-    add('error', 'invalid-route-points', `${subject}的控制点不是数组。`, target)
-    return false
-  }
-  const invalidPoint = route.points.some(
-    (point) => !point || !isFiniteNumber(point.x) || !isFiniteNumber(point.y),
-  )
-  if (invalidPoint) {
-    add('error', 'invalid-route-point', `${subject}的控制点包含无效数值。`, target)
-    return false
-  }
-
-  if (route.type === 'straight' && route.points.length > 0) {
-    add(
-      'error',
-      'unused-route-points',
-      `${subject}是直线，但带有 ${route.points.length} 个不会显示的控制点。`,
-      target,
-    )
-  }
-  if (route.type === 'polyline' && route.points.length === 0) {
-    add(
-      'error',
-      'polyline-without-points',
-      `${subject}是折线，但没有控制点；请改用直线或至少添加 1 个控制点。`,
-      target,
-    )
-  }
-  if (route.type === 'bezier' && route.points.length !== 2) {
-    add(
-      'error',
-      'bezier-point-count',
-      `${subject}的贝塞尔曲线需要 2 个控制点（当前 ${route.points.length} 个）。`,
-      target,
-    )
-  }
-  if (route.cornerRadius !== undefined) {
-    if (
-      route.type !== 'polyline' &&
-      route.type !== 'orthogonal'
-    ) {
-      add(
-        'error',
-        'invalid-corner-radius',
-        `${subject}的圆角只支持折线和正交路线。`,
-        target,
-      )
-    } else if (
-      !isFiniteNumber(route.cornerRadius) ||
-      route.cornerRadius < 0 ||
-      route.cornerRadius > MAX_CORNER_RADIUS
-    ) {
-      add(
-        'error',
-        'invalid-corner-radius',
-        `${subject}的圆角半径必须是 0–${MAX_CORNER_RADIUS} 的数值。`,
-        target,
-      )
-    }
-  }
-  return true
 }
 
 export function validateMap(map: BoardMap): ValidationResult {
@@ -806,7 +702,12 @@ export function validateMap(map: BoardMap): ValidationResult {
       )
     }
 
-    validateRouteShape(edge.route, `连接 ${edge.id} `, { edgeId: edge.id }, add)
+    addGeometryIssues(
+      validateRouteGeometry(edge.route),
+      `连接 ${edge.id} `,
+      { edgeId: edge.id },
+      add,
+    )
     validateRoleProps(edge, `连接 ${edge.id} `, { edgeId: edge.id }, add)
   }
 
@@ -886,7 +787,12 @@ export function validateMap(map: BoardMap): ValidationResult {
       add('error', 'invalid-line-arrow-size', `线条 ${line.id} 的箭头大小必须是 4–64。`)
     }
 
-    validateRouteShape(line.route, `线条 ${line.id} `, {}, add)
+    addGeometryIssues(
+      validateRouteGeometry(line.route),
+      `线条 ${line.id} `,
+      {},
+      add,
+    )
     validateLineText(line, `线条 ${line.id} `, add)
     validateRoleProps(line, `线条 ${line.id} `, {}, add)
   }

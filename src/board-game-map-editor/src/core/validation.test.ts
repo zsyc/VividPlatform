@@ -495,12 +495,28 @@ describe('schema v3 semantics', () => {
     expect(codes(result, 'error')).toContain('area-shape-conflict')
   })
 
-  it('warns when area size or rotation is set', () => {
+  it('warns when an area outline self-intersects', () => {
+    const result = validateMap(
+      makeMap([
+        areaNode({
+          points: [
+            { x: 0, y: 0 },
+            { x: 100, y: 100 },
+            { x: 100, y: 0 },
+            { x: 0, y: 100 },
+          ],
+        }),
+      ]),
+    )
+    expect(codes(result, 'warning')).toContain('area-self-intersection')
+  })
+
+  it('warns when area size is set but not when rotation is used', () => {
     const result = validateMap(
       makeMap([areaNode({ width: 60, height: 40, rotation: 30 })]),
     )
     expect(codes(result, 'warning')).toContain('area-size-ignored')
-    expect(codes(result, 'warning')).toContain('area-rotation-ignored')
+    expect(codes(result, 'warning')).not.toContain('area-rotation-ignored')
   })
 
   it('reports invalid-role on a node and on a connection', () => {

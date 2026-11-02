@@ -3,10 +3,9 @@ import type { BackgroundImage } from '../types/ui'
 import {
   type Bounds,
   measurementDefaultLabel,
-  nodeExtent,
-  orthogonalPath,
   rotatePoint,
 } from './geometry'
+import { adapterFor, geometryRefForNode } from './geometry-adapters'
 
 /** 扩展边界以包含一个点。 */
 function include(bounds: Bounds, point: Point): void {
@@ -14,6 +13,13 @@ function include(bounds: Bounds, point: Point): void {
   bounds.minY = Math.min(bounds.minY, point.y)
   bounds.maxX = Math.max(bounds.maxX, point.x)
   bounds.maxY = Math.max(bounds.maxY, point.y)
+}
+
+function includeBounds(bounds: Bounds, next: Bounds): void {
+  bounds.minX = Math.min(bounds.minX, next.minX)
+  bounds.minY = Math.min(bounds.minY, next.minY)
+  bounds.maxX = Math.max(bounds.maxX, next.maxX)
+  bounds.maxY = Math.max(bounds.maxY, next.maxY)
 }
 
 function emptyBounds(): Bounds {
@@ -34,27 +40,10 @@ function isValid(bounds: Bounds): boolean {
   )
 }
 
-/** 路线在包围盒里的点：端点 + 控制点 + 正交肘形。 */
-function includeRoute(
-  bounds: Bounds,
-  start: Point,
-  controls: Point[],
-  end: Point,
-  type: BoardMap['edges'][number]['route']['type'],
-): void {
-  include(bounds, start)
-  include(bounds, end)
-  for (const point of controls) include(bounds, point)
-  if (type === 'orthogonal') {
-    for (const point of orthogonalPath(start, controls, end)) {
-      include(bounds, point)
-    }
-  }
-}
-
 /**
  * 地图内容包围盒：
- * - 节点、连线控制点、独立线条、测量点/标签参与；
+ * - 节点、连线、独立线条、测量点/标签参与；
+ * - 几何包围盒统一由适配器给出；
  * - 底图默认不参与，只有完全没有其它内容时才按底图兜底。
  */
 export function mapContentBounds(
@@ -66,17 +55,10 @@ export function mapContentBounds(
   let hasContent = false
 
   for (const node of map.nodes) {
-    if (node.primitive === 'area' && Array.isArray(node.points) && node.points.length > 0) {
-      // area 的几何是 points，宽高对它是无意义的缺省值，不能拿 nodeExtent 兜底。
-      for (const point of node.points) include(bounds, point)
-      hasContent = true
-      continue
-    }
-    const extent = nodeExtent(node)
-    bounds.minX = Math.min(bounds.minX, node.x - extent.x)
-    bounds.minY = Math.min(bounds.minY, node.y - extent.y)
-    bounds.maxX = Math.max(bounds.maxX, node.x + extent.x)
-    bounds.maxY = Math.max(bounds.maxY, node.y + extent.y)
+    const ref = geometryRefForNode(node)
+    const next = adapterFor(ref).bounds(ref)
+    if (!next) continue
+    includeBounds(bounds, next)
     hasContent = true
   }
 
@@ -84,12 +66,18 @@ export function mapContentBounds(
     const from = nodeById.get(edge.from)
     const to = nodeById.get(edge.to)
     if (!from || !to) continue
-    includeRoute(bounds, from, edge.route.points, to, edge.route.type)
+    const ref = { kind: 'edge-route' as const, edge, from, to }
+    const next = adapterFor(ref).bounds(ref)
+    if (!next) continue
+    includeBounds(bounds, next)
     hasContent = true
   }
 
   for (const line of map.lines) {
-    includeRoute(bounds, line.from, line.route.points, line.to, line.route.type)
+    const ref = { kind: 'line-route' as const, line }
+    const next = adapterFor(ref).bounds(ref)
+    if (!next) continue
+    includeBounds(bounds, next)
     hasContent = true
   }
 

@@ -271,7 +271,7 @@ export interface Viewport {
   k: number
 }
 
-export type EditorMode = 'select' | 'connect' | 'line' | 'measure'
+export type EditorMode = 'select' | 'connect' | 'line' | 'area' | 'measure'
 
 /** 选择状态：节点可多选，连线/线条也可与节点同时被选中（框选混合）；测量单选用 ID。 */
 export interface Selection {

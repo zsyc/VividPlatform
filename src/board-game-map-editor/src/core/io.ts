@@ -40,6 +40,10 @@ import {
 import { nowIso } from './document'
 import { isValidHexColor } from './color'
 import { MAX_CORNER_RADIUS } from './geometry'
+import {
+  pointInPolygon,
+  polygonRepresentativePoint,
+} from './geometry'
 import { TEXT_SIZE_MAX, TEXT_SIZE_MIN } from './text'
 
 export type ParseMapResult =
@@ -731,6 +735,14 @@ function parseNode(
     if (value.shape !== undefined || value.sides !== undefined) {
       errors.push(`${where} 是 area，不能同时设置 shape / sides。`)
       return null
+    }
+    // x/y 必须是面内代表点；旧数据/外部 JSON 也在这里归一化。
+    if (!pointInPolygon(node.points, { x: node.x, y: node.y })) {
+      const representative = polygonRepresentativePoint(node.points)
+      if (representative) {
+        node.x = representative.x
+        node.y = representative.y
+      }
     }
   }
 

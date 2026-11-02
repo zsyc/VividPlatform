@@ -5,7 +5,6 @@ import {
   nodeResizeStart,
   resizeNodeDims,
   resizeNodeFrame,
-  scaleGroup,
 } from './resize'
 import { MIN_NODE_SIZE } from './geometry'
 import type { MapNode } from '../types/map'
@@ -236,35 +235,6 @@ describe('standard-anchor frames', () => {
     )
     expect(frame.width).toBeCloseTo(48, 6)
     expect(frame.height).toBeCloseTo(24, 6)
-  })
-})
-
-describe('scaleGroup', () => {
-  it('scales selected nodes and only fully internal edge controls', () => {
-    const nodes: MapNode[] = [
-      { id: 'a', label: '1', x: 10, y: 10, width: 20, height: 20 },
-      { id: 'b', label: '2', x: 30, y: 10, width: 20, height: 20 },
-      { id: 'c', label: '3', x: 90, y: 10, width: 20, height: 20 },
-    ]
-    const edges = [
-      {
-        id: 'internal',
-        from: 'a',
-        to: 'b',
-        route: { type: 'polyline' as const, points: [{ x: 20, y: 0 }] },
-      },
-      {
-        id: 'external',
-        from: 'a',
-        to: 'c',
-        route: { type: 'polyline' as const, points: [{ x: 50, y: 0 }] },
-      },
-    ]
-    const result = scaleGroup(nodes, edges, new Set(['a', 'b']), { x: 0, y: 0 }, 2)
-    expect(result.nodes.get('a')).toEqual({ x: 20, y: 20, width: 40, height: 40 })
-    expect(result.nodes.get('c')).toBeUndefined()
-    expect(result.edgePoints.get('internal')).toEqual([{ x: 40, y: 0 }])
-    expect(result.edgePoints.has('external')).toBe(false)
   })
 })
 

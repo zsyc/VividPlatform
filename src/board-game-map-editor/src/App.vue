@@ -92,9 +92,27 @@ import {
   defaultRoute,
   distance,
   interiorAngleDeg,
+  isSimplePolygon,
+  polygonArea,
+  polygonRepresentativePoint,
   rotatePoint,
 } from './core/geometry'
-import { scaleGroup } from './core/resize'
+import {
+  adapterFor,
+  edgeRotationCenter,
+  geometryRefForNode,
+  type GeometryRef,
+} from './core/geometry-adapters'
+import {
+  indexSelectionSource,
+  restoreSelectionGeometry,
+  rotateSelection,
+  scaleSelection,
+  selectionBounds,
+  transformableEdgeIds,
+  transformableGeometryRefs,
+  type SelectionSourceIndex,
+} from './core/selection-transform'
 import {
   filterSelection,
   mergeMixed,
@@ -337,10 +355,20 @@ let groupDragBase: {
     string,
     { line: MapLine; from: Point; to: Point; points: Point[] }
   >
+  edges: Map<string, { edge: MapEdge; points: Point[] }>
+  nodeIds: Set<string>
+  lineIds: Set<string>
+  edgeIds: Set<string>
 } | null = null
 /** 本次缩放结束时要记住的新节点尺寸（避免 pointermove 每帧写 localStorage）。 */
 let pendingNodeSize: { width: number; height: number } | null = null
 let groupResizeSource: BoardMap | null = null
+let groupResizeIndex: SelectionSourceIndex | null = null
+let groupResizeRefs: GeometryRef[] = []
+let groupRotateSource: BoardMap | null = null
+let groupRotateIndex: SelectionSourceIndex | null = null
+let groupRotateRefs: GeometryRef[] = []
+let groupRotateCenter: Point | null = null
 
 const storedResult = loadStoredMap()
 const restoredViewport = loadStoredViewport()
@@ -370,8 +398,18 @@ const modeHint = computed(() => {
   if (mode.value === 'measure') {
     return `测量模式：点击画布放置测量点 · 吸附会自动贴合顶点/中心/端点/轮廓/连线 · 按住 Ctrl 自由取点`
   }
+  if (mode.value === 'area') {
+    const count = lineDraftPoints.value.length
+    if (count > 0) {
+      return `面模式：已放 ${count} 个顶点 · 继续点击添加 · 点击首点附近 / 双击 / 右键闭合 · Backspace 撤销上一点 · Esc 取消`
+    }
+    return '面模式：依次点击顶点，自动闭合为面节点（可点在几何上，自动吸附）'
+  }
   if (mode.value === 'line') {
     const count = lineDraftPoints.value.length
+    if (branchDraftSource.value) {
+      return `分支绘制：已放 ${count} 个点 · 末端必须落在节点 / 连接点 · 继续点击添加 · Backspace 撤销上一点 · Esc 取消`
+    }
     if (count > 0) {
       return `线条模式：已放 ${count} 个点 · 继续点击添加 · 双击闭合 · 右键结束（保留全部点）· Esc 放弃最后一点并固定 · 按住 Ctrl 关吸附`
     }
@@ -667,12 +705,13 @@ watch(
   { deep: true },
 )
 
-// 离开线条模式时，未完成的草稿立即作废（不写入文档、不进入撤销栈）。
-watch(mode, (next) => {
-  if (next !== 'line') {
-    lineDraftPoints.value = []
-    abortBranchDraft()
-  }
+// 离开线条 / 面模式时，未完成的草稿立即作废（不写入文档、不进入撤销栈）。
+watch(mode, (next, previous) => {
+  if (next === previous) return
+  const wasDraftMode = previous === 'line' || previous === 'area'
+  if (!wasDraftMode) return
+  lineDraftPoints.value = []
+  abortBranchDraft()
 })
 
 function setMode(next: EditorMode): void {
@@ -945,6 +984,14 @@ function cancelConnect(): void {
 function onAddLine(x: number, y: number): void {
   const point = { x: roundCoord(x), y: roundCoord(y) }
   const points = lineDraftPoints.value
+  // 面模式：点击首点附近即闭合，不再追加重复顶点。
+  if (mode.value === 'area' && points.length >= 3) {
+    const closeDistance = 10 / Math.max(viewport.value.k, 0.01)
+    if (distance(points[0], point) < closeDistance) {
+      finishLine()
+      return
+    }
+  }
   const last = points[points.length - 1]
   if (last) {
     // 以屏幕距离判断「太近」：双击的第二次点击会被这里吞掉，不会产生重复点。
@@ -974,9 +1021,76 @@ function onAddLine(x: number, y: number): void {
 }
 
 /** 双击结束：2 个点 = 直线，3 个及以上 = 多段线（中间点作为控制点）。 */
+/**
+ * 用当前顶点创建面节点。失败时不修改文档，调用方保留草稿。
+ * 面是 MapNode，不是闭合 MapLine；points 首尾不重复。
+ */
+function createAreaNode(points: Point[]): MapNode | null {
+  const vertices: Point[] = []
+  for (const point of points) {
+    const rounded = { x: roundCoord(point.x), y: roundCoord(point.y) }
+    const last = vertices[vertices.length - 1]
+    if (last && distance(last, rounded) <= 1e-9) continue
+    vertices.push(rounded)
+  }
+  while (
+    vertices.length > 1 &&
+    distance(vertices[0], vertices[vertices.length - 1]) <= 1e-9
+  ) {
+    vertices.pop()
+  }
+  if (vertices.length < 3) {
+    addToast('面至少需要 3 个不同顶点（Backspace 撤销上一点，Esc 取消）', 'warning')
+    return null
+  }
+  if (polygonArea(vertices) <= 1e-6) {
+    addToast(
+      '面的面积太小或顶点共线：Backspace 撤销上一点，或 Esc 取消后重画',
+      'warning',
+    )
+    return null
+  }
+  if (!isSimplePolygon(vertices)) {
+    addToast(
+      '轮廓自相交：Backspace 撤销上一点，或 Esc 取消后重画',
+      'warning',
+    )
+    return null
+  }
+  const representative = polygonRepresentativePoint(vertices)
+  const bounds = boundsOfPoints(vertices)
+  const node: MapNode = {
+    id: makeId('node'),
+    label: nextNodeLabel(doc.value.nodes),
+    x: roundCoord(representative?.x ?? bounds.x + bounds.width / 2),
+    y: roundCoord(representative?.y ?? bounds.y + bounds.height / 2),
+    primitive: 'area',
+    points: vertices,
+    color: '#ffffff',
+    opacity: 0.6,
+    showStroke: true,
+  }
+  transact(() => {
+    doc.value.nodes.push(node)
+  })
+  selection.value = selectSingle('node', node.id)
+  sidebarTab.value = 'inspector'
+  return node
+}
+
 function finishLine(prebound?: BoundBranchTarget): void {
   const points = [...lineDraftPoints.value]
   lineDraftPoints.value = []
+  if (points.length === 0) return
+  if (mode.value === 'area') {
+    const node = createAreaNode(points)
+    if (!node) {
+      lineDraftPoints.value = points
+      return
+    }
+    addToast(`已添加 ${node.points?.length ?? 0} 边形面`, 'success')
+    return
+  }
   if (points.length < 2) {
     abortBranchDraft()
     if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
@@ -1002,6 +1116,16 @@ function finishLine(prebound?: BoundBranchTarget): void {
 function finishLineClosed(): void {
   const points = trimLineTail([...lineDraftPoints.value])
   lineDraftPoints.value = []
+  if (points.length === 0) return
+  if (mode.value === 'area') {
+    const node = createAreaNode(points)
+    if (!node) {
+      lineDraftPoints.value = points
+      return
+    }
+    addToast(`已添加 ${node.points?.length ?? 0} 边形面`, 'success')
+    return
+  }
   if (points.length < 2) {
     abortBranchDraft()
     if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
@@ -1026,6 +1150,25 @@ function settleLine(): void {
   const points = [...lineDraftPoints.value]
   if (points.length === 0) return
   const kept = points.slice(0, -1)
+  if (mode.value === 'area') {
+    if (kept.length < 3) {
+      lineDraftPoints.value = []
+      abortBranchDraft()
+      addToast('已放弃最后一个点，剩余顶点不足，面绘制取消', 'info')
+      return
+    }
+    lineDraftPoints.value = []
+    const node = createAreaNode(kept)
+    if (!node) {
+      lineDraftPoints.value = points
+      return
+    }
+    addToast(
+      `已放弃最后一个点，闭合为 ${node.points?.length ?? 0} 边形面`,
+      'success',
+    )
+    return
+  }
   if (kept.length < 2) {
     lineDraftPoints.value = []
     abortBranchDraft()
@@ -1066,6 +1209,30 @@ function abortBranchDraft(): void {
   branchDraftSource.value = null
 }
 
+/** 取消当前线条 / 面 / 分支草稿，保证任何失败状态都有明确出口。 */
+function cancelDraft(): void {
+  if (lineDraftPoints.value.length === 0 && !branchDraftSource.value) return
+  lineDraftPoints.value = []
+  abortBranchDraft()
+  addToast('已取消当前绘制', 'info')
+}
+
+/** 撤销草稿的最后一个顶点；清空后自动退出绘制。 */
+function removeLastDraftPoint(): void {
+  const points = lineDraftPoints.value
+  if (points.length === 0) return
+  lineDraftPoints.value = points.slice(0, -1)
+  if (lineDraftPoints.value.length === 0) {
+    abortBranchDraft()
+    addToast('已撤销最后一个点，绘制取消', 'info')
+    return
+  }
+  addToast(
+    `已撤销上一个点，剩余 ${lineDraftPoints.value.length} 个点`,
+    'info',
+  )
+}
+
 function createLine(
   points: Point[],
   prebound?: BoundBranchTarget,
@@ -1096,7 +1263,10 @@ function createLine(
     const bound =
       prebound ?? findBranchTarget(line.to, edge.id, branch.index)
     if (!bound) {
-      addToast('分支末端必须连接有效节点或连接点，请继续绘制或取消', 'warning')
+      addToast(
+        '分支末端必须连接有效节点或连接点：继续点击目标，Backspace 撤销上一点，Esc 取消',
+        'warning',
+      )
       return null
     }
     line.to = { ...bound.point }
@@ -1554,10 +1724,12 @@ function buildGroupDragBase(): void {
   for (const id of selection.value.nodes) {
     const node = findNode(doc.value, id)
     if (!node) continue
-    // area 的几何在 points 里，拖动时要连同顶点一起平移。
+    // 有顶点编辑能力的几何（面节点）拖动时连顶点一起平移。
+    const ref = geometryRefForNode(node)
+    const vertices = adapterFor(ref).vertexHandles?.(ref)
     const points =
-      node.primitive === 'area' && Array.isArray(node.points)
-        ? node.points.map((point) => ({ x: point.x, y: point.y }))
+      vertices && vertices.length > 0
+        ? vertices.map((point) => ({ x: point.x, y: point.y }))
         : null
     nodes.set(id, { node, x: node.x, y: node.y, points })
   }
@@ -1576,42 +1748,77 @@ function buildGroupDragBase(): void {
       })
     }
   }
-  groupDragBase = { nodes, lines }
+  const edges = new Map<string, { edge: MapEdge; points: Point[] }>()
+  for (const id of transformableEdgeIds(doc.value, selection.value)) {
+    const edge = findEdge(doc.value, id)
+    if (edge) {
+      edges.set(id, {
+        edge,
+        points: edge.route.points.map((point) => ({ ...point })),
+      })
+    }
+  }
+  groupDragBase = {
+    nodes,
+    lines,
+    edges,
+    nodeIds: new Set(nodes.keys()),
+    lineIds: new Set(lines.keys()),
+    edgeIds: new Set(edges.keys()),
+  }
 }
 
 /** 把所有初始位置的节点/线条平移 (dx, dy)；area 连顶点一起平移。 */
 function applyGroupDelta(dx: number, dy: number): void {
   if (!groupDragBase) return
   for (const base of groupDragBase.nodes.values()) {
-    base.node.x = roundCoord(base.x + dx)
-    base.node.y = roundCoord(base.y + dy)
+    const node = base.node
+    node.x = base.x
+    node.y = base.y
     if (base.points) {
-      base.node.points = base.points.map((point) => ({
-        x: roundCoord(point.x + dx),
-        y: roundCoord(point.y + dy),
+      node.points = base.points.map((point) => ({ ...point }))
+    }
+    const ref = geometryRefForNode(node)
+    adapterFor(ref).translate?.(ref, { x: dx, y: dy })
+    node.x = roundCoord(node.x)
+    node.y = roundCoord(node.y)
+    if (node.points) {
+      node.points = node.points.map((point) => ({
+        x: roundCoord(point.x),
+        y: roundCoord(point.y),
       }))
     }
   }
-  const movedNodeIds = new Set(
-    [...groupDragBase.nodes.values()].map((base) => base.node.id),
-  )
+  const movedNodeIds = groupDragBase.nodeIds
   for (const base of groupDragBase.lines.values()) {
-    base.line.from = {
-      x: roundCoord(base.from.x + dx),
-      y: roundCoord(base.from.y + dy),
-    }
-    base.line.to = {
-      x: roundCoord(base.to.x + dx),
-      y: roundCoord(base.to.y + dy),
-    }
-    base.line.route.points = base.points.map((point) => ({
-      x: roundCoord(point.x + dx),
-      y: roundCoord(point.y + dy),
+    const line = base.line
+    line.from = { ...base.from }
+    line.to = { ...base.to }
+    line.route.points = base.points.map((point) => ({ ...point }))
+    const ref = { kind: 'line-route' as const, line }
+    adapterFor(ref).translate?.(ref, { x: dx, y: dy })
+    line.from = { x: roundCoord(line.from.x), y: roundCoord(line.from.y) }
+    line.to = { x: roundCoord(line.to.x), y: roundCoord(line.to.y) }
+    line.route.points = line.route.points.map((point) => ({
+      x: roundCoord(point.x),
+      y: roundCoord(point.y),
     }))
   }
-  const movedLineIds = new Set(
-    [...groupDragBase.lines.values()].map((base) => base.line.id),
-  )
+  const movedLineIds = groupDragBase.lineIds
+  for (const base of groupDragBase.edges.values()) {
+    const edge = base.edge
+    edge.route.points = base.points.map((point) => ({ ...point }))
+    const from = findNode(doc.value, edge.from)
+    const to = findNode(doc.value, edge.to)
+    if (!from || !to) continue
+    const ref = { kind: 'edge-route' as const, edge, from, to }
+    adapterFor(ref).translate?.(ref, { x: dx, y: dy })
+    edge.route.points = edge.route.points.map((point) => ({
+      x: roundCoord(point.x),
+      y: roundCoord(point.y),
+    }))
+  }
+  const movedEdgeIds = groupDragBase.edgeIds
   for (const base of groupDragBase.lines.values()) {
     const source = branchSourceOf(base.line)
     if (source && !(source.target === 'line' && movedLineIds.has(source.id))) {
@@ -1628,6 +1835,10 @@ function applyGroupDelta(dx: number, dy: number): void {
   for (const id of movedLineIds) {
     syncBranchesForSource('line', id)
     syncBranchEndsForLine(id)
+  }
+  for (const id of movedEdgeIds) {
+    syncBranchesForSource('edge', id)
+    syncEdgeJunctionBranches(id)
   }
   // 结构化分支：被拖动的分支线两个端点重新钉回拓扑目标；
   // 未拖动但目标节点被拖动的分支，终点跟随节点。
@@ -1649,8 +1860,8 @@ function moveNode(id: string, x: number, y: number): void {
   if (!base) {
     const node = findNode(doc.value, id)
     if (node) {
-      node.x = x
-      node.y = y
+      const ref = geometryRefForNode(node)
+      adapterFor(ref).translate?.(ref, { x: x - node.x, y: y - node.y })
       syncBranchEndsForNode(id)
     }
     return
@@ -1690,48 +1901,97 @@ function resizeNode(
 ): void {
   const node = findNode(doc.value, id)
   if (!node) return
-  node.x = roundCoord(x)
-  node.y = roundCoord(y)
-  node.width = roundCoord(Math.max(MIN_NODE_SIZE, width))
-  node.height = roundCoord(Math.max(MIN_NODE_SIZE, height))
-  pendingNodeSize = { width: node.width, height: node.height }
+  const box = {
+    x: roundCoord(x),
+    y: roundCoord(y),
+    width: roundCoord(Math.max(MIN_NODE_SIZE, width)),
+    height: roundCoord(Math.max(MIN_NODE_SIZE, height)),
+  }
+  const ref = geometryRefForNode(node)
+  adapterFor(ref).resizeBox?.(ref, box)
+  pendingNodeSize = { width: box.width, height: box.height }
+  syncBranchEndsForNode(id)
 }
 
-/** 多节点组缩放：每次移动都从起始快照重新计算，避免误差累积。 */
+/** 组缩放 / 组旋转结束后，让分支端点重新贴合几何。 */
+function syncAfterGroupTransform(): void {
+  syncBranchEndsForNodes(new Set(selection.value.nodes))
+  for (const id of selection.value.lines) {
+    syncBranchesForSource('line', id)
+    syncBranchEndsForLine(id)
+  }
+  syncEdgeBranchLines(new Set(selection.value.lines))
+  for (const id of transformableEdgeIds(doc.value, selection.value)) {
+    syncBranchesForSource('edge', id)
+    syncEdgeJunctionBranches(id)
+  }
+}
+
+/** 组缩放：每次移动都从起始快照重新计算，避免误差累积。 */
 function onGroupResizeStart(): void {
   beginDrag()
   groupResizeSource = cloneMap(doc.value)
+  groupResizeIndex = indexSelectionSource(groupResizeSource)
+  groupResizeRefs = transformableGeometryRefs(doc.value, selection.value)
 }
 
 function resizeGroup(scale: number, anchorX: number, anchorY: number): void {
   const source = groupResizeSource
   if (!source) return
-  const ids = new Set(selection.value.nodes)
-  const result = scaleGroup(source.nodes, source.edges, ids, {
-    x: anchorX,
-    y: anchorY,
-  }, scale)
-  // 每帧建一次索引，避免「每个选中对象再扫一遍整张地图」。
-  const nodeById = new Map(doc.value.nodes.map((node) => [node.id, node]))
-  const edgeById = new Map(doc.value.edges.map((edge) => [edge.id, edge]))
-  for (const [id, dims] of result.nodes) {
-    const node = nodeById.get(id)
-    if (!node) continue
-    // area 的缩放需要连顶点一起算（S2）；S1 先跳过，避免只改 x/y 造成数据漂移。
-    if (node.primitive === 'area') continue
-    node.x = roundCoord(dims.x)
-    node.y = roundCoord(dims.y)
-    node.width = roundCoord(dims.width)
-    node.height = roundCoord(dims.height)
-  }
-  for (const [id, points] of result.edgePoints) {
-    const edge = edgeById.get(id)
-    if (!edge) continue
-    edge.route.points = points.map((point) => ({
-      x: roundCoord(point.x),
-      y: roundCoord(point.y),
-    }))
-  }
+  restoreSelectionGeometry(
+    source,
+    doc.value,
+    selection.value,
+    groupResizeIndex ?? undefined,
+  )
+  scaleSelection(
+    doc.value,
+    selection.value,
+    scale,
+    { x: anchorX, y: anchorY },
+    groupResizeRefs,
+  )
+  syncAfterGroupTransform()
+}
+
+function onGroupRotateStart(): void {
+  beginDrag()
+  groupRotateSource = cloneMap(doc.value)
+  groupRotateIndex = indexSelectionSource(groupRotateSource)
+  groupRotateRefs = transformableGeometryRefs(doc.value, selection.value)
+  const bounds = selectionBounds(doc.value, selection.value)
+  groupRotateCenter = bounds
+    ? {
+        x: (bounds.minX + bounds.maxX) / 2,
+        y: (bounds.minY + bounds.maxY) / 2,
+      }
+    : null
+}
+
+function rotateGroup(delta: number): void {
+  const source = groupRotateSource
+  const center = groupRotateCenter
+  if (!source || !center) return
+  restoreSelectionGeometry(
+    source,
+    doc.value,
+    selection.value,
+    groupRotateIndex ?? undefined,
+  )
+  rotateSelection(
+    doc.value,
+    selection.value,
+    delta,
+    center,
+    groupRotateRefs,
+  )
+  syncAfterGroupTransform()
+}
+
+function endGroupRotate(): void {
+  groupRotateSource = null
+  groupRotateCenter = null
+  endDrag()
 }
 
 function endGroupResize(): void {
@@ -1739,11 +1999,37 @@ function endGroupResize(): void {
   endDrag()
 }
 
+function cancelDrag(): void {
+  const before = dragBefore
+  dragBefore = null
+  groupDragBase = null
+  groupResizeSource = null
+  groupResizeIndex = null
+  groupResizeRefs = []
+  groupRotateSource = null
+  groupRotateIndex = null
+  groupRotateRefs = []
+  groupRotateCenter = null
+  nodeRotateBase = null
+  lineRotateBase = null
+  edgeRotateBase = null
+  measurementRotateBase = null
+  pendingNodeSize = null
+  if (before) doc.value = before
+}
+
 function endDrag(): void {
   const before = dragBefore
   dragBefore = null
   groupDragBase = null
   groupResizeSource = null
+  groupResizeIndex = null
+  groupResizeRefs = []
+  groupRotateSource = null
+  groupRotateIndex = null
+  groupRotateRefs = []
+  groupRotateCenter = null
+  nodeRotateBase = null
   lineRotateBase = null
   edgeRotateBase = null
   measurementRotateBase = null
@@ -2056,6 +2342,17 @@ function detachBranchEnd(line: MapLine): boolean {
   return true
 }
 
+/** 面节点的分支/线条落点：逻辑目标仍是节点，几何落点走真实边界。 */
+function nodeAttachmentPoint(node: MapNode, reference: Point): Point {
+  const ref = geometryRefForNode(node)
+  const adapter = adapterFor(ref)
+  if (adapter.renderMode?.(ref) !== 'polygon') {
+    return { x: node.x, y: node.y }
+  }
+  const direction = { x: reference.x - node.x, y: reference.y - node.y }
+  return adapter.boundaryPoint?.(ref, direction) ?? { x: node.x, y: node.y }
+}
+
 function syncBranchEndsForNodes(nodeIds: Set<string>): void {
   if (nodeIds.size === 0) return
   const nodesById = new Map(doc.value.nodes.map((node) => [node.id, node]))
@@ -2064,7 +2361,11 @@ function syncBranchEndsForNodes(nodeIds: Set<string>): void {
     const end = branchEndOf(line)
     if (end?.type !== 'node' || !nodeIds.has(end.id)) continue
     const node = nodesById.get(end.id)
-    if (node) line.to = { x: node.x, y: node.y }
+    if (node) {
+      const reference =
+        line.route.points[line.route.points.length - 1] ?? line.from
+      line.to = nodeAttachmentPoint(node, reference)
+    }
   }
   for (const edge of doc.value.edges) {
     for (const junction of edge.junctions ?? []) {
@@ -2074,7 +2375,11 @@ function syncBranchEndsForNodes(nodeIds: Set<string>): void {
         }
         const node = nodesById.get(branch.target.id)
         const line = linesById.get(branch.lineId)
-        if (node && line) line.to = { x: node.x, y: node.y }
+        if (node && line) {
+          const reference =
+            line.route.points[line.route.points.length - 1] ?? line.from
+          line.to = nodeAttachmentPoint(node, reference)
+        }
       }
     }
   }
@@ -2186,10 +2491,11 @@ function bindBranchEnd(line: MapLine): boolean {
       }
     | null = null
   for (const node of doc.value.nodes) {
-    const distance = Math.hypot(line.to.x - node.x, line.to.y - node.y)
+    const targetPoint = nodeAttachmentPoint(node, line.to)
+    const distance = Math.hypot(line.to.x - targetPoint.x, line.to.y - targetPoint.y)
     if (distance > threshold) continue
     if (!best || distance < best.distance) {
-      best = { distance, type: 'node', id: node.id, point: { x: node.x, y: node.y } }
+      best = { distance, type: 'node', id: node.id, point: targetPoint }
     }
   }
   // 结构化分支线没有可引用的角点拓扑，不把它作为绑定目标。
@@ -2270,13 +2576,14 @@ function findBranchTarget(
   const threshold = 18 / Math.max(viewport.value.k, 0.01)
   let best: (BoundBranchTarget & { distance: number }) | null = null
   for (const node of doc.value.nodes) {
-    const distance = Math.hypot(point.x - node.x, point.y - node.y)
+    const targetPoint = nodeAttachmentPoint(node, point)
+    const distance = Math.hypot(point.x - targetPoint.x, point.y - targetPoint.y)
     if (distance > threshold) continue
     if (best && best.distance <= distance) continue
     best = {
       distance,
       target: { type: 'node', id: node.id },
-      point: { x: node.x, y: node.y },
+      point: targetPoint,
     }
   }
   for (const edge of doc.value.edges) {
@@ -2336,7 +2643,11 @@ function syncEdgeBranchLines(lineIds: Set<string>): void {
         if (fromPoint) line.from = { ...fromPoint }
         if (branch.target.type === 'node') {
           const node = nodesById.get(branch.target.id)
-          if (node) line.to = { x: node.x, y: node.y }
+          if (node) {
+            const reference =
+              line.route.points[line.route.points.length - 1] ?? line.from
+            line.to = nodeAttachmentPoint(node, reference)
+          }
           continue
         }
         const targetEdge = edgesById.get(branch.target.edgeId)
@@ -2891,10 +3202,10 @@ function onAreaPointStart(nodeId: string): void {
 
 function onAreaPointMove(nodeId: string, index: number, x: number, y: number): void {
   const node = findNode(doc.value, nodeId)
-  if (!node?.points?.[index]) return
-  node.points[index] = { x, y }
-  node.x = node.points.reduce((sum, point) => sum + point.x, 0) / node.points.length
-  node.y = node.points.reduce((sum, point) => sum + point.y, 0) / node.points.length
+  if (!node) return
+  const ref = geometryRefForNode(node)
+  adapterFor(ref).moveVertex?.(ref, index, { x, y })
+  syncBranchEndsForNode(nodeId)
 }
 
 function openValidation(): void {
@@ -3474,11 +3785,12 @@ function acceptCandidates(ids: string[]): void {
       const elementColor = '#ffffff'
       const outlineColor = invertedHex(candidate.color)
       if (isArea && candidate.worldPoints.length >= 3) {
+        const representative = polygonRepresentativePoint(candidate.worldPoints)
         const node: MapNode = {
           id: makeId('node'),
           label: nextNodeLabel(doc.value.nodes),
-          x: bounds.x + bounds.width / 2,
-          y: bounds.y + bounds.height / 2,
+          x: representative?.x ?? bounds.x + bounds.width / 2,
+          y: representative?.y ?? bounds.y + bounds.height / 2,
           primitive: 'area',
           points: candidate.worldPoints.map((point) => ({ ...point })),
           color: elementColor,
@@ -3744,8 +4056,17 @@ function rotateBackground(rotation: number): void {
 }
 
 // ---- 旋转（节点 / 线条 / 连线） ----
+let nodeRotateBase: { id: string; center: Point } | null = null
 let lineRotateBase:
-  | { id: string; from: Point; to: Point; points: Point[]; center: Point }
+  | {
+      id: string
+      from: Point
+      to: Point
+      points: Point[]
+      center: Point
+      textStyle?: MapLine['textStyle']
+      labels?: MapLine['labels']
+    }
   | null = null
 let edgeRotateBase:
   | { id: string; points: Point[]; center: Point }
@@ -3755,20 +4076,34 @@ let measurementRotateBase:
   | null = null
 
 function onNodeRotateStart(id: string): void {
-  if (!findNode(doc.value, id)) return
+  const node = findNode(doc.value, id)
+  if (!node) return
   selection.value = selectSingle('node', id)
   beginDrag()
+  // 面节点旋转后会重算 x/y；拖拽期间必须使用固定的起始中心。
+  nodeRotateBase = { id, center: { x: node.x, y: node.y } }
 }
 
 function rotateNode(id: string, rotation: number): void {
   const node = findNode(doc.value, id)
   if (!node) return
-  node.rotation = rotation
+  const previous = node.rotation ?? 0
+  const delta = rotation - previous
+  if (Math.abs(delta) < 1e-9) return
+  const ref = geometryRefForNode(node)
+  const center =
+    nodeRotateBase?.id === id
+      ? nodeRotateBase.center
+      : { x: node.x, y: node.y }
+  adapterFor(ref).rotate?.(ref, delta, center)
+  syncBranchEndsForNode(id)
 }
 
 function onLineRotateStart(id: string): void {
   const line = findLine(doc.value, id)
   if (!line) return
+  // 分支线的起点/终点属于拓扑连接，不允许旋转整条分支破坏绑定。
+  if (line.role === 'branch' || edgeBranchOfLine(id)) return
   selection.value = selectSingle('line', id)
   beginDrag()
   lineRotateBase = {
@@ -3780,6 +4115,16 @@ function onLineRotateStart(id: string): void {
       x: (line.from.x + line.to.x) / 2,
       y: (line.from.y + line.to.y) / 2,
     },
+    textStyle: line.textStyle
+      ? {
+          ...line.textStyle,
+          offset: line.textStyle.offset ? { ...line.textStyle.offset } : undefined,
+        }
+      : undefined,
+    labels: line.labels?.map((label) => ({
+      ...label,
+      offset: label.offset ? { ...label.offset } : undefined,
+    })),
   }
 }
 
@@ -3787,13 +4132,25 @@ function rotateLine(id: string, delta: number): void {
   const base = lineRotateBase
   const line = findLine(doc.value, id)
   if (!base || !line || base.id !== id) return
-  line.from = rotatePoint(base.from, base.center, delta)
-  line.to = rotatePoint(base.to, base.center, delta)
-  line.route.points = base.points.map((point) =>
-    rotatePoint(point, base.center, delta),
-  )
+  line.from = { ...base.from }
+  line.to = { ...base.to }
+  line.route.points = base.points.map((point) => ({ ...point }))
+  line.textStyle = base.textStyle
+    ? {
+        ...base.textStyle,
+        offset: base.textStyle.offset ? { ...base.textStyle.offset } : undefined,
+      }
+    : undefined
+  line.labels = base.labels?.map((label) => ({
+    ...label,
+    offset: label.offset ? { ...label.offset } : undefined,
+  }))
+  const ref = { kind: 'line-route' as const, line }
+  adapterFor(ref).rotate?.(ref, delta, base.center)
   syncBranchesForSource('line', id)
   syncBranchEndsForLine(id)
+  // 结构化分支线不能旋转自己的起点；非分支线这里无副作用。
+  syncEdgeBranchLines(new Set([id]))
 }
 
 function onEdgeRotateStart(id: string): void {
@@ -3803,11 +4160,10 @@ function onEdgeRotateStart(id: string): void {
   beginDrag()
   const from = findNode(doc.value, edge.from)
   const to = findNode(doc.value, edge.to)
+  if (!from || !to) return
+  const center = edgeRotationCenter(edge, from, to)
+  if (!center) return
   const points = edge.route.points.map((point) => ({ ...point }))
-  const all = [...points]
-  if (from) all.push({ x: from.x, y: from.y })
-  if (to) all.push({ x: to.x, y: to.y })
-  const center = boundsCenter(all)
   edgeRotateBase = { id, points, center }
 }
 
@@ -3816,19 +4172,14 @@ function rotateEdge(id: string, delta: number): void {
   const base = edgeRotateBase
   const edge = findEdge(doc.value, id)
   if (!base || !edge || base.id !== id) return
-  edge.route.points = base.points.map((point) =>
-    rotatePoint(point, base.center, delta),
-  )
+  const from = findNode(doc.value, edge.from)
+  const to = findNode(doc.value, edge.to)
+  if (!from || !to) return
+  edge.route.points = base.points.map((point) => ({ ...point }))
+  const ref = { kind: 'edge-route' as const, edge, from, to }
+  adapterFor(ref).rotate?.(ref, delta, base.center)
   syncBranchesForSource('edge', id)
-}
-
-function boundsCenter(points: Point[]): Point {
-  const xs = points.map((point) => point.x)
-  const ys = points.map((point) => point.y)
-  return {
-    x: (Math.min(...xs) + Math.max(...xs)) / 2,
-    y: (Math.min(...ys) + Math.max(...ys)) / 2,
-  }
+  syncEdgeJunctionBranches(id)
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -3920,8 +4271,14 @@ function onKeyDown(event: KeyboardEvent): void {
 
   if (event.key === 'Escape') {
     if (lineDraftPoints.value.length > 0) {
-      // 多段绘制：放弃最后一个点，并固定已经成形的线条。
-      settleLine()
+      // 面 / 分支草稿没有「部分落地」的合理语义，Esc 直接取消；
+      // 普通线条仍按原习惯：放弃最后一点并固定剩余部分。
+      if (mode.value === 'area' || branchDraftSource.value) {
+        event.preventDefault()
+        cancelDraft()
+      } else {
+        settleLine()
+      }
     } else if (selectedRoutePoint.value) {
       selectedRoutePoint.value = null
     } else if (connectStartId.value) {
@@ -3953,6 +4310,12 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Delete' || event.key === 'Backspace') {
+    // 绘制中优先撤销草稿顶点：这是自相交 / 未绑定分支的修改出口。
+    if (lineDraftPoints.value.length > 0) {
+      event.preventDefault()
+      removeLastDraftPoint()
+      return
+    }
     if (selectedRoutePoint.value) {
       event.preventDefault()
       deleteSelectedRoutePoint()
@@ -3976,6 +4339,7 @@ function onKeyDown(event: KeyboardEvent): void {
   if (key === 'v') setMode('select')
   else if (key === 'c') setMode('connect')
   else if (key === 'l') setMode('line')
+  else if (key === 'a') setMode('area')
   else if (key === 'm') openMeasureTab()
 }
 
@@ -4067,6 +4431,18 @@ onBeforeUnmount(() => {
             <line x1="5" y1="19" x2="19" y2="5" />
             <circle cx="5" cy="19" r="2" />
             <circle cx="19" cy="5" r="2" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="mode-button mode-icon"
+          :class="{ active: mode === 'area' }"
+          :aria-pressed="mode === 'area'"
+          title="面：依次点击顶点，闭合成不规则面节点（A）"
+          @click="setMode('area')"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 7 L12 3 L20 9 L17 19 L6 21 Z" />
           </svg>
         </button>
         <button
@@ -4231,6 +4607,7 @@ onBeforeUnmount(() => {
           @select-line="selectLine"
           @select-measurement="selectMeasurement"
           @clear-selection="clearSelection"
+          @cancel-drag="cancelDrag"
           @select-candidate="selectCandidate"
           @select-candidates="selectCandidates"
           @select-control="selectRoutePoint"
@@ -4287,6 +4664,9 @@ onBeforeUnmount(() => {
           @resize-group-start="onGroupResizeStart"
           @resize-group-move="resizeGroup"
           @resize-group-end="endGroupResize"
+          @group-rotate-start="onGroupRotateStart"
+          @group-rotate-move="rotateGroup"
+          @group-rotate-end="endGroupRotate"
           @control-drag-start="onControlDragStart"
           @control-drag-move="moveControlPoint"
           @control-drag-end="endDrag"
@@ -4297,6 +4677,30 @@ onBeforeUnmount(() => {
           @area-point-move="onAreaPointMove"
           @area-point-end="endDrag"
         />
+
+        <ToastStack :toasts="toasts" @dismiss="dismissToast" />
+
+        <div
+          v-if="lineDraftPoints.length > 0"
+          class="draft-actions"
+          role="toolbar"
+          aria-label="绘制操作"
+        >
+          <span class="draft-count">{{ lineDraftPoints.length }} 点</span>
+          <button type="button" @click="removeLastDraftPoint">撤销上一点</button>
+          <button type="button" class="draft-finish" @click="finishLine()">
+            {{
+              mode === 'area'
+                ? '闭合面'
+                : branchDraftSource
+                  ? '完成分支'
+                  : '结束线条'
+            }}
+          </button>
+          <button type="button" class="draft-cancel" @click="cancelDraft">
+            取消
+          </button>
+        </div>
 
         <div v-if="mode === 'connect'" class="connect-banner">
           <span class="connect-dot" aria-hidden="true"></span>
@@ -4588,7 +4992,6 @@ onBeforeUnmount(() => {
       @apply-raw="applyRawBackground"
     />
 
-    <ToastStack :toasts="toasts" @dismiss="dismissToast" />
     <ConfirmDialog
       v-if="dialog"
       :dialog="dialog"
@@ -4940,6 +5343,65 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+
+.draft-actions {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.35rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 118, 110, 0.35);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.16);
+  font-size: 12px;
+  color: #0f172a;
+}
+
+.draft-actions .draft-count {
+  padding: 0 0.35rem;
+  color: #0f766e;
+  font-variant-numeric: tabular-nums;
+}
+
+.draft-actions button {
+  border: 1px solid #cbd5e1;
+  background: #fff;
+  color: #0f172a;
+  border-radius: 999px;
+  padding: 0.3rem 0.7rem;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.draft-actions button:hover {
+  border-color: #0f766e;
+  color: #0f766e;
+}
+
+.draft-actions .draft-finish {
+  border-color: #0f766e;
+  background: #0f766e;
+  color: #fff;
+}
+
+.draft-actions .draft-finish:hover {
+  background: #115e59;
+  color: #fff;
+}
+
+.draft-actions .draft-cancel {
+  color: #b91c1c;
+}
+
+.draft-actions .draft-cancel:hover {
+  border-color: #b91c1c;
+  color: #b91c1c;
 }
 
 .connect-banner {
