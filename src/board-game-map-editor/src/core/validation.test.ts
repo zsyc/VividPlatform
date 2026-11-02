@@ -268,6 +268,28 @@ describe('validateMap', () => {
     expect(validateMap(map).errors).toEqual([])
   })
 
+  it('accepts a closed polyline whose endpoints coincide', () => {
+    const map = createEmptyMap('闭合线条')
+    map.lines = [
+      {
+        id: 'l1',
+        from: { x: 0, y: 0 },
+        to: { x: 0, y: 0 },
+        route: {
+          type: 'polyline',
+          points: [
+            { x: 10, y: 0 },
+            { x: 10, y: 10 },
+          ],
+        },
+      },
+    ]
+    const result = validateMap(map)
+    expect(
+      result.warnings.some((item) => item.code === 'zero-length-line'),
+    ).toBe(false)
+  })
+
   it('reports an invalid dash field', () => {
     const map = createEmptyMap('线条地图')
     map.lines = [
@@ -404,5 +426,214 @@ describe('validateMap', () => {
     expect(
       result.errors.filter((item) => item.code === 'duplicate-edge-id'),
     ).toHaveLength(1)
+  })
+})
+
+describe('schema v3 semantics', () => {
+  function areaNode(patch: Partial<MapNode> = {}): MapNode {
+    return {
+      id: 'area-1',
+      label: '区域',
+      x: 0,
+      y: 0,
+      primitive: 'area',
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 80 },
+      ],
+      ...patch,
+    }
+  }
+
+  function codes(result: ReturnType<typeof validateMap>, severity: 'error' | 'warning'): string[] {
+    const list = severity === 'error' ? result.errors : result.warnings
+    return list.map((item) => item.code)
+  }
+
+  it('accepts a clean area node', () => {
+    const result = validateMap(makeMap([areaNode()]))
+    expect(result.errors).toEqual([])
+  })
+
+  it('reports invalid-primitive', () => {
+    const result = validateMap(
+      makeMap([areaNode({ primitive: 'blob' as unknown as MapNode['primitive'] })]),
+    )
+    expect(codes(result, 'error')).toContain('invalid-primitive')
+  })
+
+  it('reports points-on-non-area', () => {
+    const result = validateMap(
+      makeMap([{ ...node('a', '1'), points: [{ x: 0, y: 0 }] }]),
+    )
+    expect(codes(result, 'error')).toContain('points-on-non-area')
+  })
+
+  it('reports area-points-count', () => {
+    const result = validateMap(makeMap([areaNode({ points: [{ x: 0, y: 0 }] })]))
+    expect(codes(result, 'error')).toContain('area-points-count')
+  })
+
+  it('reports area-point-invalid', () => {
+    const result = validateMap(
+      makeMap([
+        areaNode({
+          points: [
+            { x: 0, y: 0 },
+            { x: Number.NaN, y: 0 },
+            { x: 10, y: 10 },
+          ],
+        }),
+      ]),
+    )
+    expect(codes(result, 'error')).toContain('area-point-invalid')
+  })
+
+  it('reports area-shape-conflict', () => {
+    const result = validateMap(makeMap([areaNode({ shape: 'rect' })]))
+    expect(codes(result, 'error')).toContain('area-shape-conflict')
+  })
+
+  it('warns when area size or rotation is set', () => {
+    const result = validateMap(
+      makeMap([areaNode({ width: 60, height: 40, rotation: 30 })]),
+    )
+    expect(codes(result, 'warning')).toContain('area-size-ignored')
+    expect(codes(result, 'warning')).toContain('area-rotation-ignored')
+  })
+
+  it('reports invalid-role on a node and on a connection', () => {
+    const nodeResult = validateMap(makeMap([areaNode({ role: 'Bad Role' })]))
+    expect(codes(nodeResult, 'error')).toContain('invalid-role')
+
+    const edgeResult = validateMap(
+      makeMap([node('a', '1'), node('b', '2')], [
+        { ...edge('e1', 'a', 'b'), role: 'UPPER' },
+      ]),
+    )
+    expect(codes(edgeResult, 'error')).toContain('invalid-role')
+  })
+
+  it('reports invalid-status and invalid-confidence', () => {
+    const result = validateMap(
+      makeMap([
+        areaNode({
+          status: 'done' as unknown as MapNode['status'],
+          confidence: 1.4,
+        }),
+      ]),
+    )
+    expect(codes(result, 'error')).toContain('invalid-status')
+    expect(codes(result, 'error')).toContain('invalid-confidence')
+  })
+
+  it('reports invalid-props for non-scalar values', () => {
+    const result = validateMap(
+      makeMap([
+        areaNode({ props: { bad: null } as unknown as MapNode['props'] }),
+      ]),
+    )
+    expect(codes(result, 'error')).toContain('invalid-props')
+  })
+
+  it('reports forbidden-prop-key for prototype keys', () => {
+    const props = JSON.parse('{"__proto__": 1}') as MapNode['props']
+    const result = validateMap(makeMap([areaNode({ props })]))
+    expect(codes(result, 'error')).toContain('forbidden-prop-key')
+  })
+
+  it('reports invalid-source for bad payloads', () => {
+    const result = validateMap(
+      makeMap([
+        areaNode({
+          source: {
+            imageId: 42,
+          } as unknown as MapNode['source'],
+        }),
+      ]),
+    )
+    expect(codes(result, 'error')).toContain('invalid-source')
+
+    const pointsResult = validateMap(
+      makeMap([
+        areaNode({
+          source: {
+            pixelPoints: [{ x: Number.NaN, y: 0 }],
+          },
+        }),
+      ]),
+    )
+    expect(codes(pointsResult, 'error')).toContain('invalid-source')
+  })
+})
+
+describe('text semantics', () => {
+  function errorCodes(result: ReturnType<typeof validateMap>): string[] {
+    return result.errors.map((item) => item.code)
+  }
+
+  it('reports invalid-text-style for unknown text kinds and keys', () => {
+    const unknownKind = validateMap(
+      makeMap([
+        { ...node('a', '1'), textStyles: { foo: {} } as unknown as MapNode['textStyles'] },
+      ]),
+    )
+    expect(errorCodes(unknownKind)).toContain('invalid-text-style')
+
+    const unknownKey = validateMap(
+      makeMap([
+        {
+          ...node('a', '1'),
+          textStyles: { label: { weight: 700 } } as unknown as MapNode['textStyles'],
+        },
+      ]),
+    )
+    expect(errorCodes(unknownKey)).toContain('invalid-text-style')
+  })
+
+  it('reports invalid-font-size', () => {
+    const result = validateMap(
+      makeMap([{ ...node('a', '1'), textStyles: { label: { fontSize: 999 } } }]),
+    )
+    expect(errorCodes(result)).toContain('invalid-font-size')
+  })
+
+  it('reports invalid-text-offset', () => {
+    const result = validateMap(
+      makeMap([
+        {
+          ...node('a', '1'),
+          textStyles: { label: { offset: { x: Number.NaN, y: 0 } } },
+        },
+      ]),
+    )
+    expect(errorCodes(result)).toContain('invalid-text-offset')
+  })
+
+  it('reports invalid-line-label and invalid-segment-label', () => {
+    const map = makeMap([node('a', '1'), node('b', '2')], [])
+    map.lines = [
+      {
+        id: 'l1',
+        from: { x: 0, y: 0 },
+        to: { x: 10, y: 0 },
+        route: { type: 'straight', points: [] },
+        label: 42 as unknown as string,
+      },
+    ]
+    expect(errorCodes(validateMap(map))).toContain('invalid-line-label')
+
+    const segmentMap = makeMap([node('a', '1'), node('b', '2')], [])
+    segmentMap.lines = [
+      {
+        id: 'l1',
+        from: { x: 0, y: 0 },
+        to: { x: 10, y: 0 },
+        route: { type: 'straight', points: [] },
+        labels: [{ text: 1 } as unknown as { text: string }],
+      },
+    ]
+    expect(errorCodes(validateMap(segmentMap))).toContain('invalid-segment-label')
   })
 })

@@ -4,15 +4,13 @@ import { parseMapJson, serializeMap } from './io'
 import { NODE_SHAPES } from '../types/map'
 import type { BackgroundImage } from '../types/ui'
 
-const MAP_KEY = 'bgme.map.v2'
+const MAP_KEY = 'bgme.map.v5'
 const VIEWPORT_KEY = 'bgme.viewport.v1'
 const DEFAULT_SHAPE_KEY = 'bgme.default-shape.v1'
 const DEFAULT_NODE_SIZE_KEY = 'bgme.default-node-size.v2'
 /** 底图元数据（几百字节）与图片本体分开存：拖动位置时只重写元数据。 */
 const BACKGROUND_META_KEY = 'bgme.background.meta.v1'
 const BACKGROUND_IMAGE_KEY = 'bgme.background.image.v1'
-/** 旧版本把图片与参数塞在同一个 key 里；读到就顺手迁移，避免用户的底图凭空消失。 */
-const LEGACY_BACKGROUND_KEY = 'bgme.background.v2'
 
 /** 图片写不下时的固定文案：同样的话只提示一次，避免每次拖动都弹。 */
 const BACKGROUND_IMAGE_TOO_LARGE =
@@ -51,33 +49,61 @@ function getStorage(): Storage | null {
   }
 }
 
-export function loadStoredMap(): LoadedMap {
-  const storage = getStorage()
-  if (!storage) return { map: null }
-  let raw: string | null
+/** 读一个存档 key；读取本身失败（如隐私模式）时给出用户可读的错误。 */
+function readMapRaw(
+  storage: Storage,
+  key: string,
+): { raw: string | null; error?: string } {
   try {
-    raw = storage.getItem(MAP_KEY)
+    return { raw: storage.getItem(key) }
   } catch (error) {
     return {
-      map: null,
+      raw: null,
       error: `读取本地自动保存失败：${error instanceof Error ? error.message : String(error)}`,
     }
   }
-  if (!raw) return { map: null }
+}
 
-  const parsed = parseMapJson(raw)
+/**
+ * 只读当前存档 key。旧版本从未发布使用，不做回读兼容
+ * （旧 key `bgme.map.v3` / `bgme.map.v2` 即使存在也会被忽略，且不会被删除/改写）。
+ *
+ * 注意：解析失败时**不删除**损坏的存档，保留原始字符串，便于用户手动找回。
+ */
+export function loadStoredMap(): LoadedMap {
+  const storage = getStorage()
+  if (!storage) return { map: null }
+
+  const current = readMapRaw(storage, MAP_KEY)
+  if (current.error) return { map: null, error: current.error }
+  if (!current.raw) return { map: null }
+
+  const parsed = parseMapJson(current.raw)
   if (!parsed.ok) {
-    try {
-      storage.removeItem(MAP_KEY)
-    } catch {
-      // 存储不可用时忽略清理失败；下面依然打开空白地图。
-    }
+    // 保留原始存档：既删除、也不覆盖，打开空白地图并让上层提示一次。
     return {
       map: null,
-      error: '本地自动保存的数据已损坏或不兼容，已打开空白地图。',
+      error:
+        '本地自动保存的数据已损坏或不兼容，已打开空白地图；原始存档已保留，未被删除。',
     }
   }
   return { map: parsed.map }
+}
+
+/** 启动提示：一次加载最多产生一条。 */
+export interface StartupNotice {
+  tone: 'warning' | 'info'
+  text: string
+}
+
+/**
+ * 把加载结果转成「最多一条」的启动提示：
+ * 有错误就只提示错误（优先于「已恢复」），读到了地图就提示恢复成功，其余情况静默。
+ */
+export function startupNotices(result: LoadedMap): StartupNotice[] {
+  if (result.error) return [{ tone: 'warning', text: result.error }]
+  if (result.map) return [{ tone: 'info', text: '已恢复上次自动保存的地图' }]
+  return []
 }
 
 /** 返回 null 表示保存成功，否则返回给用户看的错误。 */
@@ -219,47 +245,6 @@ function backgroundMetaOf(background: BackgroundImage): StoredBackgroundMeta {
   return meta
 }
 
-/** 把旧版「一个 key 装全部」的底图拆成图片 + 元数据；失败就丢弃旧数据。 */
-function migrateLegacyBackground(storage: Storage): void {
-  let raw: string | null = null
-  try {
-    raw = storage.getItem(LEGACY_BACKGROUND_KEY)
-  } catch {
-    return
-  }
-  if (!raw) return
-  try {
-    const value = JSON.parse(raw) as Record<string, unknown>
-    const dataUrl = value.dataUrl
-    if (
-      typeof dataUrl !== 'string' ||
-      !dataUrl.startsWith('data:image/') ||
-      typeof value.width !== 'number' ||
-      !Number.isFinite(value.width) ||
-      typeof value.height !== 'number' ||
-      !Number.isFinite(value.height)
-    ) {
-      storage.removeItem(LEGACY_BACKGROUND_KEY)
-      return
-    }
-    const meta: StoredBackgroundMeta = {
-      width: value.width,
-      height: value.height,
-      name: typeof value.name === 'string' && value.name ? value.name : 'background',
-    }
-    for (const key of ['x', 'y', 'opacity', 'saturation', 'rotation'] as const) {
-      const item = value[key]
-      if (typeof item === 'number' && Number.isFinite(item)) meta[key] = item
-    }
-    storage.setItem(BACKGROUND_IMAGE_KEY, dataUrl)
-    storage.setItem(BACKGROUND_META_KEY, JSON.stringify(meta))
-    storage.removeItem(LEGACY_BACKGROUND_KEY)
-    storedImageDataUrl = dataUrl
-  } catch {
-    // 旧数据坏了就算了，不影响新流程。
-  }
-}
-
 /**
  * 底图存在两个 key 里：
  * - 图片本体（可能是几 MB，只在换图时写一次）
@@ -270,12 +255,6 @@ export function loadStoredBackground(): BackgroundImage | null {
   const storage = getStorage()
   if (!storage) return null
   try {
-    if (
-      !storage.getItem(BACKGROUND_META_KEY) ||
-      !storage.getItem(BACKGROUND_IMAGE_KEY)
-    ) {
-      migrateLegacyBackground(storage)
-    }
     const metaRaw = storage.getItem(BACKGROUND_META_KEY)
     const dataUrl = storage.getItem(BACKGROUND_IMAGE_KEY)
     if (!metaRaw || !dataUrl || !dataUrl.startsWith('data:image/')) {

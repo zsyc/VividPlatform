@@ -12,30 +12,58 @@ import MapCanvas from './components/MapCanvas.vue'
 import InspectorPanel from './components/InspectorPanel.vue'
 import ValidationPanel from './components/ValidationPanel.vue'
 import MeasurePanel from './components/MeasurePanel.vue'
+import CandidatePanel from './components/CandidatePanel.vue'
+import BackgroundPanel from './components/BackgroundPanel.vue'
+import PhotoRegisterDialog from './components/PhotoRegisterDialog.vue'
 import ToastStack from './components/ToastStack.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import type {
   BoardMap,
   EditorMode,
   LineCap,
+  MapBranchTarget,
   MapEdge,
+  MapEdgeBranch,
+  MapEdgeJunction,
   MapLine,
   MapMeasurement,
   MapNode,
   MeasurementType,
   NodeShape,
+  NodeTextKey,
   Point,
   RouteType,
   Selection,
   Viewport,
 } from './types/map'
-import { emptySelection, isSelectionEmpty } from './types/map'
+import {
+  SCHEMA_VERSION,
+  emptySelection,
+  isSelectionEmpty,
+} from './types/map'
 import type {
   BackgroundImage,
   DialogOptions,
   ToastMessage,
   ToastTone,
 } from './types/ui'
+import {
+  CANDIDATE_SHAPES,
+  type CandidateFilters,
+  type CandidateShape,
+  type ClassAliases,
+  type ExtractedCandidate,
+  type PhotoRegistration,
+  type SourceFingerprint,
+} from './types/candidate'
+import { detectCandidates } from './core/candidates'
+import { loadOpenCv } from './core/opencv'
+import {
+  createProfile,
+  parseProfileJson,
+  profileFilename,
+  serializeProfile,
+} from './core/profile'
 import {
   cloneMap,
   createEmptyMap,
@@ -75,13 +103,14 @@ import {
   toggleNode as toggleNodeSelection,
 } from './core/selection'
 import { validateMap, type ValidationResult } from './core/validation'
-import { parseMapJson, safeFilename, serializeMap } from './core/io'
+import { parseMapJson, ROLE_PATTERN, safeFilename, serializeMap } from './core/io'
 import {
   exportZip,
   readArchive,
   type ArchiveBackgroundEntry,
 } from './core/archive'
 import { resolveImageType } from './core/image'
+import { TEXT_SIZE_DEFAULTS, clampTextSize } from './core/text'
 import {
   loadStoredBackground,
   loadStoredDefaultNodeSize,
@@ -92,6 +121,7 @@ import {
   saveStoredDefaultNodeSize,
   saveStoredDefaultShape,
   saveStoredMap,
+  startupNotices,
   saveStoredViewport,
 } from './core/storage'
 
@@ -122,7 +152,9 @@ const connectStartId = ref<string | null>(null)
 /** 连接模式的方向选择：默认无向；只在本次会话内记住。 */
 const connectDirected = ref(false)
 const viewport = ref<Viewport>({ x: 0, y: 0, k: 1 })
-const sidebarTab = ref<'inspector' | 'validation' | 'measure'>('inspector')
+const sidebarTab = ref<
+  'inspector' | 'background' | 'validation' | 'measure' | 'extract'
+>('inspector')
 /** 新建节点默认形状：记忆上一次使用过的形状。 */
 const defaultShape = ref<NodeShape>(loadStoredDefaultShape() ?? 'circle')
 /** 新建节点默认尺寸：记忆上一次手动调整过的宽高。 */
@@ -153,6 +185,103 @@ const backgroundImage = ref<BackgroundImage | null>(null)
 const backgroundEditable = ref(false)
 /** 导入下拉菜单开合。 */
 const importMenuOpen = ref(false)
+/** 照片配准对话框。 */
+const photoDialogOpen = ref(false)
+const pendingPhoto = ref<{
+  dataUrl: string
+  name: string
+  width: number
+  height: number
+} | null>(null)
+const photoRegistration = ref<PhotoRegistration | null>(null)
+/** 非破坏性 OpenCV 候选层。 */
+const candidates = ref<ExtractedCandidate[]>([])
+const candidateVisible = ref(true)
+const colorSegmentationEnabled = ref(false)
+const extractShapes = ref<CandidateShape[]>([...CANDIDATE_SHAPES])
+const extractElements = ref(true)
+const extractPaths = ref(false)
+const candidateFilters = ref<CandidateFilters>({
+  kinds: ['element', 'path'],
+  shapes: [...CANDIDATE_SHAPES],
+  minConfidence: 0,
+  minArea: 0,
+  maxArea: 0,
+  minAspect: 0,
+  maxAspect: 0,
+})
+const selectedCandidateIds = ref<string[]>([])
+const selectedRoutePoint = ref<{
+  target: 'edge' | 'line'
+  id: string
+  index: number
+} | null>(null)
+/**
+ * 当前正在绘制的分支来源。
+ * - target: 'edge' → schema v5 结构化分支，关系写入 MapEdge.junctions；
+ * - target: 'line' → 旧式 MapLine 分支，关系仍写在 props。
+ */
+const branchDraftSource = ref<{
+  target: 'edge' | 'line'
+  id: string
+  index: number
+} | null>(null)
+const candidateExtracting = ref(false)
+const candidateError = ref('')
+/** 当前照片原图（会话内保留；Profile 只保存配准元数据）。 */
+const photoSourceDataUrl = ref('')
+const photoFingerprint = ref<SourceFingerprint | null>(null)
+const classAliases = ref<ClassAliases>({})
+const profileFileInputRef = ref<HTMLInputElement | null>(null)
+const hasBackground = computed(() => Boolean(backgroundImage.value))
+const filteredCandidates = computed(() => {
+  const filters = candidateFilters.value
+  return candidates.value.filter((candidate) => {
+    const kind = candidate.visualClass === 'path' ? 'path' : 'element'
+    if (!filters.kinds.includes(kind)) return false
+    if (candidate.confidence < filters.minConfidence) return false
+    if (kind === 'path') return true
+    if (!filters.shapes.includes(candidate.shape)) return false
+    if (filters.minArea > 0 && candidate.area < filters.minArea) return false
+    if (filters.maxArea > 0 && candidate.area > filters.maxArea) return false
+    if (filters.minAspect > 0 && candidate.aspect < filters.minAspect) return false
+    if (filters.maxAspect > 0 && candidate.aspect > filters.maxAspect) return false
+    return true
+  })
+})
+const photoCanonicalSize = computed(() => {
+  const registration = photoRegistration.value
+  if (!registration) return null
+  return {
+    width: registration.worldWidth,
+    height: registration.worldHeight,
+  }
+})
+const profileHint = computed(() => {
+  const registration = photoRegistration.value
+  if (!registration) {
+    return '尚未记录配准；从照片校正底图后会自动记录，并可随 Profile 导出。'
+  }
+  const hash = photoFingerprint.value?.sha256?.slice(0, 12)
+  return (
+    `世界坐标 ${registration.worldWidth} × ${registration.worldHeight}` +
+    (hash ? ` · 来源指纹 ${hash}…` : '')
+  )
+})
+const photoInitialPhoto = computed(() => {
+  if (pendingPhoto.value) return pendingPhoto.value
+  const registration = photoRegistration.value
+  if (!registration || !photoSourceDataUrl.value) return null
+  return {
+    dataUrl: photoSourceDataUrl.value,
+    name: registration.sourceName,
+    width: registration.sourceWidth,
+    height: registration.sourceHeight,
+  }
+})
+const photoInitialCorners = computed(() =>
+  pendingPhoto.value ? null : (photoRegistration.value?.corners ?? null),
+)
 
 const undoStack = ref<BoardMap[]>([])
 const redoStack = ref<BoardMap[]>([])
@@ -200,7 +329,10 @@ let dragBefore: BoardMap | null = null
 let storageErrorShown = false
 let docDirty = false
 let groupDragBase: {
-  nodes: Map<string, { node: MapNode; x: number; y: number }>
+  nodes: Map<
+    string,
+    { node: MapNode; x: number; y: number; points: Point[] | null }
+  >
   lines: Map<
     string,
     { line: MapLine; from: Point; to: Point; points: Point[] }
@@ -241,9 +373,9 @@ const modeHint = computed(() => {
   if (mode.value === 'line') {
     const count = lineDraftPoints.value.length
     if (count > 0) {
-      return `线条模式：已放 ${count} 个点 · 继续点击添加 · 双击结束 · Esc 放弃最后一点并固定 · 按住 Ctrl 关吸附`
+      return `线条模式：已放 ${count} 个点 · 继续点击添加 · 双击闭合 · 右键结束（保留全部点）· Esc 放弃最后一点并固定 · 按住 Ctrl 关吸附`
     }
-    return '线条模式：依次点击放点（可点在几何上，自动吸附）· 双击结束 · Esc 取消'
+    return '线条模式：依次点击放点（可点在几何上，自动吸附）· 双击或右键结束 · Esc 取消'
   }
   return createOnEmpty.value
     ? '编辑模式（开）：点空白新建节点 · 点节点选中/拖动 · 右键框选 · Ctrl+点击多选'
@@ -261,7 +393,30 @@ const saveLabel = computed(() => {
   return '等待编辑'
 })
 
+/** 启动提示：一次加载只弹一条（错误优先于「已恢复」）。 */
+function showStartupNotice(): void {
+  if (startupNoticeShown) return
+  startupNoticeShown = true
+  const [notice] = startupNotices(storedResult)
+  if (notice) addToast(notice.text, notice.tone)
+}
+
+/** 上一次 toast 的指纹：用于把「同一句话被重复上报」合并成一条。 */
+let lastToast: { text: string; tone: ToastTone; at: number } | null = null
+/** 启动提示只发一次（重复挂载 / 热更新重跑 setup 时不再叠加）。 */
+let startupNoticeShown = false
+
 function addToast(text: string, tone: ToastTone = 'info'): void {
+  const now = Date.now()
+  if (
+    lastToast &&
+    lastToast.text === text &&
+    lastToast.tone === tone &&
+    now - lastToast.at < 1200
+  ) {
+    return
+  }
+  lastToast = { text, tone, at: now }
   const id = (toastSequence += 1)
   toasts.value.push({ id, text, tone })
   const timer = window.setTimeout(
@@ -388,6 +543,7 @@ function undo(): void {
   }
   redoStack.value.push(cloneMap(doc.value))
   doc.value = previous
+  selectedRoutePoint.value = null
   normalizeSelection()
 }
 
@@ -401,6 +557,7 @@ function redo(): void {
   }
   undoStack.value.push(cloneMap(doc.value))
   doc.value = next
+  selectedRoutePoint.value = null
   normalizeSelection()
 }
 
@@ -480,9 +637,42 @@ watch(
   { deep: true },
 )
 
+watch(candidates, (list) => {
+  const available = new Set(list.map((candidate) => candidate.id))
+  selectedCandidateIds.value = selectedCandidateIds.value.filter((id) =>
+    available.has(id),
+  )
+})
+
+watch(filteredCandidates, (list) => {
+  const available = new Set(list.map((candidate) => candidate.id))
+  selectedCandidateIds.value = selectedCandidateIds.value.filter((id) =>
+    available.has(id),
+  )
+})
+
+watch(
+  selection,
+  (value) => {
+    if (!isSelectionEmpty(value)) selectedCandidateIds.value = []
+    const point = selectedRoutePoint.value
+    if (point) {
+      const stillSelected =
+        point.target === 'edge'
+          ? value.edges.includes(point.id)
+          : value.lines.includes(point.id)
+      if (!stillSelected) selectedRoutePoint.value = null
+    }
+  },
+  { deep: true },
+)
+
 // 离开线条模式时，未完成的草稿立即作废（不写入文档、不进入撤销栈）。
 watch(mode, (next) => {
-  if (next !== 'line') lineDraftPoints.value = []
+  if (next !== 'line') {
+    lineDraftPoints.value = []
+    abortBranchDraft()
+  }
 })
 
 function setMode(next: EditorMode): void {
@@ -512,10 +702,22 @@ function openInspectorTab(): void {
   if (mode.value === 'measure') setMode('select')
 }
 
+function openBackgroundTab(): void {
+  commitPendingFieldEdit()
+  sidebarTab.value = 'background'
+  if (mode.value === 'measure') setMode('select')
+}
+
 function openMeasureTab(): void {
   commitPendingFieldEdit()
   sidebarTab.value = 'measure'
   setMode('measure')
+}
+
+function openCandidateTab(): void {
+  commitPendingFieldEdit()
+  sidebarTab.value = 'extract'
+  if (mode.value === 'measure') setMode('select')
 }
 
 function setMeasureType(type: MeasurementType): void {
@@ -700,6 +902,13 @@ function selectEdge(id: string): void {
   selection.value = selectSingle('edge', id)
 }
 
+/** 连接模式下选中连线，但不切换模式：用于「插点 / 分支」操作条。 */
+function selectEdgeForPath(id: string): void {
+  if (!findEdge(doc.value, id)) return
+  commitPendingFieldEdit()
+  selection.value = selectSingle('edge', id)
+}
+
 function selectLine(id: string): void {
   if (!findLine(doc.value, id)) return
   commitPendingFieldEdit()
@@ -724,6 +933,8 @@ function selectMeasurement(id: string): void {
 function clearSelection(): void {
   commitPendingFieldEdit()
   selection.value = emptySelection()
+  selectedCandidateIds.value = []
+  selectedRoutePoint.value = null
 }
 
 function cancelConnect(): void {
@@ -742,24 +953,67 @@ function onAddLine(x: number, y: number): void {
   }
   if (points.length === 0) {
     // 开始画新线时结束旧选择，避免“选中态”与“画线中”混在一起。
+    abortBranchDraft()
     selection.value = emptySelection()
+  }
+  const branch = branchDraftSource.value
+  if (branch?.target === 'edge' && points.length > 0) {
+    const edge = findEdge(doc.value, branch.id)
+    // 终点落在节点 / 连接点上：直接完成分支，不需要再按右键。
+    // 这里先把绑定结果算出来传给 finishLine，避免 createLine 再扫描一遍。
+    const bound = edge
+      ? findBranchTarget(point, edge.id, branch.index)
+      : null
+    if (bound) {
+      lineDraftPoints.value = [...points, point]
+      finishLine(bound)
+      return
+    }
   }
   lineDraftPoints.value = [...points, point]
 }
 
 /** 双击结束：2 个点 = 直线，3 个及以上 = 多段线（中间点作为控制点）。 */
-function finishLine(): void {
+function finishLine(prebound?: BoundBranchTarget): void {
   const points = [...lineDraftPoints.value]
   lineDraftPoints.value = []
   if (points.length < 2) {
+    abortBranchDraft()
     if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
     return
   }
-  const line = createLine(trimLineTail(points))
+  const line = createLine(trimLineTail(points), prebound)
+  if (!line) {
+    // 分支仍未绑定目标：保留草稿，让用户继续画或按 Esc 取消。
+    lineDraftPoints.value = points
+    return
+  }
   addToast(
     line.route.type === 'polyline'
       ? `已添加 ${line.route.points.length + 2} 点折线线条，可继续拖控制点调整`
       : '已添加线条，可继续拖动端点 / 路线控制点调整',
+    'success',
+  )
+}
+
+/**
+ * 双击结束：自动把最后一个点连回首点，形成闭合折线。
+ */
+function finishLineClosed(): void {
+  const points = trimLineTail([...lineDraftPoints.value])
+  lineDraftPoints.value = []
+  if (points.length < 2) {
+    abortBranchDraft()
+    if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
+    return
+  }
+  const line = createLine([...points, { ...points[0] }])
+  if (!line) {
+    lineDraftPoints.value = points
+    return
+  }
+  addToast(
+    `已闭合并添加 ${line.route.points.length + 2} 点线条`,
     'success',
   )
 }
@@ -771,14 +1025,20 @@ function finishLine(): void {
 function settleLine(): void {
   const points = [...lineDraftPoints.value]
   if (points.length === 0) return
-  lineDraftPoints.value = []
   const kept = points.slice(0, -1)
   if (kept.length < 2) {
+    lineDraftPoints.value = []
+    abortBranchDraft()
     addToast('已放弃最后一个点，剩余点数不足，画线取消', 'info')
     return
   }
+  lineDraftPoints.value = []
   const cleaned = trimLineTail(kept)
   const line = createLine(cleaned)
+  if (!line) {
+    lineDraftPoints.value = points
+    return
+  }
   addToast(
     line.route.type === 'polyline'
       ? `已放弃最后一个点，固定为 ${line.route.points.length + 2} 点线条`
@@ -801,10 +1061,19 @@ function trimLineTail(points: Point[]): Point[] {
   return result
 }
 
-function createLine(points: Point[]): MapLine {
+/** 放弃绘制中的分支：清空草稿。Junction 只在分支落地时创建。 */
+function abortBranchDraft(): void {
+  branchDraftSource.value = null
+}
+
+function createLine(
+  points: Point[],
+  prebound?: BoundBranchTarget,
+): MapLine | null {
   const from = points[0]
   const to = points[points.length - 1]
   const middle = points.slice(1, -1)
+  const branch = branchDraftSource.value
   const line: MapLine = {
     id: makeId('line'),
     from,
@@ -814,9 +1083,67 @@ function createLine(points: Point[]): MapLine {
         ? { type: 'polyline', points: middle }
         : { type: 'straight', points: [] },
   }
+  if (branch?.target === 'edge') {
+    // v5：分支关系归 MapEdge.junctions 所有，MapLine 只保存几何。
+    const edge = findEdge(doc.value, branch.id)
+    const point = edge?.route.points[branch.index]
+    if (!edge || !point) {
+      abortBranchDraft()
+      addToast('分支的源路线点已不存在，已取消', 'warning')
+      return null
+    }
+    line.from = { x: point.x, y: point.y }
+    const bound =
+      prebound ?? findBranchTarget(line.to, edge.id, branch.index)
+    if (!bound) {
+      addToast('分支末端必须连接有效节点或连接点，请继续绘制或取消', 'warning')
+      return null
+    }
+    line.to = { ...bound.point }
+    transact(() => {
+      doc.value.lines.push(line)
+      const record: MapEdgeBranch = {
+        lineId: line.id,
+        target: bound.target,
+        direction: 'both',
+      }
+      const existing = edge.junctions?.find(
+        (item) => item.pointIdx === branch.index,
+      )
+      if (existing) {
+        existing.branches.push(record)
+      } else {
+        const junction: MapEdgeJunction = {
+          id: makeId('junction'),
+          pointIdx: branch.index,
+          branches: [record],
+        }
+        edge.junctions = [...(edge.junctions ?? []), junction].sort(
+          (a, b) => a.pointIdx - b.pointIdx,
+        )
+      }
+    })
+    branchDraftSource.value = null
+    selection.value = selectSingle('line', line.id)
+    sidebarTab.value = 'inspector'
+    return line
+  }
+  if (branch) {
+    // 旧式 MapLine 分支：保持原有 props 结构，不受 v5 影响。
+    line.role = 'branch'
+    line.props = {
+      branchFrom: branch.id,
+      branchTarget: branch.target,
+      branchIndex: branch.index,
+    }
+    if (line.from.x !== line.to.x || line.from.y !== line.to.y) {
+      bindBranchEnd(line)
+    }
+  }
   transact(() => {
     doc.value.lines.push(line)
   })
+  branchDraftSource.value = null
   selection.value = selectSingle('line', line.id)
   sidebarTab.value = 'inspector'
   return line
@@ -950,8 +1277,15 @@ function deleteNode(id: string): void {
 function deleteEdge(id: string): void {
   const edge = findEdge(doc.value, id)
   if (!edge) return
+  const cascade = collectEdgeCascadeLineIds(id)
   transact(() => {
     doc.value.edges = doc.value.edges.filter((item) => item.id !== id)
+    pruneEdgeBranches(
+      (_edge, _junction, branch) =>
+        branch.target.type === 'junction' && branch.target.edgeId === id,
+    )
+    removeLinesByIds(cascade)
+    detachBranchesForSource('edge', id)
   })
   if (selection.value.edges.includes(id)) {
     selection.value = {
@@ -962,14 +1296,22 @@ function deleteEdge(id: string): void {
     }
     if (isSelectionEmpty(selection.value)) selection.value = emptySelection()
   }
-  addToast('已删除连接', 'success')
+  addToast(
+    cascade.size > 0
+      ? `已删除连接及 ${cascade.size} 条分支`
+      : '已删除连接',
+    'success',
+  )
 }
 
 function deleteLine(id: string): void {
   const line = findLine(doc.value, id)
   if (!line) return
   transact(() => {
+    pruneEdgeBranches((_edge, _junction, branch) => branch.lineId === id)
     doc.value.lines = doc.value.lines.filter((item) => item.id !== id)
+    detachBranchesForSource('line', id)
+    detachBranchEndsForLine(id)
   })
   if (selection.value.lines.includes(id)) {
     selection.value = {
@@ -999,11 +1341,32 @@ function updateLineStyle(id: string, patch: Partial<MapLine>): void {
 function deleteNodes(ids: string[]): void {
   const valid = ids.filter((id) => findNode(doc.value, id))
   if (valid.length === 0) return
-  transact(() => {
-    doc.value.nodes = doc.value.nodes.filter((item) => !valid.includes(item.id))
-    doc.value.edges = doc.value.edges.filter(
-      (edge) => !valid.includes(edge.from) && !valid.includes(edge.to),
+  const nodeSet = new Set(valid)
+  const removedEdgeIds = doc.value.edges
+    .filter(
+      (edge) => nodeSet.has(edge.from) || nodeSet.has(edge.to),
     )
+    .map((edge) => edge.id)
+  const removedEdgeSet = new Set(removedEdgeIds)
+  const cascade = collectNodeCascadeLineIds(nodeSet)
+  for (const edgeId of removedEdgeIds) {
+    for (const lineId of collectEdgeCascadeLineIds(edgeId)) cascade.add(lineId)
+  }
+  transact(() => {
+    doc.value.nodes = doc.value.nodes.filter((item) => !nodeSet.has(item.id))
+    doc.value.edges = doc.value.edges.filter(
+      (edge) => !removedEdgeSet.has(edge.id),
+    )
+    pruneEdgeBranches(
+      (_edge, _junction, branch) =>
+        (branch.target.type === 'node' &&
+          nodeSet.has(branch.target.id)) ||
+        (branch.target.type === 'junction' &&
+          removedEdgeSet.has(branch.target.edgeId ?? '')),
+    )
+    removeLinesByIds(cascade)
+    for (const edgeId of removedEdgeIds) detachBranchesForSource('edge', edgeId)
+    for (const nodeId of valid) detachBranchEndsForNode(nodeId)
   })
   if (connectStartId.value && valid.includes(connectStartId.value)) {
     connectStartId.value = null
@@ -1035,13 +1398,38 @@ function deleteSelection(): void {
     addToast('请先选择要删除的对象', 'info')
     return
   }
+  const nodeSet = new Set(nodes)
+  const edgeSet = new Set(edges)
+  const lineSet = new Set(lines)
+  const cascade = collectNodeCascadeLineIds(nodeSet)
+  for (const edgeId of edges) {
+    for (const lineId of collectEdgeCascadeLineIds(edgeId)) cascade.add(lineId)
+  }
+  for (const lineId of lines) {
+    if (edgeBranchOfLine(lineId)) cascade.add(lineId)
+  }
   transact(() => {
     doc.value = withoutSelection(doc.value, selection.value)
+    pruneEdgeBranches(
+      (_edge, _junction, branch) =>
+        lineSet.has(branch.lineId) ||
+        (branch.target.type === 'node' && nodeSet.has(branch.target.id)) ||
+        (branch.target.type === 'junction' &&
+          edgeSet.has(branch.target.edgeId ?? '')),
+    )
+    removeLinesByIds(cascade)
+    for (const id of edges) detachBranchesForSource('edge', id)
+    for (const id of lines) {
+      detachBranchesForSource('line', id)
+      detachBranchEndsForLine(id)
+    }
+    for (const id of nodes) detachBranchEndsForNode(id)
   })
   if (connectStartId.value && nodes.includes(connectStartId.value)) {
     connectStartId.value = null
   }
   selection.value = emptySelection()
+  selectedRoutePoint.value = null
   const count = nodes.length + edges.length + lines.length + measurements.length
   addToast(`已删除 ${count} 个对象`, 'success')
 }
@@ -1159,10 +1547,19 @@ function updateTitle(event: Event): void {
  * 直接持有对象引用：拖拽每帧都要用，走 findNode() 会退化成 O(选择数 × 文档大小)。
  */
 function buildGroupDragBase(): void {
-  const nodes = new Map<string, { node: MapNode; x: number; y: number }>()
+  const nodes = new Map<
+    string,
+    { node: MapNode; x: number; y: number; points: Point[] | null }
+  >()
   for (const id of selection.value.nodes) {
     const node = findNode(doc.value, id)
-    if (node) nodes.set(id, { node, x: node.x, y: node.y })
+    if (!node) continue
+    // area 的几何在 points 里，拖动时要连同顶点一起平移。
+    const points =
+      node.primitive === 'area' && Array.isArray(node.points)
+        ? node.points.map((point) => ({ x: point.x, y: point.y }))
+        : null
+    nodes.set(id, { node, x: node.x, y: node.y, points })
   }
   const lines = new Map<
     string,
@@ -1182,13 +1579,22 @@ function buildGroupDragBase(): void {
   groupDragBase = { nodes, lines }
 }
 
-/** 把所有初始位置的节点/线条平移 (dx, dy)。 */
+/** 把所有初始位置的节点/线条平移 (dx, dy)；area 连顶点一起平移。 */
 function applyGroupDelta(dx: number, dy: number): void {
   if (!groupDragBase) return
   for (const base of groupDragBase.nodes.values()) {
     base.node.x = roundCoord(base.x + dx)
     base.node.y = roundCoord(base.y + dy)
+    if (base.points) {
+      base.node.points = base.points.map((point) => ({
+        x: roundCoord(point.x + dx),
+        y: roundCoord(point.y + dy),
+      }))
+    }
   }
+  const movedNodeIds = new Set(
+    [...groupDragBase.nodes.values()].map((base) => base.node.id),
+  )
   for (const base of groupDragBase.lines.values()) {
     base.line.from = {
       x: roundCoord(base.from.x + dx),
@@ -1203,6 +1609,30 @@ function applyGroupDelta(dx: number, dy: number): void {
       y: roundCoord(point.y + dy),
     }))
   }
+  const movedLineIds = new Set(
+    [...groupDragBase.lines.values()].map((base) => base.line.id),
+  )
+  for (const base of groupDragBase.lines.values()) {
+    const source = branchSourceOf(base.line)
+    if (source && !(source.target === 'line' && movedLineIds.has(source.id))) {
+      detachBranchLine(base.line)
+    }
+    const end = branchEndOf(base.line)
+    if (end) {
+      const targetMoved =
+        (end.type === 'node' && movedNodeIds.has(end.id)) ||
+        (end.type === 'line' && movedLineIds.has(end.id))
+      if (!targetMoved) detachBranchEnd(base.line)
+    }
+  }
+  for (const id of movedLineIds) {
+    syncBranchesForSource('line', id)
+    syncBranchEndsForLine(id)
+  }
+  // 结构化分支：被拖动的分支线两个端点重新钉回拓扑目标；
+  // 未拖动但目标节点被拖动的分支，终点跟随节点。
+  syncEdgeBranchLines(movedLineIds)
+  syncBranchEndsForNodes(movedNodeIds)
 }
 
 function onNodeDragStart(id: string): void {
@@ -1221,6 +1651,7 @@ function moveNode(id: string, x: number, y: number): void {
     if (node) {
       node.x = x
       node.y = y
+      syncBranchEndsForNode(id)
     }
     return
   }
@@ -1286,6 +1717,8 @@ function resizeGroup(scale: number, anchorX: number, anchorY: number): void {
   for (const [id, dims] of result.nodes) {
     const node = nodeById.get(id)
     if (!node) continue
+    // area 的缩放需要连顶点一起算（S2）；S1 先跳过，避免只改 x/y 造成数据漂移。
+    if (node.primitive === 'area') continue
     node.x = roundCoord(dims.x)
     node.y = roundCoord(dims.y)
     node.width = roundCoord(dims.width)
@@ -1321,6 +1754,113 @@ function endDrag(): void {
   }
 }
 
+/** 文字拖动：整段拖动算一步撤销，只改偏移。 */
+function onTextDragStart(): void {
+  beginDrag()
+}
+
+function moveText(
+  target: 'node' | 'line',
+  id: string,
+  key: NodeTextKey | 'line' | number,
+  x: number,
+  y: number,
+): void {
+  if (target === 'node') {
+    const node = findNode(doc.value, id)
+    if (!node) return
+    const styles = { ...(node.textStyles ?? {}) }
+    const textKey = key as NodeTextKey
+    styles[textKey] = { ...(styles[textKey] ?? {}), offset: { x, y } }
+    node.textStyles = styles
+    return
+  }
+  const line = findLine(doc.value, id)
+  if (!line) return
+  if (key === 'line') {
+    line.textStyle = { ...(line.textStyle ?? {}), offset: { x, y } }
+    return
+  }
+  const labels = [...(line.labels ?? [])]
+  const entry = labels[key as number]
+  if (!entry) return
+  labels[key as number] = { ...entry, offset: { x, y } }
+  line.labels = labels
+}
+
+/** 字号改到统一范围（地图坐标）。 */
+function updateTextSize(
+  target: 'node' | 'line',
+  id: string,
+  key: NodeTextKey | 'line' | number,
+  size: number,
+): void {
+  const fallback =
+    key === 'line'
+      ? TEXT_SIZE_DEFAULTS.line
+      : TEXT_SIZE_DEFAULTS[key as NodeTextKey]
+  const value = Math.round(clampTextSize(size, fallback) * 10) / 10
+  if (target === 'node') {
+    const node = findNode(doc.value, id)
+    if (!node) return
+    const styles = { ...(node.textStyles ?? {}) }
+    const textKey = key as NodeTextKey
+    styles[textKey] = { ...(styles[textKey] ?? {}), fontSize: value }
+    node.textStyles = styles
+    return
+  }
+  const line = findLine(doc.value, id)
+  if (!line) return
+  if (key === 'line') {
+    line.textStyle = { ...(line.textStyle ?? {}), fontSize: value }
+    return
+  }
+  const labels = [...(line.labels ?? [])]
+  const entry = labels[key as number]
+  if (!entry) return
+  labels[key as number] = { ...entry, fontSize: value }
+  line.labels = labels
+}
+
+/** 复位文字位置：只删偏移，保留字号。 */
+function resetTextPosition(
+  target: 'node' | 'line',
+  id: string,
+  key: NodeTextKey | 'line' | number,
+): void {
+  transact(() => {
+    if (target === 'node') {
+      const style = findNode(doc.value, id)?.textStyles?.[key as NodeTextKey]
+      if (style) delete style.offset
+      return
+    }
+    const line = findLine(doc.value, id)
+    if (!line) return
+    if (key === 'line') {
+      if (line.textStyle) delete line.textStyle.offset
+      return
+    }
+    const entry = line.labels?.[key as number]
+    if (entry) delete entry.offset
+  })
+}
+
+/** 整条线的名称（直线 / 贝塞尔 / 正交）。 */
+function updateLineLabel(id: string, text: string): void {
+  const line = findLine(doc.value, id)
+  if (!line) return
+  line.label = text
+}
+
+/** 折线某一段的名称。 */
+function updateLineSegmentLabel(id: string, index: number, text: string): void {
+  const line = findLine(doc.value, id)
+  if (!line) return
+  const labels = [...(line.labels ?? [])]
+  labels[index] = { ...(labels[index] ?? { text: '' }), text }
+  line.labels = labels
+}
+
 function onControlDragStart(edgeId: string): void {
   if (!findEdge(doc.value, edgeId)) return
   selection.value = selectSingle('edge', edgeId)
@@ -1341,8 +1881,28 @@ function moveLineEndpoint(
 ): void {
   const line = findLine(doc.value, lineId)
   if (!line) return
+  const structured = edgeBranchOfLine(lineId)
+  if (structured) {
+    if (end === 'from') {
+      // 分支起点属于连接点，不能拖走。
+      const point = junctionPoint(structured.edge, structured.junction)
+      if (point) line.from = { ...point }
+      return
+    }
+    const bound = findBranchTarget(
+      { x, y },
+      structured.edge.id,
+      structured.junction.pointIdx,
+    )
+    if (!bound) return
+    line.to = { ...bound.point }
+    structured.branch.target = bound.target
+    return
+  }
+  if (end === 'to') detachBranchEnd(line)
   line[end].x = x
   line[end].y = y
+  syncBranchEndsForLine(lineId)
 }
 
 function moveLineWidth(lineId: string, width: number): void {
@@ -1358,6 +1918,8 @@ function moveControlPoint(edgeId: string, index: number, x: number, y: number): 
   if (!point) return
   point.x = x
   point.y = y
+  syncBranchesForSource('edge', edgeId)
+  syncEdgeJunctionBranches(edgeId)
 }
 
 /** 独立线条的控制点：与连线共用同一套拖拽事件与撤销分组。 */
@@ -1382,6 +1944,816 @@ function moveLineControlPoint(
   if (!point) return
   point.x = x
   point.y = y
+  syncBranchesForSource('line', lineId)
+  syncBranchEndsForLine(lineId)
+}
+
+function selectRoutePoint(
+  target: 'edge' | 'line',
+  id: string,
+  index: number,
+): void {
+  const route =
+    target === 'edge'
+      ? findEdge(doc.value, id)?.route
+      : findLine(doc.value, id)?.route
+  if (!route || !route.points[index]) return
+  if (route.type !== 'polyline' && route.type !== 'orthogonal') return
+  selectedRoutePoint.value = { target, id, index }
+}
+
+function distanceToSegment(
+  point: Point,
+  a: Point,
+  b: Point,
+): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lengthSq = dx * dx + dy * dy
+  if (lengthSq === 0) return Math.hypot(point.x - a.x, point.y - a.y)
+  const t = Math.max(
+    0,
+    Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq),
+  )
+  return Math.hypot(point.x - (a.x + dx * t), point.y - (a.y + dy * t))
+}
+
+function detachBranchLine(line: MapLine): boolean {
+  const props = line.props
+  if (!props || props.branchTarget === undefined || props.branchFrom === undefined) {
+    return false
+  }
+  delete line.role
+  delete props.branchFrom
+  delete props.branchTarget
+  delete props.branchIndex
+  if (Object.keys(props).length === 0) delete line.props
+  return true
+}
+
+function branchSourceOf(
+  line: MapLine,
+): { target: 'edge' | 'line'; id: string; index: number } | null {
+  const props = line.props
+  if (!props) return null
+  const target =
+    props.branchTarget === 'edge' || props.branchTarget === 'line'
+      ? props.branchTarget
+      : null
+  const id = typeof props.branchFrom === 'string' ? props.branchFrom : null
+  const index =
+    typeof props.branchIndex === 'number' ? props.branchIndex : null
+  if (!target || !id || index === null) return null
+  return { target, id, index }
+}
+
+function sourceRoutePoint(
+  target: 'edge' | 'line',
+  id: string,
+  index: number,
+): Point | null {
+  const route =
+    target === 'edge'
+      ? findEdge(doc.value, id)?.route
+      : findLine(doc.value, id)?.route
+  return route?.points[index] ?? null
+}
+
+interface BranchEnd {
+  type: 'node' | 'line'
+  id: string
+  end?: 'from' | 'to'
+  index?: number
+}
+
+function branchEndOf(line: MapLine): BranchEnd | null {
+  const props = line.props
+  if (!props) return null
+  const type =
+    props.branchToType === 'node' || props.branchToType === 'line'
+      ? props.branchToType
+      : null
+  const id =
+    typeof props.branchToId === 'string' ? props.branchToId : null
+  const end =
+    props.branchToEnd === 'from' || props.branchToEnd === 'to'
+      ? props.branchToEnd
+      : undefined
+  const index =
+    typeof props.branchToIndex === 'number' ? props.branchToIndex : undefined
+  if (!type || !id) return null
+  return { type, id, end, index }
+}
+
+function detachBranchEnd(line: MapLine): boolean {
+  const props = line.props
+  if (!props || props.branchToId === undefined) return false
+  delete props.branchToType
+  delete props.branchToId
+  delete props.branchToEnd
+  delete props.branchToIndex
+  if (Object.keys(props).length === 0) delete line.props
+  return true
+}
+
+function syncBranchEndsForNodes(nodeIds: Set<string>): void {
+  if (nodeIds.size === 0) return
+  const nodesById = new Map(doc.value.nodes.map((node) => [node.id, node]))
+  const linesById = new Map(doc.value.lines.map((line) => [line.id, line]))
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type !== 'node' || !nodeIds.has(end.id)) continue
+    const node = nodesById.get(end.id)
+    if (node) line.to = { x: node.x, y: node.y }
+  }
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      for (const branch of junction.branches) {
+        if (branch.target.type !== 'node' || !nodeIds.has(branch.target.id)) {
+          continue
+        }
+        const node = nodesById.get(branch.target.id)
+        const line = linesById.get(branch.lineId)
+        if (node && line) line.to = { x: node.x, y: node.y }
+      }
+    }
+  }
+}
+
+function syncBranchEndsForNode(nodeId: string): void {
+  syncBranchEndsForNodes(new Set([nodeId]))
+}
+
+function syncBranchEndsForLine(lineId: string): void {
+  const target = findLine(doc.value, lineId)
+  if (!target) return
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type !== 'line' || end.id !== lineId) continue
+    if (end.end) {
+      line.to = { ...target[end.end] }
+      continue
+    }
+    if (end.index !== undefined) {
+      const point = target.route.points[end.index]
+      if (point) line.to = { ...point }
+      else detachBranchEnd(line)
+    }
+  }
+}
+
+/** 目标线条插入路线点时，把绑定到该线条角点的分支索引一起后移。 */
+function shiftBranchTargetIndices(
+  lineId: string,
+  fromIndex: number,
+  delta: number,
+): void {
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type !== 'line' || end.id !== lineId) continue
+    if (end.index !== undefined && end.index >= fromIndex && line.props) {
+      line.props.branchToIndex = end.index + delta
+    }
+  }
+}
+
+/** 目标线条删除角点：命中则解除绑定，之后的角点索引前移。 */
+function handleDeletedTargetPoint(lineId: string, index: number): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type !== 'line' || end.id !== lineId) continue
+    if (end.index === undefined) continue
+    if (end.index === index) {
+      if (detachBranchEnd(line)) detached += 1
+    } else if (end.index > index && line.props) {
+      line.props.branchToIndex = end.index - 1
+    }
+  }
+  return detached
+}
+
+/** 目标线条路线类型变化：角点索引失效，只解除角点绑定，保留端点绑定。 */
+function detachBranchCornerEndsForLine(lineId: string): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const props = line.props
+    if (
+      props?.branchToType !== 'line' ||
+      props.branchToId !== lineId ||
+      typeof props.branchToIndex !== 'number'
+    ) {
+      continue
+    }
+    if (detachBranchEnd(line)) detached += 1
+  }
+  return detached
+}
+
+function detachBranchEndsForNode(nodeId: string): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type === 'node' && end.id === nodeId) {
+      if (detachBranchEnd(line)) detached += 1
+    }
+  }
+  return detached
+}
+
+function detachBranchEndsForLine(lineId: string): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type === 'line' && end.id === lineId) {
+      if (detachBranchEnd(line)) detached += 1
+    }
+  }
+  return detached
+}
+
+/** Bind a newly created branch end to the nearest node / line endpoint / line corner. */
+function bindBranchEnd(line: MapLine): boolean {
+  const threshold = 18 / Math.max(viewport.value.k, 0.01)
+  let best:
+    | {
+        distance: number
+        type: 'node' | 'line'
+        id: string
+        point: Point
+        end?: 'from' | 'to'
+        index?: number
+      }
+    | null = null
+  for (const node of doc.value.nodes) {
+    const distance = Math.hypot(line.to.x - node.x, line.to.y - node.y)
+    if (distance > threshold) continue
+    if (!best || distance < best.distance) {
+      best = { distance, type: 'node', id: node.id, point: { x: node.x, y: node.y } }
+    }
+  }
+  // 结构化分支线没有可引用的角点拓扑，不把它作为绑定目标。
+  const structuredBranchLines = new Set<string>()
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      for (const branch of junction.branches) {
+        structuredBranchLines.add(branch.lineId)
+      }
+    }
+  }
+  for (const target of doc.value.lines) {
+    if (target.id === line.id) continue
+    if (structuredBranchLines.has(target.id)) continue
+    for (const end of ['from', 'to'] as const) {
+      const point = target[end]
+      const distance = Math.hypot(line.to.x - point.x, line.to.y - point.y)
+      if (distance > threshold) continue
+      if (best && best.distance <= distance) continue
+      best = {
+        distance,
+        type: 'line',
+        id: target.id,
+        point: { x: point.x, y: point.y },
+        end,
+      }
+    }
+    for (let index = 0; index < target.route.points.length; index += 1) {
+      const point = target.route.points[index]
+      const distance = Math.hypot(line.to.x - point.x, line.to.y - point.y)
+      if (distance > threshold) continue
+      if (best && best.distance <= distance) continue
+      best = {
+        distance,
+        type: 'line',
+        id: target.id,
+        point: { x: point.x, y: point.y },
+        index,
+      }
+    }
+  }
+  if (!best) return false
+  line.to = { ...best.point }
+  const props = { ...(line.props ?? {}) }
+  delete props.branchToType
+  delete props.branchToId
+  delete props.branchToEnd
+  delete props.branchToIndex
+  line.props = {
+    ...props,
+    branchToType: best.type,
+    branchToId: best.id,
+    ...(best.end ? { branchToEnd: best.end } : {}),
+    ...(best.index !== undefined ? { branchToIndex: best.index } : {}),
+  }
+  return true
+}
+
+interface BoundBranchTarget {
+  target: MapBranchTarget
+  point: Point
+}
+
+function junctionPoint(
+  edge: MapEdge,
+  junction: MapEdgeJunction,
+): Point | null {
+  const point = edge.route.points[junction.pointIdx]
+  return point ? { x: point.x, y: point.y } : null
+}
+
+/** 分支末端只允许绑定 MapNode 或另一条连线上的 Junction。 */
+function findBranchTarget(
+  point: Point,
+  sourceEdgeId: string,
+  sourcePointIdx: number,
+): BoundBranchTarget | null {
+  const threshold = 18 / Math.max(viewport.value.k, 0.01)
+  let best: (BoundBranchTarget & { distance: number }) | null = null
+  for (const node of doc.value.nodes) {
+    const distance = Math.hypot(point.x - node.x, point.y - node.y)
+    if (distance > threshold) continue
+    if (best && best.distance <= distance) continue
+    best = {
+      distance,
+      target: { type: 'node', id: node.id },
+      point: { x: node.x, y: node.y },
+    }
+  }
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      if (edge.id === sourceEdgeId && junction.pointIdx === sourcePointIdx) {
+        continue
+      }
+      const candidate = junctionPoint(edge, junction)
+      if (!candidate) continue
+      const distance = Math.hypot(point.x - candidate.x, point.y - candidate.y)
+      if (distance > threshold) continue
+      if (best && best.distance <= distance) continue
+      best = {
+        distance,
+        target: {
+          type: 'junction',
+          id: junction.id,
+          edgeId: edge.id,
+        },
+        point: candidate,
+      }
+    }
+  }
+  return best ? { target: best.target, point: best.point } : null
+}
+
+/** 找到（必要时创建）路线点上的连接点。pointIdx 必须指向 route.points。 */
+
+function edgeBranchOfLine(
+  lineId: string,
+): { edge: MapEdge; junction: MapEdgeJunction; branch: MapEdgeBranch } | null {
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      const branch = junction.branches.find((item) => item.lineId === lineId)
+      if (branch) return { edge, junction, branch }
+    }
+  }
+  return null
+}
+
+/**
+ * 批量重新钉住被移动的结构化分支线（起点 Junction + 终点目标）。
+ * 一次遍历所有连线，避免按线条数量重复扫描整张图。
+ */
+function syncEdgeBranchLines(lineIds: Set<string>): void {
+  if (lineIds.size === 0) return
+  const linesById = new Map(doc.value.lines.map((line) => [line.id, line]))
+  const nodesById = new Map(doc.value.nodes.map((node) => [node.id, node]))
+  const edgesById = new Map(doc.value.edges.map((edge) => [edge.id, edge]))
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      const fromPoint = junctionPoint(edge, junction)
+      for (const branch of junction.branches) {
+        if (!lineIds.has(branch.lineId)) continue
+        const line = linesById.get(branch.lineId)
+        if (!line) continue
+        if (fromPoint) line.from = { ...fromPoint }
+        if (branch.target.type === 'node') {
+          const node = nodesById.get(branch.target.id)
+          if (node) line.to = { x: node.x, y: node.y }
+          continue
+        }
+        const targetEdge = edgesById.get(branch.target.edgeId)
+        const targetJunction = targetEdge?.junctions?.find(
+          (item) => item.id === branch.target.id,
+        )
+        if (!targetEdge || !targetJunction) continue
+        const targetPoint = junctionPoint(targetEdge, targetJunction)
+        if (targetPoint) line.to = { ...targetPoint }
+      }
+    }
+  }
+}
+
+function branchLineIdsForEdge(edge: MapEdge): string[] {
+  return (edge.junctions ?? []).flatMap((junction) =>
+    junction.branches.map((branch) => branch.lineId),
+  )
+}
+
+/** 删除连线前，收集必须一起消失的分支线条（含指向它连接点的分支）。 */
+function collectEdgeCascadeLineIds(edgeId: string): Set<string> {
+  const ids = new Set<string>()
+  const edge = findEdge(doc.value, edgeId)
+  if (edge) {
+    for (const lineId of branchLineIdsForEdge(edge)) ids.add(lineId)
+  }
+  for (const other of doc.value.edges) {
+    if (other.id === edgeId) continue
+    for (const junction of other.junctions ?? []) {
+      for (const branch of junction.branches) {
+        if (
+          branch.target.type === 'junction' &&
+          branch.target.edgeId === edgeId
+        ) {
+          ids.add(branch.lineId)
+        }
+      }
+    }
+  }
+  return ids
+}
+
+/** 收集绑定到这些节点的分支线条。 */
+function collectNodeCascadeLineIds(nodeIds: Set<string>): Set<string> {
+  const ids = new Set<string>()
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      for (const branch of junction.branches) {
+        if (
+          branch.target.type === 'node' &&
+          nodeIds.has(branch.target.id)
+        ) {
+          ids.add(branch.lineId)
+        }
+      }
+    }
+  }
+  return ids
+}
+
+/**
+ * 删除不满足条件的结构化分支记录，返回被删除的分支线条 ID。
+ * 记录是唯一真源；线条由调用方统一删除。
+ */
+function pruneEdgeBranches(
+  predicate: (
+    edge: MapEdge,
+    junction: MapEdgeJunction,
+    branch: MapEdgeBranch,
+  ) => boolean,
+): Set<string> {
+  const removed = new Set<string>()
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      junction.branches = junction.branches.filter((branch) => {
+        const shouldRemove = predicate(edge, junction, branch)
+        if (shouldRemove) removed.add(branch.lineId)
+        return !shouldRemove
+      })
+    }
+    edge.junctions = (edge.junctions ?? []).filter(
+      (junction) => junction.branches.length > 0,
+    )
+    if (edge.junctions.length === 0) delete edge.junctions
+  }
+  return removed
+}
+
+function removeLinesByIds(ids: Set<string>): number {
+  if (ids.size === 0) return 0
+  const before = doc.value.lines.length
+  doc.value.lines = doc.value.lines.filter((line) => !ids.has(line.id))
+  const removed = before - doc.value.lines.length
+  if (removed > 0) {
+    selection.value = {
+      ...selection.value,
+      lines: selection.value.lines.filter((id) => !ids.has(id)),
+    }
+  }
+  return removed
+}
+
+/** Keep structured branch geometry glued to its junction / target. */
+function syncEdgeJunctionBranches(edgeId: string): void {
+  const edge = findEdge(doc.value, edgeId)
+  if (edge) {
+    for (const junction of edge.junctions ?? []) {
+      const point = junctionPoint(edge, junction)
+      if (!point) continue
+      for (const branch of junction.branches) {
+        const line = findLine(doc.value, branch.lineId)
+        if (line) line.from = { ...point }
+      }
+    }
+  }
+  // 其他连线绑到本连线连接点的分支，终点跟随。
+  for (const other of doc.value.edges) {
+    if (other.id === edgeId) continue
+    for (const junction of other.junctions ?? []) {
+      for (const branch of junction.branches) {
+        if (
+          branch.target.type !== 'junction' ||
+          branch.target.edgeId !== edgeId
+        ) {
+          continue
+        }
+        const targetEdge = findEdge(doc.value, edgeId)
+        const targetJunction = targetEdge?.junctions?.find(
+          (item) => item.id === branch.target.id,
+        )
+        if (!targetEdge || !targetJunction) continue
+        const point = junctionPoint(targetEdge, targetJunction)
+        const line = findLine(doc.value, branch.lineId)
+        if (point && line) line.to = { ...point }
+      }
+    }
+  }
+}
+
+function shiftEdgeJunctionIndices(
+  edgeId: string,
+  fromIndex: number,
+  delta: number,
+): void {
+  const edge = findEdge(doc.value, edgeId)
+  if (!edge?.junctions) return
+  for (const junction of edge.junctions) {
+    if (junction.pointIdx >= fromIndex) junction.pointIdx += delta
+  }
+  edge.junctions.sort((a, b) => a.pointIdx - b.pointIdx)
+}
+
+/** 路线点被删除：删掉该连接点及其所有分支，后续索引前移。 */
+function removeEdgeJunctionAt(
+  edgeId: string,
+  pointIdx: number,
+): Set<string> {
+  const removed = new Set<string>()
+  const edge = findEdge(doc.value, edgeId)
+  if (!edge?.junctions) return removed
+  const removedJunctionIds = new Set<string>()
+  const kept: MapEdgeJunction[] = []
+  for (const junction of edge.junctions) {
+    if (junction.pointIdx === pointIdx) {
+      removedJunctionIds.add(junction.id)
+      for (const branch of junction.branches) removed.add(branch.lineId)
+      continue
+    }
+    if (junction.pointIdx > pointIdx) junction.pointIdx -= 1
+    kept.push(junction)
+  }
+  if (kept.length > 0) edge.junctions = kept
+  else delete edge.junctions
+  if (removedJunctionIds.size > 0) {
+    // 指向这些连接点的其他连线分支也必须一起删掉。
+    for (const lineId of pruneEdgeBranches(
+      (_edge, _junction, branch) =>
+        branch.target.type === 'junction' &&
+        branch.target.edgeId === edgeId &&
+        removedJunctionIds.has(branch.target.id),
+    )) {
+      removed.add(lineId)
+    }
+  }
+  return removed
+}
+
+/** 路线形状被整体重置 / 转换：原有连接点全部失效，级联删除分支。 */
+function dropEdgeJunctionsForRouteChange(edgeId: string): number {
+  const edge = findEdge(doc.value, edgeId)
+  if (!edge?.junctions) return 0
+  const removed = new Set<string>()
+  const removedJunctionIds = new Set<string>()
+  for (const junction of edge.junctions) {
+    removedJunctionIds.add(junction.id)
+    for (const branch of junction.branches) removed.add(branch.lineId)
+  }
+  delete edge.junctions
+  for (const lineId of pruneEdgeBranches(
+    (_edge, _junction, branch) =>
+      branch.target.type === 'junction' &&
+      branch.target.edgeId === edgeId &&
+      removedJunctionIds.has(branch.target.id),
+  )) {
+    removed.add(lineId)
+  }
+  return removeLinesByIds(removed)
+}
+
+function detachBranchesForSource(
+  target: 'edge' | 'line',
+  id: string,
+): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const source = branchSourceOf(line)
+    if (source?.target !== target || source.id !== id) continue
+    if (detachBranchLine(line)) detached += 1
+  }
+  return detached
+}
+
+/** Keep branch starts glued to the source route point. */
+function syncBranchesForSource(target: 'edge' | 'line', id: string): void {
+  for (const line of doc.value.lines) {
+    const source = branchSourceOf(line)
+    if (source?.target !== target || source.id !== id) continue
+    const point = sourceRoutePoint(target, id, source.index)
+    if (point) line.from = { x: point.x, y: point.y }
+    else detachBranchLine(line)
+  }
+}
+
+function shiftBranchIndices(
+  target: 'edge' | 'line',
+  id: string,
+  fromIndex: number,
+  delta: number,
+): void {
+  for (const line of doc.value.lines) {
+    const source = branchSourceOf(line)
+    if (source?.target !== target || source.id !== id) continue
+    if (source.index >= fromIndex && line.props) {
+      line.props.branchIndex = source.index + delta
+    }
+  }
+}
+
+function handleDeletedSourcePoint(
+  target: 'edge' | 'line',
+  id: string,
+  index: number,
+): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const source = branchSourceOf(line)
+    if (source?.target !== target || source.id !== id) continue
+    if (source.index === index) {
+      if (detachBranchLine(line)) detached += 1
+    } else if (source.index > index && line.props) {
+      line.props.branchIndex = source.index - 1
+    }
+  }
+  return detached
+}
+
+function startBranch(
+  target: 'edge' | 'line',
+  id: string,
+  index: number,
+  x: number,
+  y: number,
+): void {
+  if (mode.value !== 'line') setMode('line')
+  // 分支一旦开始，源角点不再是「待删除的选中角点」，避免 Delete 误删连接点。
+  selectedRoutePoint.value = null
+  if (target === 'edge') {
+    const edge = findEdge(doc.value, id)
+    const point = edge?.route.points[index]
+    if (!edge || !point) {
+      addToast('该位置无法建立连接点', 'warning')
+      return
+    }
+    branchDraftSource.value = { target, id, index }
+    lineDraftPoints.value = [{ x: roundCoord(point.x), y: roundCoord(point.y) }]
+  } else {
+    branchDraftSource.value = { target, id, index }
+    lineDraftPoints.value = [{ x: roundCoord(x), y: roundCoord(y) }]
+  }
+  addToast(
+    target === 'edge'
+      ? '从连线连接点画分支：左键追加，右键结束，双击闭合，Esc 放弃最后一点'
+      : '从连接点画分支：左键追加，右键结束，双击闭合，Esc 放弃最后一点',
+    'info',
+  )
+}
+
+function insertPathPoint(
+  target: 'edge' | 'line',
+  id: string,
+  x: number,
+  y: number,
+  silent = false,
+): number | null {
+  const item =
+    target === 'edge' ? findEdge(doc.value, id) : findLine(doc.value, id)
+  if (!item) return null
+  const route = item.route
+  if (route.type === 'bezier') {
+    if (!silent) addToast('贝塞尔曲线的控制柄不能作为角点插入', 'warning')
+    return null
+  }
+  let from: Point
+  let to: Point
+  if (target === 'edge') {
+    const edge = item as MapEdge
+    const fromNode = findNode(doc.value, edge.from)
+    const toNode = findNode(doc.value, edge.to)
+    if (!fromNode || !toNode) return null
+    from = fromNode
+    to = toNode
+  } else {
+    const line = item as MapLine
+    from = line.from
+    to = line.to
+  }
+  const vertices = [from, ...route.points, to]
+  let insertIndex = 0
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (let index = 0; index < vertices.length - 1; index += 1) {
+    const distance = distanceToSegment(
+      { x, y },
+      vertices[index],
+      vertices[index + 1],
+    )
+    if (distance < bestDistance) {
+      bestDistance = distance
+      insertIndex = index
+    }
+  }
+  transact(() => {
+    if (route.type === 'straight') route.type = 'polyline'
+    shiftBranchIndices(target, id, insertIndex, 1)
+    if (target === 'edge') {
+      shiftEdgeJunctionIndices(id, insertIndex, 1)
+    } else {
+      shiftBranchTargetIndices(id, insertIndex, 1)
+    }
+    route.points.splice(insertIndex, 0, {
+      x: roundCoord(x),
+      y: roundCoord(y),
+    })
+  })
+  selectedRoutePoint.value = { target, id, index: insertIndex }
+  if (!silent) addToast('已插入连接点，可拖动或按 Delete 删除', 'success')
+  return insertIndex
+}
+
+function branchAtPath(
+  target: 'edge' | 'line',
+  id: string,
+  x: number,
+  y: number,
+): void {
+  const index = insertPathPoint(target, id, x, y, true)
+  if (index === null) return
+  const point = sourceRoutePoint(target, id, index)
+  if (!point) return
+  startBranch(target, id, index, point.x, point.y)
+}
+
+/**
+ * Delete only the selected corner, then let the neighbouring points connect.
+ * Endpoints are owned by nodes / line ends, so only route waypoints are eligible.
+ */
+function deleteSelectedRoutePoint(): boolean {
+  const selected = selectedRoutePoint.value
+  if (!selected) return false
+  const route =
+    selected.target === 'edge'
+      ? findEdge(doc.value, selected.id)?.route
+      : findLine(doc.value, selected.id)?.route
+  if (!route || !route.points[selected.index]) return false
+  const targetId = selected.id
+  const target = selected.target
+  let detached = 0
+  let removedBranches = 0
+  transact(() => {
+    const currentRoute =
+      target === 'edge'
+        ? findEdge(doc.value, targetId)?.route
+        : findLine(doc.value, targetId)?.route
+    if (!currentRoute) return
+    if (target === 'edge') {
+      // 连接点归属的路线点即将消失：连带删除它的分支，不能留下悬空引用。
+      removedBranches = removeLinesByIds(
+        removeEdgeJunctionAt(targetId, selected.index),
+      )
+    }
+    detached += handleDeletedTargetPoint(targetId, selected.index)
+    currentRoute.points.splice(selected.index, 1)
+    detached += handleDeletedSourcePoint(target, targetId, selected.index)
+    if (currentRoute.type === 'polyline' && currentRoute.points.length === 0) {
+      currentRoute.type = 'straight'
+    }
+  })
+  selectedRoutePoint.value = null
+  addToast(
+    removedBranches > 0
+      ? `已删除角点及其 ${removedBranches} 条分支`
+      : detached > 0
+        ? `已删除角点，${detached} 条分支已脱离为独立线条`
+        : '已删除角点，前后点已直接连接',
+    'success',
+  )
+  return true
 }
 
 /** 批量切换路线类型：每条对象各自做一次形状转换，全部记为一步。 */
@@ -1391,6 +2763,8 @@ function setRouteType(
   type: RouteType,
 ): void {
   let changed = 0
+  let removedBranches = 0
+  let detachedBranches = 0
   transact(() => {
     for (const id of ids) {
       const item =
@@ -1406,16 +2780,36 @@ function setRouteType(
           : (item as MapLine).to
       if (!from || !to) continue
       item.route = convertRoute(item.route, type, from, to)
+      if (target === 'edge') {
+        removedBranches += dropEdgeJunctionsForRouteChange(id)
+      } else {
+        detachBranchesForSource(target, id)
+        detachedBranches += detachBranchCornerEndsForLine(id)
+      }
       changed += 1
     }
   })
   if (changed === 0) return
-  addToast(`路线已切换为${ROUTE_NAMES[type]}`, 'success')
+  if (
+    selectedRoutePoint.value?.target === target &&
+    ids.includes(selectedRoutePoint.value.id)
+  ) {
+    selectedRoutePoint.value = null
+  }
+  const suffix =
+    removedBranches > 0
+      ? `，${removedBranches} 条分支因连接点失效已删除`
+      : detachedBranches > 0
+        ? `，${detachedBranches} 条分支的角点绑定已解除`
+        : ''
+  addToast(`路线已切换为${ROUTE_NAMES[type]}${suffix}`, 'success')
 }
 
 /** 批量重置路线形状。 */
 function resetRoute(target: 'edge' | 'line', ids: string[]): void {
   let changed = 0
+  let removedBranches = 0
+  let detachedBranches = 0
   transact(() => {
     for (const id of ids) {
       const item =
@@ -1431,11 +2825,29 @@ function resetRoute(target: 'edge' | 'line', ids: string[]): void {
           : (item as MapLine).to
       if (!from || !to) continue
       item.route = defaultRoute(item.route.type, from, to)
+      if (target === 'edge') {
+        removedBranches += dropEdgeJunctionsForRouteChange(id)
+      } else {
+        detachBranchesForSource(target, id)
+        detachedBranches += detachBranchCornerEndsForLine(id)
+      }
       changed += 1
     }
   })
   if (changed === 0) return
-  addToast('已重置路线形状', 'success')
+  if (
+    selectedRoutePoint.value?.target === target &&
+    ids.includes(selectedRoutePoint.value.id)
+  ) {
+    selectedRoutePoint.value = null
+  }
+  const suffix =
+    removedBranches > 0
+      ? `，${removedBranches} 条分支因连接点失效已删除`
+      : detachedBranches > 0
+        ? `，${detachedBranches} 条分支的角点绑定已解除`
+        : ''
+  addToast(`已重置路线形状${suffix}`, 'success')
 }
 
 function requestNewMap(): void {
@@ -1458,8 +2870,31 @@ function createNewMap(): void {
   mode.value = 'select'
   sidebarTab.value = 'inspector'
   backgroundEditable.value = false
+  backgroundImage.value = null
+  photoRegistration.value = null
+  photoSourceDataUrl.value = ''
+  photoFingerprint.value = null
+  selectedCandidateIds.value = []
+  selectedRoutePoint.value = null
+  branchDraftSource.value = null
+  saveStoredBackground(null)
+  candidates.value = []
+  candidateError.value = ''
   nextTick(() => canvasRef.value?.fitView())
   addToast('已新建空白地图', 'success')
+}
+
+function onAreaPointStart(nodeId: string): void {
+  if (!findNode(doc.value, nodeId)) return
+  beginDrag()
+}
+
+function onAreaPointMove(nodeId: string, index: number, x: number, y: number): void {
+  const node = findNode(doc.value, nodeId)
+  if (!node?.points?.[index]) return
+  node.points[index] = { x, y }
+  node.x = node.points.reduce((sum, point) => sum + point.x, 0) / node.points.length
+  node.y = node.points.reduce((sum, point) => sum + point.y, 0) / node.points.length
 }
 
 function openValidation(): void {
@@ -1560,7 +2995,10 @@ async function importZipFile(file: File): Promise<void> {
     }
   }
 
-  applyProject(result.map, { background, warnings: contents.warnings })
+  applyProject(result.map, {
+    background,
+    warnings: [...contents.warnings, ...result.warnings],
+  })
 }
 
 /** 把 zip 里的底图条目还原成编辑器状态（缺元数据时退回自然尺寸、0,0）。 */
@@ -1599,7 +3037,7 @@ function applyImportedMap(text: string): void {
     return
   }
   // 纯 JSON 只替换地图，不动底图。
-  applyProject(result.map, {})
+  applyProject(result.map, { warnings: result.warnings })
 }
 
 function applyProject(
@@ -1614,8 +3052,16 @@ function applyProject(
   if (options.background !== undefined) {
     backgroundImage.value = options.background
     backgroundEditable.value = false
+    photoRegistration.value = null
+    photoSourceDataUrl.value = ''
+    photoFingerprint.value = null
+    candidates.value = []
+    candidateError.value = ''
     reportBackgroundSave(saveStoredBackground(options.background))
   }
+  candidates.value = []
+  candidateError.value = ''
+  classAliases.value = {}
   selection.value = emptySelection()
   connectStartId.value = null
   mode.value = 'select'
@@ -1636,7 +3082,12 @@ function applyProject(
     `导入成功：${imported.nodes.length} 个节点、${imported.edges.length} 条连接${backgroundState}`,
     'success',
   )
-  for (const warning of options.warnings ?? []) addToast(warning, 'warning')
+  // 未知字段等提示最多弹 3 条，避免一次导入刷满屏幕。
+  const warnings = options.warnings ?? []
+  for (const warning of warnings.slice(0, 3)) addToast(warning, 'warning')
+  if (warnings.length > 3) {
+    addToast(`…另有 ${warnings.length - 3} 条导入提示`, 'info')
+  }
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -1702,10 +3153,14 @@ async function onBackgroundFileChange(event: Event): Promise<void> {
   try {
     const dataUrl = await readFileAsDataUrl(file)
     const { width, height } = await readImageSize(dataUrl)
-    backgroundImage.value = { dataUrl, width, height, name: file.name }
-    const error = saveStoredBackground(backgroundImage.value)
-    reportBackgroundSave(error)
-    if (!error) addToast(`已导入底图：${file.name}`, 'success')
+    pendingPhoto.value = {
+      dataUrl,
+      name: file.name,
+      width,
+      height,
+    }
+    importMenuOpen.value = false
+    photoDialogOpen.value = true
   } catch (error) {
     addToast(
       `导入底图失败：${error instanceof Error ? error.message : String(error)}`,
@@ -1714,11 +3169,485 @@ async function onBackgroundFileChange(event: Event): Promise<void> {
   }
 }
 
+function closePhotoDialog(): void {
+  photoDialogOpen.value = false
+  pendingPhoto.value = null
+}
+
+function applyRawBackground(payload: {
+  dataUrl: string
+  width: number
+  height: number
+  name: string
+  sourceDataUrl: string
+}): void {
+  backgroundImage.value = {
+    dataUrl: payload.dataUrl,
+    width: payload.width,
+    height: payload.height,
+    name: payload.name,
+  }
+  photoRegistration.value = null
+  photoSourceDataUrl.value = ''
+  photoFingerprint.value = null
+  candidates.value = []
+  candidateError.value = ''
+  classAliases.value = {}
+  backgroundEditable.value = false
+  pendingPhoto.value = null
+  photoDialogOpen.value = false
+  sidebarTab.value = 'background'
+  const error = saveStoredBackground(backgroundImage.value)
+  reportBackgroundSave(error)
+  nextTick(() => canvasRef.value?.fitView())
+  if (!error) addToast(`已导入底图：${payload.name}`, 'success')
+}
+
 function clearBackground(): void {
   backgroundImage.value = null
   backgroundEditable.value = false
+  candidates.value = []
+  candidateError.value = ''
+  photoRegistration.value = null
+  photoSourceDataUrl.value = ''
+  photoFingerprint.value = null
+  classAliases.value = {}
   saveStoredBackground(null)
   addToast('已移除底图', 'info')
+}
+
+function openPhotoDialog(): void {
+  commitPendingFieldEdit()
+  importMenuOpen.value = false
+  photoDialogOpen.value = true
+}
+
+function onPhotoApplied(payload: {
+  dataUrl: string
+  width: number
+  height: number
+  name: string
+  sourceDataUrl: string
+  fingerprint: SourceFingerprint
+  registration: PhotoRegistration
+}): void {
+  const previousFingerprint = photoFingerprint.value
+  backgroundImage.value = {
+    dataUrl: payload.dataUrl,
+    x: 0,
+    y: 0,
+    width: payload.width,
+    height: payload.height,
+    name: payload.name,
+  }
+  photoRegistration.value = payload.registration
+  photoSourceDataUrl.value = payload.sourceDataUrl
+  photoFingerprint.value = payload.fingerprint
+  pendingPhoto.value = null
+  candidates.value = []
+  candidateError.value = ''
+  backgroundEditable.value = false
+  photoDialogOpen.value = false
+  sidebarTab.value = 'background'
+  reportBackgroundSave(saveStoredBackground(backgroundImage.value))
+  nextTick(() => canvasRef.value?.fitView())
+  const samePhoto =
+    previousFingerprint?.sha256 &&
+    payload.fingerprint.sha256 &&
+    previousFingerprint.sha256 === payload.fingerprint.sha256
+  addToast(
+    samePhoto
+      ? '照片已重新校正（与 Profile 记录的来源相同），现有对象位置保持不变'
+      : '照片已校正并设为底图，接下来可以提取元素',
+    'success',
+  )
+}
+
+async function runCandidateExtraction(): Promise<void> {
+  const background = backgroundImage.value
+  if (!background || candidateExtracting.value) {
+    if (!background) addToast('请先导入底图或从照片校正底图', 'warning')
+    return
+  }
+  if (!extractElements.value && !extractPaths.value) {
+    addToast('至少选择“封闭元素”或“开放路径”', 'warning')
+    return
+  }
+  if (extractElements.value && extractShapes.value.length === 0) {
+    addToast('至少选择一种要提取的形状', 'warning')
+    return
+  }
+  candidateExtracting.value = true
+  candidateError.value = ''
+  try {
+    const cv = await loadOpenCv()
+    const detected = await detectCandidates(
+      background.dataUrl,
+      background,
+      cv as unknown as Record<string, any>,
+      colorSegmentationEnabled.value,
+      extractShapes.value,
+      extractElements.value,
+      extractPaths.value,
+    )
+    candidates.value = detected
+    candidateFilters.value = {
+      ...candidateFilters.value,
+      kinds: [
+        ...(extractElements.value ? (['element'] as const) : []),
+        ...(extractPaths.value ? (['path'] as const) : []),
+      ],
+      shapes: [...extractShapes.value],
+    }
+    selectedCandidateIds.value = []
+    candidateVisible.value = true
+    sidebarTab.value = 'extract'
+    addToast(
+      detected.length
+        ? `已生成 ${detected.length} 个候选；接受后会变成普通编辑器对象`
+        : '没有找到候选；可以换一张底图或稍后调整识别参数',
+      detected.length ? 'success' : 'warning',
+    )
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    candidateError.value = message
+    addToast(`元素提取失败：${message}`, 'error')
+  } finally {
+    candidateExtracting.value = false
+  }
+}
+
+function clearCandidates(): void {
+  candidates.value = []
+  candidateError.value = ''
+  selectedCandidateIds.value = []
+}
+
+function rejectCandidate(id: string): void {
+  candidates.value = candidates.value.filter((item) => item.id !== id)
+  selectedCandidateIds.value = selectedCandidateIds.value.filter(
+    (candidateId) => candidateId !== id,
+  )
+}
+
+function rejectSelectedCandidates(): void {
+  if (selectedCandidateIds.value.length === 0) return
+  const selected = new Set(selectedCandidateIds.value)
+  candidates.value = candidates.value.filter((item) => !selected.has(item.id))
+  selectedCandidateIds.value = []
+  addToast(`已丢弃 ${selected.size} 个候选`, 'info')
+}
+
+function toggleCandidateVisibility(): void {
+  candidateVisible.value = !candidateVisible.value
+}
+
+function toggleExtractShape(shape: CandidateShape): void {
+  const current = extractShapes.value
+  extractShapes.value = current.includes(shape)
+    ? current.filter((item) => item !== shape)
+    : [...current, shape]
+}
+
+function toggleExtractElements(): void {
+  extractElements.value = !extractElements.value
+}
+
+function toggleExtractPaths(): void {
+  extractPaths.value = !extractPaths.value
+}
+
+function toggleFilterKind(kind: 'element' | 'path'): void {
+  const current = candidateFilters.value.kinds
+  updateCandidateFilters({
+    kinds: current.includes(kind)
+      ? current.filter((item) => item !== kind)
+      : [...current, kind],
+  })
+}
+
+function updateCandidateFilters(patch: Partial<CandidateFilters>): void {
+  candidateFilters.value = { ...candidateFilters.value, ...patch }
+}
+
+function toggleFilterShape(shape: CandidateShape): void {
+  const current = candidateFilters.value.shapes
+  updateCandidateFilters({
+    shapes: current.includes(shape)
+      ? current.filter((item) => item !== shape)
+      : [...current, shape],
+  })
+}
+
+function setClassAlias(
+  cls: keyof ClassAliases,
+  value: string,
+): void {
+  const trimmed = value.trim().slice(0, 32)
+  const next = { ...classAliases.value }
+  if (trimmed) next[cls] = trimmed
+  else delete next[cls]
+  classAliases.value = next
+}
+
+function boundsOfPoints(points: Point[]) {
+  const xs = points.map((point) => point.x)
+  const ys = points.map((point) => point.y)
+  const x = Math.min(...xs)
+  const y = Math.min(...ys)
+  return {
+    x,
+    y,
+    width: Math.max(...xs) - x,
+    height: Math.max(...ys) - y,
+  }
+}
+
+function candidateSemantics(candidate: ExtractedCandidate): {
+  role?: string
+  props: Record<string, string>
+  status: 'accepted'
+  confidence: number
+  source: { method: 'cv' }
+} {
+  const alias = classAliases.value[candidate.visualClass]?.trim() ?? ''
+  const props: Record<string, string> = {
+    visualClass: candidate.visualClass,
+  }
+  if (alias) props.classAlias = alias
+  return {
+    // Aliases are free text; only pattern-safe aliases can double as role.
+    ...(alias && ROLE_PATTERN.test(alias) ? { role: alias } : {}),
+    props,
+    status: 'accepted',
+    confidence: candidate.confidence,
+    source: { method: 'cv' },
+  }
+}
+
+function invertedHex(color: string | undefined): string {
+  if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return '#111827'
+  const value = Number.parseInt(color.slice(1), 16)
+  return `#${(0xffffff ^ value).toString(16).padStart(6, '0')}`
+}
+
+function spotShapeFor(candidate: ExtractedCandidate): MapNode['shape'] {
+  if (candidate.shape === 'circle') return 'circle'
+  if (candidate.shape === 'ellipse') return 'ellipse'
+  return 'rect'
+}
+
+function acceptCandidates(ids: string[]): void {
+  const selected = new Set(ids)
+  const accepted = candidates.value.filter((item) => selected.has(item.id))
+  if (accepted.length === 0) return
+  const newNodeIds: string[] = []
+  const newLineIds: string[] = []
+  transact(() => {
+    for (const candidate of accepted) {
+      if (candidate.worldPoints.length < 2) continue
+      if (candidate.visualClass === 'path') {
+        const first = candidate.worldPoints[0]
+        const last = candidate.worldPoints[candidate.worldPoints.length - 1]
+        const middle = candidate.worldPoints.slice(1, -1)
+        const line: MapLine = {
+          id: makeId('line'),
+          from: { ...first },
+          to: { ...last },
+          route: {
+            type: middle.length ? 'polyline' : 'straight',
+            points: middle.map((point) => ({ ...point })),
+          },
+          color: '#ffffff',
+          width: 2,
+          opacity: 0.6,
+          ...candidateSemantics(candidate),
+        }
+        doc.value.lines.push(line)
+        newLineIds.push(line.id)
+        continue
+      }
+
+      const bounds = boundsOfPoints(candidate.worldPoints)
+      const isArea =
+        candidate.visualClass === 'frame' || candidate.visualClass === 'region'
+      const elementColor = '#ffffff'
+      const outlineColor = invertedHex(candidate.color)
+      if (isArea && candidate.worldPoints.length >= 3) {
+        const node: MapNode = {
+          id: makeId('node'),
+          label: nextNodeLabel(doc.value.nodes),
+          x: bounds.x + bounds.width / 2,
+          y: bounds.y + bounds.height / 2,
+          primitive: 'area',
+          points: candidate.worldPoints.map((point) => ({ ...point })),
+          color: elementColor,
+          opacity: 0.5,
+          stroke: outlineColor,
+          showStroke: true,
+          ...candidateSemantics(candidate),
+        }
+        doc.value.nodes.push(node)
+        newNodeIds.push(node.id)
+      } else {
+        const shape = spotShapeFor(candidate)
+        const spotWidth =
+          shape === 'circle'
+            ? Math.max(bounds.width, bounds.height)
+            : bounds.width
+        const spotHeight =
+          shape === 'circle'
+            ? Math.max(bounds.width, bounds.height)
+            : bounds.height
+        const node: MapNode = {
+          id: makeId('node'),
+          label: nextNodeLabel(doc.value.nodes),
+          x: bounds.x + bounds.width / 2,
+          y: bounds.y + bounds.height / 2,
+          shape,
+          width: Math.max(8, spotWidth),
+          height: Math.max(8, spotHeight),
+          color: elementColor,
+          opacity: 0.6,
+          stroke: outlineColor,
+          showStroke: true,
+          ...candidateSemantics(candidate),
+        }
+        doc.value.nodes.push(node)
+        newNodeIds.push(node.id)
+      }
+    }
+  })
+  candidates.value = candidates.value.filter((item) => !selected.has(item.id))
+  selectedCandidateIds.value = []
+  selection.value = {
+    nodes: newNodeIds,
+    edges: [],
+    lines: newLineIds,
+    measurements: [],
+  }
+  addToast(
+    `已接受 ${accepted.length} 个候选；现在可以用现有工具修正`,
+    'success',
+  )
+}
+
+function acceptCandidate(id: string): void {
+  acceptCandidates([id])
+}
+
+function selectCandidate(id: string, additive = false): void {
+  if (!candidates.value.some((candidate) => candidate.id === id)) return
+  if (additive) {
+    selectedCandidateIds.value = selectedCandidateIds.value.includes(id)
+      ? selectedCandidateIds.value.filter((candidateId) => candidateId !== id)
+      : [...selectedCandidateIds.value, id]
+  } else {
+    selectedCandidateIds.value = [id]
+  }
+  if (selectedCandidateIds.value.length > 0) {
+    selection.value = emptySelection()
+    sidebarTab.value = 'extract'
+  }
+}
+
+function selectCandidates(ids: string[], additive = false): void {
+  const available = new Set(candidates.value.map((candidate) => candidate.id))
+  const valid = ids.filter((id) => available.has(id))
+  if (additive) {
+    const next = new Set(selectedCandidateIds.value)
+    for (const id of valid) next.add(id)
+    selectedCandidateIds.value = [...next]
+  } else {
+    selectedCandidateIds.value = valid
+    selection.value = emptySelection()
+  }
+  if (selectedCandidateIds.value.length > 0) {
+    selection.value = emptySelection()
+    sidebarTab.value = 'extract'
+  }
+}
+
+function acceptSelectedCandidates(): void {
+  acceptCandidates([...selectedCandidateIds.value])
+}
+
+function acceptAllCandidates(): void {
+  acceptCandidates(candidates.value.map((item) => item.id))
+}
+
+function exportProfile(): void {
+  const profile = createProfile(
+    cloneMap(doc.value),
+    photoRegistration.value,
+    photoFingerprint.value,
+    classAliases.value,
+    doc.value.title,
+  )
+  downloadBlob(
+    new Blob([serializeProfile(profile)], {
+      type: 'application/json;charset=utf-8',
+    }),
+    profileFilename(profile.name),
+  )
+  addToast('已导出 Profile（世界坐标 + 配准 + 来源指纹 + 类别别名）', 'success')
+}
+
+function triggerProfileImport(): void {
+  importMenuOpen.value = false
+  profileFileInputRef.value?.click()
+}
+
+async function onProfileFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  let text: string
+  try {
+    text = await file.text()
+  } catch (error) {
+    addToast(
+      `读取 Profile 失败：${error instanceof Error ? error.message : String(error)}`,
+      'error',
+    )
+    return
+  }
+  const result = parseProfileJson(text)
+  if (!result.ok) {
+    showImportErrors(result.errors)
+    addToast('Profile 导入失败，当前地图未改变', 'error')
+    return
+  }
+  applyProject(result.profile.map, { warnings: [] })
+  photoRegistration.value = result.profile.registration
+  photoFingerprint.value = result.profile.sourceFingerprint
+  photoSourceDataUrl.value = ''
+  classAliases.value = { ...result.profile.classAliases }
+  sidebarTab.value = 'extract'
+  const registration = result.profile.registration
+  addToast(
+    `已导入 Profile：${result.profile.map.nodes.length} 个节点、${result.profile.map.lines.length} 条线条`,
+    'success',
+  )
+  if (registration) {
+    addToast(
+      `Profile 坐标系 ${registration.worldWidth} × ${registration.worldHeight}；` +
+        '导入新照片时会按这个尺寸校正，现有对象自动对齐',
+      'info',
+    )
+    const current = backgroundImage.value
+    if (
+      current &&
+      (Math.abs(current.width - registration.worldWidth) > 1 ||
+        Math.abs(current.height - registration.worldHeight) > 1)
+    ) {
+      addToast(
+        '当前底图尺寸与 Profile 坐标系不一致；请用「从照片校正底图」重新导入照片',
+        'warning',
+      )
+    }
+  }
 }
 
 function toggleBackgroundEditable(): void {
@@ -1786,22 +3715,14 @@ function reportBackgroundSave(error: string | null): void {
   addToast(error, 'warning')
 }
 
-function setBackgroundOpacity(event: Event): void {
+function updateBackgroundOpacity(value: number): void {
   if (!backgroundImage.value) return
-  backgroundImage.value.opacity = clamp(
-    Number((event.target as HTMLInputElement).value) / 100,
-    0,
-    1,
-  )
+  backgroundImage.value.opacity = clamp(value / 100, 0, 1)
 }
 
-function setBackgroundSaturation(event: Event): void {
+function updateBackgroundSaturation(value: number): void {
   if (!backgroundImage.value) return
-  backgroundImage.value.saturation = clamp(
-    Number((event.target as HTMLInputElement).value),
-    0,
-    200,
-  )
+  backgroundImage.value.saturation = clamp(value, 0, 200)
 }
 
 function resizeBackground(
@@ -1871,6 +3792,8 @@ function rotateLine(id: string, delta: number): void {
   line.route.points = base.points.map((point) =>
     rotatePoint(point, base.center, delta),
   )
+  syncBranchesForSource('line', id)
+  syncBranchEndsForLine(id)
 }
 
 function onEdgeRotateStart(id: string): void {
@@ -1896,6 +3819,7 @@ function rotateEdge(id: string, delta: number): void {
   edge.route.points = base.points.map((point) =>
     rotatePoint(point, base.center, delta),
   )
+  syncBranchesForSource('edge', id)
 }
 
 function boundsCenter(points: Point[]): Point {
@@ -1953,6 +3877,12 @@ function openEdgeFromValidation(id: string): void {
   sidebarTab.value = 'inspector'
 }
 
+function openLineFromValidation(id: string): void {
+  setMode('select')
+  selectLine(id)
+  sidebarTab.value = 'inspector'
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   const element = target as HTMLElement | null
   if (!element) return false
@@ -1992,6 +3922,8 @@ function onKeyDown(event: KeyboardEvent): void {
     if (lineDraftPoints.value.length > 0) {
       // 多段绘制：放弃最后一个点，并固定已经成形的线条。
       settleLine()
+    } else if (selectedRoutePoint.value) {
+      selectedRoutePoint.value = null
     } else if (connectStartId.value) {
       connectStartId.value = null
     } else if (backgroundEditable.value) {
@@ -2021,9 +3953,20 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Delete' || event.key === 'Backspace') {
+    if (selectedRoutePoint.value) {
+      event.preventDefault()
+      deleteSelectedRoutePoint()
+      return
+    }
     if (!isSelectionEmpty(selection.value)) {
       event.preventDefault()
       deleteSelection()
+      return
+    }
+    if (selectedCandidateIds.value.length > 0) {
+      event.preventDefault()
+      rejectSelectedCandidates()
+      return
     }
     return
   }
@@ -2042,8 +3985,7 @@ onMounted(() => {
   window.addEventListener('blur', resetModifiers)
   window.addEventListener('beforeunload', flushSave)
   window.addEventListener('click', closeImportMenu)
-  if (storedResult.error) addToast(storedResult.error, 'warning')
-  else if (storedResult.map) addToast('已恢复上次自动保存的地图', 'info')
+  showStartupNotice()
 
   window.setTimeout(() => {
     if (!restoredViewport) canvasRef.value?.fitView()
@@ -2199,7 +4141,7 @@ onBeforeUnmount(() => {
             type="button"
             class="tool-button"
             :class="{ open: importMenuOpen }"
-            title="导入棋盘 JSON / zip，或导入底图"
+            title="导入棋盘 JSON / zip、Profile，或导入底图"
             @click.stop="importMenuOpen = !importMenuOpen"
           >
             <span class="tool-glyph" aria-hidden="true">▾</span>导入
@@ -2209,10 +4151,29 @@ onBeforeUnmount(() => {
               导入棋盘 JSON（.json / .zip）
             </button>
             <button type="button" @click="triggerBackgroundImport">
-              导入底图（图片）
+              导入底图 / 照片（四角校正）
+            </button>
+            <button type="button" @click="triggerProfileImport">
+              导入 Profile（.profile.json）
             </button>
           </div>
         </div>
+        <button
+          type="button"
+          class="tool-button validate-button"
+          :title="
+            hasBackground
+              ? '用本地 OpenCV 从底图提取元素候选'
+              : '先导入底图或从照片校正底图'
+          "
+          :disabled="!hasBackground"
+          @click="openCandidateTab"
+        >
+          提取
+          <span v-if="candidates.length" class="issue-badge candidate">
+            {{ candidates.length }}
+          </span>
+        </button>
         <button type="button" class="tool-button" @click="exportMap">
           导出
         </button>
@@ -2252,6 +4213,11 @@ onBeforeUnmount(() => {
           :create-on-empty="createOnEmpty"
           :background="backgroundImage"
           :background-editable="backgroundEditable"
+          :candidates="filteredCandidates"
+          :show-candidates="candidateVisible"
+          :selected-candidate-ids="selectedCandidateIds"
+          :candidate-mode="sidebarTab === 'extract'"
+          :selected-route-point="selectedRoutePoint"
           :measure-pending="measurePending"
           :measure-type="measureType"
           :line-draft="lineDraftPoints"
@@ -2261,15 +4227,26 @@ onBeforeUnmount(() => {
           @toggle-node="toggleNode"
           @select-mixed="selectMixed"
           @select-edge="selectEdge"
+          @select-edge-path="selectEdgeForPath"
           @select-line="selectLine"
           @select-measurement="selectMeasurement"
           @clear-selection="clearSelection"
+          @select-candidate="selectCandidate"
+          @select-candidates="selectCandidates"
+          @select-control="selectRoutePoint"
+          @insert-path-point="insertPathPoint"
+          @branch-at-path="branchAtPath"
+          @start-branch="startBranch"
           @cancel-connect="cancelConnect"
           @add-node="addNodeAt"
           @add-line="onAddLine"
           @finish-line="finishLine"
+          @close-line="finishLineClosed"
           @connect-node="connectNode"
           @measure-point="onMeasurePoint"
+          @text-drag-start="onTextDragStart"
+          @text-drag-move="moveText"
+          @text-drag-end="endDrag"
           @measurement-label-start="onMeasurementLabelStart"
           @measurement-label-move="moveMeasurementLabel"
           @measurement-label-end="endDrag"
@@ -2316,6 +4293,9 @@ onBeforeUnmount(() => {
           @line-control-drag-start="onLineControlDragStart"
           @line-control-drag-move="moveLineControlPoint"
           @line-control-drag-end="endDrag"
+          @area-point-start="onAreaPointStart"
+          @area-point-move="onAreaPointMove"
+          @area-point-end="endDrag"
         />
 
         <div v-if="mode === 'connect'" class="connect-banner">
@@ -2368,104 +4348,9 @@ onBeforeUnmount(() => {
           <div class="map-stats">
             <span><strong>{{ doc.nodes.length }}</strong> 节点</span>
             <span><strong>{{ doc.edges.length }}</strong> 连接</span>
-            <span class="schema">schema v2</span>
-          </div>
-          <div v-if="backgroundImage" class="bg-panel">
-            <div class="bg-indicator">
-              <span class="bg-dot" aria-hidden="true"></span>
-              <span class="bg-name" :title="backgroundImage.name">
-                {{ backgroundImage.name }}
-              </span>
-              <button
-                type="button"
-                class="bg-move-toggle"
-                :class="{ active: backgroundEditable }"
-                :aria-pressed="backgroundEditable"
-                :title="
-                  backgroundEditable
-                    ? '底图可编辑：在画布上拖动底图移动、拖 8 个手柄缩放、拖上边中点外侧的圆形标记旋转（再点一次锁定）'
-                    : '底图已锁定：不会被误拖动；透明度 / 饱和度仍可调（点一下解锁）'
-                "
-                @click="toggleBackgroundEditable"
-              >
-                <span>移动/缩放</span>
-                <span class="snap-switch" aria-hidden="true"><i></i></span>
-              </button>
-              <button
-                type="button"
-                class="bg-remove"
-                title="移除底图"
-                @click="clearBackground"
-              >
-                ×
-              </button>
-            </div>
-            <label class="bg-opacity">
-              <span>透明度 {{ Math.round((backgroundImage.opacity ?? 1) * 100) }}%</span>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                :value="Math.round((backgroundImage.opacity ?? 1) * 100)"
-                @input="setBackgroundOpacity"
-                @change="saveBackgroundNow"
-              />
-            </label>
-            <label class="bg-opacity">
-              <span>饱和度 {{ Math.round(backgroundImage.saturation ?? 100) }}%</span>
-              <input
-                type="range"
-                min="0"
-                max="200"
-                step="1"
-                :value="Math.round(backgroundImage.saturation ?? 100)"
-                @input="setBackgroundSaturation"
-                @change="saveBackgroundNow"
-              />
-            </label>
-            <div class="bg-tools">
-              <button
-                type="button"
-                class="bg-tool"
-                :class="{ active: backgroundImage.pixelated }"
-                :aria-pressed="!!backgroundImage.pixelated"
-                title="像素风：放大或单向拉伸时保持方块硬边，不做模糊插值。适合低分辨率像素棋盘；关闭后按浏览器默认平滑缩放。"
-                @click="toggleBackgroundPixelated"
-              >
-                <span class="bg-tool-badge" aria-hidden="true">!</span>
-                <span>像素风</span>
-                <span class="snap-switch" aria-hidden="true"><i></i></span>
-              </button>
-              <button
-                type="button"
-                class="bg-tool"
-                title="宽度不变，按原图宽高比重算高度，中心保持不动"
-                @click="restoreBackgroundAspect"
-              >
-                恢复原比例
-              </button>
-            </div>
-            <p class="bg-tool-note">
-              <span class="bg-tool-badge" aria-hidden="true">!</span>
-              <span>
-                像素风开启后，放大或单向拉伸都不会被插值糊掉（保留方块边缘）；关闭则使用浏览器默认的平滑缩放。误拉伸了图，用「恢复原比例」一键拉回。
-              </span>
-            </p>
-            <p class="bg-hint">
-              底图固定在最底层。开关打开后：拖底图本体可移动、拖 8 个手柄缩放（四角等比、四边单向伸缩，按住 Shift 保持原比例）、拖上边中点外侧的圆形标记旋转；关闭后底图锁定，点击会穿透到画布（透明度 / 饱和度始终可调）。
-            </p>
-            <button
-              type="button"
-              class="bg-delete block"
-              title="删除底图"
-              @click="clearBackground"
-            >
-              删除底图
-            </button>
+            <span class="schema">schema v{{ SCHEMA_VERSION }}</span>
           </div>
         </div>
-
         <div class="sidebar-tabs" role="tablist" aria-label="侧栏">
           <button
             type="button"
@@ -2475,6 +4360,15 @@ onBeforeUnmount(() => {
             @click="openInspectorTab"
           >
             属性
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="sidebarTab === 'background'"
+            :class="{ active: sidebarTab === 'background' }"
+            @click="openBackgroundTab"
+          >
+            底图
           </button>
           <button
             type="button"
@@ -2504,11 +4398,37 @@ onBeforeUnmount(() => {
           >
             测量
           </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="sidebarTab === 'extract'"
+            :class="{ active: sidebarTab === 'extract' }"
+            @click="openCandidateTab"
+          >
+            候选
+            <span v-if="candidates.length" class="tab-badge candidate">{{
+              candidates.length
+            }}</span>
+          </button>
         </div>
 
         <div class="sidebar-body">
+          <BackgroundPanel
+            v-if="sidebarTab === 'background'"
+            :background="backgroundImage"
+            :editable="backgroundEditable"
+            @import-background="triggerBackgroundImport"
+            @recalibrate="openPhotoDialog"
+            @remove="clearBackground"
+            @toggle-editable="toggleBackgroundEditable"
+            @opacity="updateBackgroundOpacity"
+            @saturation="updateBackgroundSaturation"
+            @toggle-pixelated="toggleBackgroundPixelated"
+            @restore-aspect="restoreBackgroundAspect"
+            @save="saveBackgroundNow"
+          />
           <InspectorPanel
-            v-if="sidebarTab === 'inspector'"
+            v-else-if="sidebarTab === 'inspector'"
             :doc="doc"
             :selection="selection"
             @field-focus="beginFieldEdit"
@@ -2533,6 +4453,10 @@ onBeforeUnmount(() => {
             @restrict-selection="restrictSelection"
             @set-route-type="setRouteType"
             @reset-route="resetRoute"
+            @update-text-size="updateTextSize"
+            @reset-text-position="resetTextPosition"
+            @update-line-label="updateLineLabel"
+            @update-line-segment-label="updateLineSegmentLabel"
           />
           <ValidationPanel
             v-else-if="sidebarTab === 'validation'"
@@ -2540,6 +4464,7 @@ onBeforeUnmount(() => {
             :validation="validation"
             @select-node="openNodeFromValidation"
             @select-edge="openEdgeFromValidation"
+            @select-line="openLineFromValidation"
           />
           <MeasurePanel
             v-else-if="sidebarTab === 'measure'"
@@ -2550,6 +4475,43 @@ onBeforeUnmount(() => {
             @set-type="setMeasureType"
             @clear-pending="clearMeasurePending"
             @delete-selected="deleteSelectedMeasurement"
+          />
+          <CandidatePanel
+            v-else-if="sidebarTab === 'extract'"
+            :candidates="filteredCandidates"
+            :extracting="candidateExtracting"
+            :has-background="hasBackground"
+            :background-name="backgroundImage?.name ?? ''"
+            :visible="candidateVisible"
+            :error="candidateError"
+            :aliases="classAliases"
+            :profile-hint="profileHint"
+            :selected-ids="selectedCandidateIds"
+            :color-segmentation="colorSegmentationEnabled"
+            :extract-shapes="extractShapes"
+            :extract-elements="extractElements"
+            :extract-paths="extractPaths"
+            :filters="candidateFilters"
+            :total-count="candidates.length"
+            @run="runCandidateExtraction"
+            @clear="clearCandidates"
+            @toggle-visible="toggleCandidateVisibility"
+            @toggle-extract-shape="toggleExtractShape"
+            @toggle-extract-elements="toggleExtractElements"
+            @toggle-extract-paths="toggleExtractPaths"
+            @update-filters="updateCandidateFilters"
+            @toggle-filter-shape="toggleFilterShape"
+            @toggle-filter-kind="toggleFilterKind"
+            @select="selectCandidate"
+            @accept-selected="acceptSelectedCandidates"
+            @reject-selected="rejectSelectedCandidates"
+            @accept="acceptCandidate"
+            @reject="rejectCandidate"
+            @accept-all="acceptAllCandidates"
+            @remove-all="clearCandidates"
+            @export-profile="exportProfile"
+            @set-alias="setClassAlias"
+            @toggle-color-segmentation="colorSegmentationEnabled = !colorSegmentationEnabled"
           />
         </div>
       </aside>
@@ -2607,6 +4569,23 @@ onBeforeUnmount(() => {
       accept="image/*"
       hidden
       @change="onBackgroundFileChange"
+    />
+    <input
+      ref="profileFileInputRef"
+      type="file"
+      accept=".json,application/json"
+      hidden
+      @change="onProfileFileChange"
+    />
+
+    <PhotoRegisterDialog
+      v-if="photoDialogOpen"
+      :canonical-size="photoCanonicalSize"
+      :initial-photo="photoInitialPhoto"
+      :initial-corners="photoInitialCorners"
+      @close="closePhotoDialog"
+      @apply="onPhotoApplied"
+      @apply-raw="applyRawBackground"
     />
 
     <ToastStack :toasts="toasts" @dismiss="dismissToast" />
@@ -3136,6 +5115,23 @@ onBeforeUnmount(() => {
   line-height: 1;
   padding: 0 0.2rem;
   cursor: pointer;
+}
+
+.bg-recalibrate {
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #fff;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  padding: 0.15rem 0.3rem;
+  cursor: pointer;
+}
+
+.bg-recalibrate:hover {
+  border-color: var(--accent);
+  color: var(--accent-dark);
 }
 
 .bg-remove:hover {

@@ -9,11 +9,13 @@ import type {
   MapLine,
   MapNode,
   NodeShape,
+  NodeTextKey,
   RouteType,
   Selection,
 } from '../types/map'
 import { DASH_STYLES, NODE_SHAPES, ROUTE_TYPES } from '../types/map'
 import { nodeLabel } from '../core/document'
+import { TEXT_SIZE_DEFAULTS } from '../core/text'
 import {
   DEFAULT_NODE_HEIGHT,
   DEFAULT_NODE_WIDTH,
@@ -54,6 +56,10 @@ const emit = defineEmits<{
   'restrict-selection': [kind: 'node' | 'edge' | 'line' | 'measurement']
   'set-route-type': [target: 'edge' | 'line', ids: string[], type: RouteType]
   'reset-route': [target: 'edge' | 'line', ids: string[]]
+  'update-text-size': [target: 'node' | 'line', id: string, key: NodeTextKey | 'line' | number, size: number]
+  'reset-text-position': [target: 'node' | 'line', id: string, key: NodeTextKey | 'line' | number]
+  'update-line-label': [id: string, text: string]
+  'update-line-segment-label': [id: string, index: number, text: string]
 }>()
 
 const selectedIds = computed<string[]>(() => props.selection.nodes)
@@ -75,6 +81,10 @@ const primaryNode = computed<MapNode | undefined>(() => selectedNodes.value[0])
 
 const hasNodes = computed(() => selectedNodes.value.length > 0)
 const isMulti = computed(() => selectedNodes.value.length > 1)
+/** 选区里只要包含 area，就不给形状/尺寸控件：area 的几何只由 points 决定。 */
+const hasArea = computed(() =>
+  selectedNodes.value.some((node) => node.primitive === 'area'),
+)
 
 const nodeCount = computed(() => selectedNodes.value.length)
 const edgeCount = computed(() => props.selection.edges.length)
@@ -526,6 +536,46 @@ function deleteSelected(): void {
   }
 }
 
+/** 折线有几段（点数 - 1）；非折线返回 0。 */
+const lineSegmentCount = computed(() => {
+  const line = selectedLine.value
+  if (!line || line.route.type !== 'polyline') return 0
+  return line.route.points.length + 1
+})
+
+function segmentLabelText(index: number): string {
+  return selectedLine.value?.labels?.[index]?.text ?? ''
+}
+
+function segmentLabelSize(index: number): number {
+  return selectedLine.value?.labels?.[index]?.fontSize ?? TEXT_SIZE_DEFAULTS.line
+}
+
+function nodeSizeOf(key: NodeTextKey): number {
+  return primaryNode.value?.textStyles?.[key]?.fontSize ?? TEXT_SIZE_DEFAULTS[key]
+}
+
+function submitTextSize(
+  target: 'node' | 'line',
+  id: string | undefined,
+  key: NodeTextKey | 'line' | number,
+  event: Event,
+): void {
+  if (!id) return
+  const value = Number.parseFloat((event.target as HTMLInputElement).value)
+  if (!Number.isFinite(value)) return
+  emit('update-text-size', target, id, key, value)
+}
+
+function resetTextPosition(
+  target: 'node' | 'line',
+  id: string | undefined,
+  key: NodeTextKey | 'line' | number,
+): void {
+  if (!id) return
+  emit('reset-text-position', target, id, key)
+}
+
 function coord(value: number): string {
   return Number(value.toFixed(2)).toString()
 }
@@ -597,46 +647,126 @@ function coord(value: number): string {
       <template v-if="!isMulti">
         <div class="field">
           <label for="node-label">显示编号 / 名称</label>
-          <input
-            id="node-label"
-            :value="primaryNode?.label"
-            placeholder="例如 12"
-            autocomplete="off"
-            @input="updateNode('label', $event)"
-            @focus="emit('field-focus')"
-            @blur="emit('field-blur')"
-          />
-          <p class="hint">画在节点里的内容。允许重复，校验会提示。</p>
+          <div class="text-row">
+            <input
+              id="node-label"
+              :value="primaryNode?.label"
+              placeholder="例如 12"
+              autocomplete="off"
+              @input="updateNode('label', $event)"
+              @focus="emit('field-focus')"
+              @blur="emit('field-blur')"
+            />
+            <label class="text-size" title="字号（地图坐标，随缩放变化）">
+              <span>字号</span>
+              <input
+                class="text-size-input"
+                type="number"
+                min="4"
+                max="96"
+                step="0.5"
+                :value="nodeSizeOf('label')"
+                @change="submitTextSize('node', primaryNode?.id, 'label', $event)"
+                @focus="emit('field-focus')"
+                @blur="emit('field-blur')"
+              />
+            </label>
+            <button
+              type="button"
+              class="text-reset"
+              title="复位文字位置"
+              @click="resetTextPosition('node', primaryNode?.id, 'label')"
+            >
+              ↺
+            </button>
+          </div>
+          <p class="hint">默认居中；选中后可在画布上直接拖动，字号按地图坐标随缩放变化。</p>
         </div>
 
         <div class="field">
           <label for="node-name">备注名称 <span>可选</span></label>
-          <input
-            id="node-name"
-            :value="primaryNode?.name ?? ''"
-            placeholder="例如 起点 / 港口"
-            autocomplete="off"
-            @input="updateNode('name', $event)"
-            @focus="emit('field-focus')"
-            @blur="emit('field-blur')"
-          />
+          <div class="text-row">
+            <input
+              id="node-name"
+              :value="primaryNode?.name ?? ''"
+              placeholder="例如 起点 / 港口"
+              autocomplete="off"
+              @input="updateNode('name', $event)"
+              @focus="emit('field-focus')"
+              @blur="emit('field-blur')"
+            />
+            <label class="text-size" title="字号（地图坐标，随缩放变化）">
+              <span>字号</span>
+              <input
+                class="text-size-input"
+                type="number"
+                min="4"
+                max="96"
+                step="0.5"
+                :value="nodeSizeOf('name')"
+                @change="submitTextSize('node', primaryNode?.id, 'name', $event)"
+                @focus="emit('field-focus')"
+                @blur="emit('field-blur')"
+              />
+            </label>
+            <button
+              type="button"
+              class="text-reset"
+              title="复位文字位置"
+              @click="resetTextPosition('node', primaryNode?.id, 'name')"
+            >
+              ↺
+            </button>
+          </div>
         </div>
 
         <div class="field">
           <label for="node-region">区域 <span>可选</span></label>
-          <input
-            id="node-region"
-            :value="primaryNode?.region ?? ''"
-            placeholder="例如 北境"
-            autocomplete="off"
-            @input="updateNode('region', $event)"
-            @focus="emit('field-focus')"
-            @blur="emit('field-blur')"
-          />
+          <div class="text-row">
+            <input
+              id="node-region"
+              :value="primaryNode?.region ?? ''"
+              placeholder="例如 北境"
+              autocomplete="off"
+              @input="updateNode('region', $event)"
+              @focus="emit('field-focus')"
+              @blur="emit('field-blur')"
+            />
+            <label class="text-size" title="字号（地图坐标，随缩放变化）">
+              <span>字号</span>
+              <input
+                class="text-size-input"
+                type="number"
+                min="4"
+                max="96"
+                step="0.5"
+                :value="nodeSizeOf('region')"
+                @change="submitTextSize('node', primaryNode?.id, 'region', $event)"
+                @focus="emit('field-focus')"
+                @blur="emit('field-blur')"
+              />
+            </label>
+            <button
+              type="button"
+              class="text-reset"
+              title="复位文字位置"
+              @click="resetTextPosition('node', primaryNode?.id, 'region')"
+            >
+              ↺
+            </button>
+          </div>
         </div>
       </template>
 
-      <div class="field">
+      <div v-if="hasArea" class="field">
+        <label>区域（area）</label>
+        <p class="hint">
+          这是「面」图元：外形由顶点（points）决定，不是预置形状，所以这里没有形状 / 大小控件。
+          顶点编辑在后续阶段提供；当前可改编号、名称、区域、颜色、透明度与边框。
+        </p>
+      </div>
+
+      <div v-if="!hasArea" class="field">
         <label>形状</label>
         <div class="shape-grid" role="group" aria-label="节点形状">
           <button
@@ -667,7 +797,7 @@ function coord(value: number): string {
         <p class="hint">画布上选中节点后，可拖动 8 个手柄调整大小。</p>
       </div>
 
-      <template v-if="!isMulti">
+      <template v-if="!isMulti && !hasArea">
         <div class="field">
           <label>大小（地图坐标）</label>
           <div v-if="freeAspect" class="size-row">
@@ -1053,6 +1183,89 @@ function coord(value: number): string {
       <p v-if="lineCount > 1" class="hint">
         多选：下面的样式修改会应用到全部 {{ lineCount }} 条线条。
       </p>
+
+      <div v-if="lineCount === 1" class="field">
+        <label>文字</label>
+        <template v-if="selectedLine.route.type === 'polyline'">
+          <p class="hint">折线按段命名：第 1 段从起点开始。</p>
+          <div
+            v-for="index in lineSegmentCount"
+            :key="`seg-${index}`"
+            class="text-line-row"
+          >
+            <span class="segment-tag">段 {{ index }}</span>
+            <input
+              :value="segmentLabelText(index - 1)"
+              placeholder="（空）"
+              autocomplete="off"
+              @input="
+                emit(
+                  'update-line-segment-label',
+                  selectedLine.id,
+                  index - 1,
+                  inputValue($event),
+                )
+              "
+              @focus="emit('field-focus')"
+              @blur="emit('field-blur')"
+            />
+            <input
+              class="text-size-input"
+              type="number"
+              min="4"
+              max="96"
+              step="0.5"
+              :value="segmentLabelSize(index - 1)"
+              @change="submitTextSize('line', selectedLine.id, index - 1, $event)"
+              @focus="emit('field-focus')"
+              @blur="emit('field-blur')"
+            />
+            <button
+              type="button"
+              class="text-reset"
+              title="复位这一段文字的位置"
+              @click="resetTextPosition('line', selectedLine.id, index - 1)"
+            >
+              ↺
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <div class="text-row">
+            <input
+              :value="selectedLine.label ?? ''"
+              placeholder="（空）"
+              autocomplete="off"
+              @input="emit('update-line-label', selectedLine.id, inputValue($event))"
+              @focus="emit('field-focus')"
+              @blur="emit('field-blur')"
+            />
+            <label class="text-size" title="字号（地图坐标，随缩放变化）">
+              <span>字号</span>
+              <input
+                class="text-size-input"
+                type="number"
+                min="4"
+                max="96"
+                step="0.5"
+                :value="selectedLine.textStyle?.fontSize ?? 12"
+                @change="submitTextSize('line', selectedLine.id, 'line', $event)"
+                @focus="emit('field-focus')"
+                @blur="emit('field-blur')"
+              />
+            </label>
+            <button
+              type="button"
+              class="text-reset"
+              title="复位文字位置"
+              @click="resetTextPosition('line', selectedLine.id, 'line')"
+            >
+              ↺
+            </button>
+          </div>
+        </template>
+        <p class="hint">选中后可在画布上直接拖动文字；字号按地图坐标随缩放变化。</p>
+      </div>
 
       <div class="field">
         <label>路线类型</label>
@@ -1461,6 +1674,71 @@ function coord(value: number): string {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0.5rem;
+}
+
+/* 文字：内容 + 字号 + 复位 挤在同一行，省掉原本单独一行的字号/复位 */
+.text-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.field .text-row > input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
+.text-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: none;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.field .text-size-input {
+  flex: none;
+  width: 48px;
+  padding: 0.5rem 0.3rem;
+  text-align: center;
+}
+
+.text-line-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 48px auto;
+  gap: 0.35rem;
+  align-items: center;
+  margin-bottom: 0.35rem;
+}
+
+.segment-tag {
+  font-size: 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.text-reset {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 33px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink-2);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.text-reset:hover {
+  border-color: #94a3b8;
+  background: var(--surface-2);
 }
 
 .size-item {

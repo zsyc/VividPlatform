@@ -76,3 +76,52 @@ describe('mapContentBounds', () => {
     expect(mapContentBounds(createEmptyMap(), null)).toBeNull()
   })
 })
+
+describe('mapContentBounds with area primitives', () => {
+  it('uses area vertices instead of the default node box', () => {
+    const map = createEmptyMap()
+    map.nodes = [
+      {
+        id: 'area-1',
+        label: 'A',
+        // x/y 故意放在远离几何的位置：bounds 必须来自 points。
+        x: 5000,
+        y: 5000,
+        primitive: 'area',
+        points: [
+          { x: -100, y: -50 },
+          { x: 300, y: -50 },
+          { x: 300, y: 200 },
+          { x: -100, y: 200 },
+        ],
+      },
+    ]
+    expect(mapContentBounds(map, null)).toEqual({
+      minX: -100,
+      minY: -50,
+      maxX: 300,
+      maxY: 200,
+    })
+  })
+
+  it('mixes areas with regular nodes', () => {
+    const map = createEmptyMap()
+    map.nodes = [
+      { id: 'a', label: '1', x: -200, y: 0, width: 20, height: 20 },
+      {
+        id: 'area-1',
+        label: 'A',
+        x: 100,
+        y: 100,
+        primitive: 'area',
+        points: [
+          { x: 50, y: 50 },
+          { x: 250, y: 150 },
+        ],
+      },
+    ]
+    const bounds = mapContentBounds(map, null)
+    expect(bounds?.minX).toBe(-210)
+    expect(bounds?.maxY).toBe(150)
+  })
+})

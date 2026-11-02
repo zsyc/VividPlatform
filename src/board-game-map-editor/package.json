@@ -4,8 +4,11 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "predev": "npm run prepare:opencv",
     "dev": "vite",
+    "prebuild": "npm run prepare:opencv",
     "dev:reset": "node -e \"const fs=require('node:fs');for (const p of ['node_modules/.vite','.vite']) fs.rmSync(p,{recursive:true,force:true})\" && npm run dev",
+    "prepare:opencv": "node -e \"const fs=require('node:fs');fs.mkdirSync('vendor',{recursive:true});fs.copyFileSync('node_modules/@techstark/opencv-js/dist/opencv.js','vendor/opencv.js')\"",
     "build": "vue-tsc -b && vite build",
     "typecheck": "vue-tsc -b",
     "test": "vitest run",
@@ -17,6 +20,8 @@
     "vue": "^3.5.12"
   },
   "devDependencies": {
+    "@techstark/opencv-js": "^5.0.0-release.1",
+    "@types/node": "^22.20.5",
     "@vitejs/plugin-vue": "^5.2.4",
     "typescript": "~5.6.2",
     "vite": "^6.4.5",

@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   loadStoredBackground,
+  loadStoredMap,
+  saveStoredMap,
+  startupNotices,
   loadStoredDefaultNodeSize,
   loadStoredDefaultShape,
   saveStoredBackground,
   saveStoredDefaultNodeSize,
   saveStoredDefaultShape,
 } from './storage'
+import { createEmptyMap } from './document'
 import type { BackgroundImage } from '../types/ui'
 
 const SHAPE_KEY = 'bgme.default-shape.v1'
@@ -180,37 +184,108 @@ describe('background storage', () => {
     expect(storage.getItem(BACKGROUND_META_KEY)).toBeNull()
   })
 
-  it('migrates the legacy single-key background', () => {
-    storage.setItem(
-      'bgme.background.v2',
-      JSON.stringify({
-        dataUrl: 'data:image/png;base64,LEGACY',
-        width: 300,
-        height: 200,
-        name: 'old.png',
-        x: 5,
-        y: 6,
-        opacity: 0.5,
-        saturation: 120,
-        rotation: 15,
-      }),
-    )
-    const loaded = loadStoredBackground()
-    expect(loaded).toEqual({
-      dataUrl: 'data:image/png;base64,LEGACY',
-      width: 300,
-      height: 200,
-      name: 'old.png',
-      x: 5,
-      y: 6,
-      opacity: 0.5,
-      saturation: 120,
-      rotation: 15,
+})
+
+describe('map storage keys', () => {
+  const MAP_KEY = 'bgme.map.v5'
+  const LEGACY_MAP_KEY = 'bgme.map.v4'
+
+  function legacyDoc(title: string): string {
+    return JSON.stringify({
+      schemaVersion: 3,
+      title,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      nodes: [{ id: 'a', label: '1', x: 1, y: 2 }],
+      edges: [],
+      lines: [],
+      measurements: [],
     })
-    // 旧 key 用完即删，新 key 就位。
-    expect(storage.getItem('bgme.background.v2')).toBeNull()
-    expect(storage.getItem(BACKGROUND_IMAGE_KEY)).toBe(
-      'data:image/png;base64,LEGACY',
-    )
+  }
+
+  it('writes v5 with schemaVersion 5 and reads it back', () => {
+    const map = createEmptyMap('新图')
+    map.nodes = [{ id: 'a', label: '1', x: 1, y: 2 }]
+    expect(saveStoredMap(map)).toBeNull()
+
+    expect(JSON.parse(storage.getItem(MAP_KEY) ?? '{}').schemaVersion).toBe(5)
+    const loaded = loadStoredMap()
+    expect(loaded.error).toBeUndefined()
+    expect(loaded.map?.title).toBe('新图')
+    expect(loaded.map?.nodes[0]).toMatchObject({ id: 'a', x: 1, y: 2 })
+  })
+
+  it('ignores the legacy save without deleting or rewriting it', () => {
+    const raw = legacyDoc('旧图')
+    storage.setItem(LEGACY_MAP_KEY, raw)
+
+    const loaded = loadStoredMap()
+    expect(loaded.map).toBeNull()
+    expect(loaded.error).toBeUndefined()
+
+    // 旧 key 既不删除也不改写，只是不再读取
+    expect(storage.getItem(LEGACY_MAP_KEY)).toBe(raw)
+    expect(storage.getItem(MAP_KEY)).toBeNull()
+  })
+
+  it('keeps a corrupt save untouched and opens a blank map', () => {
+    const corrupt = '{"schemaVersion":5,"nodes":'
+    storage.setItem(MAP_KEY, corrupt)
+
+    const loaded = loadStoredMap()
+    expect(loaded.map).toBeNull()
+    expect(loaded.error).toContain('损坏')
+    // 关键：损坏的原始存档既不删除，也不被改写
+    expect(storage.getItem(MAP_KEY)).toBe(corrupt)
+  })
+
+  it('does not touch the corrupt payload across repeated loads', () => {
+    const corrupt = 'null'
+    storage.setItem(MAP_KEY, corrupt)
+
+    loadStoredMap()
+    loadStoredMap()
+    loadStoredMap()
+
+    expect(storage.getItem(MAP_KEY)).toBe(corrupt)
+  })
+
+  it('never overwrites a corrupt save just by loading', () => {
+    const corrupt = '{"schemaVersion":5,"nodes":[{"id":1}]}'
+    storage.setItem(MAP_KEY, corrupt)
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      loadStoredMap()
+    }
+
+    expect(storage.getItem(MAP_KEY)).toBe(corrupt)
+    expect(JSON.parse(corrupt)).toBeTypeOf('object')
+  })
+})
+
+describe('startup notices', () => {
+  it('reports nothing for an empty load', () => {
+    expect(startupNotices({ map: null })).toEqual([])
+  })
+
+  it('reports exactly one warning for a failed load', () => {
+    const notices = startupNotices({ map: null, error: '存档坏了' })
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toEqual({ tone: 'warning', text: '存档坏了' })
+  })
+
+  it('reports exactly one info for a restored map', () => {
+    const notices = startupNotices({ map: createEmptyMap() })
+    expect(notices).toHaveLength(1)
+    expect(notices[0].tone).toBe('info')
+  })
+
+  it('prefers the error and never stacks two notices', () => {
+    const notices = startupNotices({
+      map: createEmptyMap(),
+      error: '存档坏了',
+    })
+    expect(notices).toHaveLength(1)
+    expect(notices[0].tone).toBe('warning')
   })
 })

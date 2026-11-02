@@ -17,6 +17,7 @@ import type {
   MapMeasurement,
   MapNode,
   MeasurementType,
+  NodeTextKey,
   Point,
   Selection,
   Viewport,
@@ -54,8 +55,15 @@ import {
 } from '../core/geometry'
 import { roundCoord } from '../core/document'
 import { labelColorFor } from '../core/color'
+import { buildTopology } from '../core/topology'
+import {
+  lineTextPlacements,
+  nodeTextPlacements,
+  textOffset,
+} from '../core/text'
 import { pinchViewport } from '../core/gesture'
 import type { BackgroundImage } from '../types/ui'
+import type { ExtractedCandidate } from '../types/candidate'
 import { snapLabel, snapPoint, type SnapKind } from '../core/snap'
 import { mapContentBounds } from '../core/fit'
 import {
@@ -84,6 +92,18 @@ const props = defineProps<{
   background: BackgroundImage | null
   /** 底图是否被选中（显示缩放/旋转手柄）。 */
   backgroundEditable: boolean
+  /** 非破坏性候选层；不参与正式地图数据。 */
+  candidates: ExtractedCandidate[]
+  showCandidates: boolean
+  selectedCandidateIds: string[]
+  /** 候选选项卡：右键框选只选择候选，不选择正式对象。 */
+  candidateMode: boolean
+  /** 当前选中的路径角点；只对折线 / 正交线有效。 */
+  selectedRoutePoint: {
+    target: 'edge' | 'line'
+    id: string
+    index: number
+  } | null
   /** 测量模式：已放置的待确认点（世界坐标），用于预览。 */
   measurePending: Point[]
   /** 测量类型：决定跟随线旁边实时显示距离还是角度。 */
@@ -100,13 +120,37 @@ const emit = defineEmits<{
   'toggle-node': [id: string]
   'select-mixed': [nodes: string[], lines: string[], edges: string[], measurements: string[], additive: boolean]
   'select-edge': [id: string]
+  'select-edge-path': [id: string]
   'select-line': [id: string]
   'select-measurement': [id: string]
   'clear-selection': []
+  'select-candidate': [id: string, additive: boolean]
+  'select-candidates': [ids: string[], additive: boolean]
+  'select-control': [target: 'edge' | 'line', id: string, index: number]
+  'insert-path-point': [
+    target: 'edge' | 'line',
+    id: string,
+    x: number,
+    y: number,
+  ]
+  'branch-at-path': [
+    target: 'edge' | 'line',
+    id: string,
+    x: number,
+    y: number,
+  ]
+  'start-branch': [
+    target: 'edge' | 'line',
+    id: string,
+    index: number,
+    x: number,
+    y: number,
+  ]
   'cancel-connect': []
   'add-node': [x: number, y: number]
   'add-line': [x: number, y: number]
   'finish-line': []
+  'close-line': []
   'connect-node': [id: string]
   'measure-point': [x: number, y: number]
   'select-background': []
@@ -127,6 +171,9 @@ const emit = defineEmits<{
   'edge-rotate-start': [id: string]
   'edge-rotate-move': [id: string, delta: number]
   'edge-rotate-end': []
+  'text-drag-start': [target: 'node' | 'line', id: string, key: NodeTextKey | 'line' | number]
+  'text-drag-move': [target: 'node' | 'line', id: string, key: NodeTextKey | 'line' | number, offsetX: number, offsetY: number]
+  'text-drag-end': []
   'measurement-label-start': [measurementId: string]
   'measurement-label-move': [measurementId: string, offsetX: number, offsetY: number]
   'measurement-label-end': []
@@ -158,6 +205,9 @@ const emit = defineEmits<{
   'line-control-drag-start': [lineId: string, index: number]
   'line-control-drag-move': [lineId: string, index: number, x: number, y: number]
   'line-control-drag-end': []
+  'area-point-start': [nodeId: string]
+  'area-point-move': [nodeId: string, index: number, x: number, y: number]
+  'area-point-end': []
 }>()
 
 interface EdgeView {
@@ -266,6 +316,7 @@ watch(
   (next) => {
     if (next !== 'measure') measureCursor.value = null
     if (next !== 'measure' && next !== 'line') snapPreview.value = null
+    insertPointPreview.value = null
   },
 )
 watch(
@@ -279,6 +330,7 @@ watch(
   () => {
     if (snapPreview.value) snapPreview.value = null
     if (measureCursor.value) measureCursor.value = null
+    insertPointPreview.value = null
   },
 )
 
@@ -451,6 +503,16 @@ interface ControlDrag {
   started: boolean
 }
 
+interface AreaPointDrag {
+  kind: 'area-point'
+  pointerId: number
+  nodeId: string
+  index: number
+  start: Point
+  offset: Point
+  started: boolean
+}
+
 /** 拖动裸线条的端点（长度拉伸）。 */
 interface LineEndpointDrag {
   kind: 'line-endpoint'
@@ -484,6 +546,20 @@ interface LineMoveDrag {
   lineId: string
   start: Point
   offset: Point
+  started: boolean
+}
+
+/** 拖动文字（节点的某类文字 / 线条的某段文字）。 */
+interface TextDrag {
+  kind: 'text'
+  pointerId: number
+  target: 'node' | 'line'
+  id: string
+  textKey: NodeTextKey | 'line' | number
+  start: Point
+  startWorld: Point
+  /** 拖拽开始时的偏移（地图坐标）。 */
+  startOffset: Point
   started: boolean
 }
 
@@ -576,12 +652,14 @@ type DragState =
   | PanDrag
   | NodeDrag
   | ControlDrag
+  | AreaPointDrag
   | ResizeDrag
   | MarqueeDrag
   | LineEndpointDrag
   | LineWidthDrag
   | LineMoveDrag
   | MeasurementLabelDrag
+  | TextDrag
   | MeasurementPointDrag
   | MeasurementRotateDrag
   | RotateDrag
@@ -596,6 +674,12 @@ const height = ref(600)
 const hoverWorld = ref<Point | null>(null)
 const hoveredNodeId = ref<string | null>(null)
 const drag = ref<DragState | null>(null)
+const insertPointPreview = ref<{
+  target: 'edge' | 'line'
+  id: string
+  screen: Point
+  world: Point
+} | null>(null)
 
 /** 当前按下的触摸指针（只登记 touch，鼠标/笔不参与双指手势）。 */
 const touchPointers = new Map<number, Point>()
@@ -637,18 +721,36 @@ const nodeViews = computed(() =>
     const width = nodeWidth(node)
     const height = nodeHeight(node)
     const sides = nodeSides(node)
+    const isArea = node.primitive === 'area'
+    // area 的几何是 points（世界坐标），与 width/height/shape/rotation 无关。
+    const areaPoints =
+      isArea && Array.isArray(node.points)
+        ? node.points
+            .map((point) => {
+              const pointScreen = worldToScreen(point, props.viewport)
+              return `${pointScreen.x},${pointScreen.y}`
+            })
+            .join(' ')
+        : ''
     return {
       node,
       x: screen.x,
       y: screen.y,
       shape,
+      isArea,
+      areaPoints,
       w: width * props.viewport.k,
       h: height * props.viewport.k,
       sides,
       rotation: node.rotation ?? 0,
       pathD: shapePathD(shape, width, height, props.viewport.k, sides),
-      labelFill: node.color ? labelColorFor(node.color) : '#0f172a',
       bodyStyle: nodeStyle(node),
+      areaPointViews: isArea && Array.isArray(node.points)
+        ? node.points.map((point, index) => ({
+            index,
+            point: worldToScreen(point, props.viewport),
+          }))
+        : [],
     }
   }),
 )
@@ -696,6 +798,8 @@ const selectedResize = computed(() => {
   const id = selectedNodeIds.value[0]
   const node = nodeMap.value.get(id)
   if (!node) return null
+  // area 没有 width/height/rotation 语义，S1 不给它拉伸手柄。
+  if (node.primitive === 'area') return null
   const screen = worldToScreen(node, props.viewport)
   const w = nodeWidth(node) * props.viewport.k
   const h = nodeHeight(node) * props.viewport.k
@@ -829,6 +933,8 @@ const nodeRotationHandles = computed<
   const id = selectedNodeIds.value[0]
   const node = nodeMap.value.get(id)
   if (!node) return null
+  // area 不参与旋转，也就没有旋转标记。
+  if (node.primitive === 'area') return null
   const shape = nodeShape(node)
   const w = nodeWidth(node)
   const h = nodeHeight(node)
@@ -1175,6 +1281,134 @@ const selectedLineId = computed(() =>
   props.selection.lines.length === 1 ? props.selection.lines[0] : null,
 )
 
+const topologyJunctions = computed(() =>
+  buildTopology(props.doc).junctions.map((junction) => ({
+    ...junction,
+    screen: worldToScreen(junction.point, props.viewport),
+  })),
+)
+
+/** 文字视图：位置/字号都已换算到屏幕坐标（字号按地图坐标随缩放）。 */
+interface TextViewItem {
+  key: string
+  target: 'node' | 'line'
+  id: string
+  textKey: NodeTextKey | 'line' | number
+  text: string
+  size: number
+  weight: number
+  haloWidth: number
+  x: number
+  y: number
+  fill: string
+  halo: string
+  selected: boolean
+}
+
+function textColors(color: string | undefined): { fill: string; halo: string } {
+  const fill = color ? labelColorFor(color) : '#0f172a'
+  return {
+    fill,
+    halo: fill === '#ffffff' ? 'rgba(15, 23, 42, 0.55)' : 'rgba(255, 255, 255, 0.92)',
+  }
+}
+
+function textWeight(key: NodeTextKey | 'line' | number): number {
+  if (key === 'label') return 700
+  if (key === 'name') return 600
+  if (key === 'region') return 500
+  return 600
+}
+
+const nodeTextView = computed<TextViewItem[]>(() => {
+  const items: TextViewItem[] = []
+  for (const node of props.doc.nodes) {
+    const placements = nodeTextPlacements(node)
+    if (placements.length === 0) continue
+    const colors = textColors(node.color)
+    const selected = selectedNodeSet.value.has(node.id)
+    for (const placement of placements) {
+      const screen = worldToScreen(
+        {
+          x: placement.anchor.x + placement.offset.x,
+          y: placement.anchor.y + placement.offset.y,
+        },
+        props.viewport,
+      )
+      const size = placement.size * props.viewport.k
+      items.push({
+        key: `${node.id}:${placement.key}`,
+        target: 'node',
+        id: node.id,
+        textKey: placement.key,
+        text: placement.text,
+        size,
+        weight: textWeight(placement.key),
+        haloWidth: Math.max(2, size * 0.16),
+        x: screen.x,
+        y: screen.y,
+        fill: colors.fill,
+        halo: colors.halo,
+        selected,
+      })
+    }
+  }
+  return items
+})
+
+const lineTextView = computed<TextViewItem[]>(() => {
+  const items: TextViewItem[] = []
+  for (const line of props.doc.lines) {
+    const placements = lineTextPlacements(line)
+    if (placements.length === 0) continue
+    const colors = textColors(line.color)
+    const selected = selectedLineSet.value.has(line.id)
+    for (const placement of placements) {
+      const screen = worldToScreen(
+        {
+          x: placement.anchor.x + placement.offset.x,
+          y: placement.anchor.y + placement.offset.y,
+        },
+        props.viewport,
+      )
+      const size = placement.size * props.viewport.k
+      items.push({
+        key: `${line.id}:${placement.key}`,
+        target: 'line',
+        id: line.id,
+        textKey: placement.key,
+        text: placement.text,
+        size,
+        weight: textWeight(placement.key),
+        haloWidth: Math.max(2, size * 0.16),
+        x: screen.x,
+        y: screen.y,
+        fill: colors.fill,
+        halo: colors.halo,
+        selected,
+      })
+    }
+  }
+  return items
+})
+
+/** 文字当前的偏移（拖拽起点用）。 */
+function currentTextOffset(
+  target: 'node' | 'line',
+  id: string,
+  textKey: NodeTextKey | 'line' | number,
+): Point {
+  if (target === 'node') {
+    const node = nodeMap.value.get(id)
+    const style = node?.textStyles?.[textKey as NodeTextKey]
+    return textOffset(style?.offset)
+  }
+  const line = props.doc.lines.find((item) => item.id === id)
+  if (!line) return { x: 0, y: 0 }
+  if (textKey === 'line') return textOffset(line.textStyle?.offset)
+  return textOffset(line.labels?.[textKey as number]?.offset)
+}
+
 /**
  * 选中线条/连线时，沿路径本身描一圈虚线高亮（而不是框一个包围盒）。
  * 包围盒对曲线来说又大又空，贴着线的轮廓更清楚也更省视觉噪音。
@@ -1265,6 +1499,28 @@ const lineControlHandles = computed<{
     start: view.start,
     end: view.end,
     controls: view.controls,
+  }
+})
+
+const branchAnchor = computed(() => {
+  const point = props.selectedRoutePoint
+  if (!point || props.lineDraft.length > 0) return null
+  const view =
+    point.target === 'line'
+      ? lineControlHandles.value
+      : showHandles.value
+  if (!view) return null
+  const id =
+    point.target === 'line'
+      ? (view as { line: MapLine }).line.id
+      : (view as { edge: MapEdge }).edge.id
+  if (id !== point.id) return null
+  const screen = view.controls[point.index]
+  if (!screen) return null
+  return {
+    ...point,
+    screen,
+    world: screenToWorld(screen, props.viewport),
   }
 })
 
@@ -1376,6 +1632,28 @@ function startControlDrag(
   capture(event.pointerId)
 }
 
+function startAreaPointDrag(
+  event: PointerEvent,
+  node: MapNode,
+  index: number,
+  point: Point,
+): void {
+  if (event.button !== 0 || !node.points?.[index]) return
+  event.preventDefault()
+  event.stopPropagation()
+  const start = clientToWorld(event)
+  drag.value = {
+    kind: 'area-point',
+    pointerId: event.pointerId,
+    nodeId: node.id,
+    index,
+    start: clientToScreen(event),
+    offset: { x: start.x - point.x, y: start.y - point.y },
+    started: false,
+  }
+  capture(event.pointerId)
+}
+
 function onResizeDown(
   event: PointerEvent,
   node: MapNode,
@@ -1415,9 +1693,172 @@ function isPlacementPress(event: PointerEvent): boolean {
   return props.mode === 'measure' || props.mode === 'line'
 }
 
+function onCandidateDown(event: PointerEvent, id: string): void {
+  if (event.button !== 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit(
+    'select-candidate',
+    id,
+    event.ctrlKey || event.metaKey || event.shiftKey,
+  )
+}
+
+function closestPointOnPath(
+  path: SVGPathElement,
+  point: Point,
+): { screen: Point; distance: number } | null {
+  let length = 0
+  try {
+    length = path.getTotalLength()
+  } catch {
+    return null
+  }
+  if (!Number.isFinite(length) || length <= 0) return null
+  const steps = Math.max(24, Math.min(240, Math.ceil(length / 10)))
+  let best: { screen: Point; distance: number } | null = null
+  for (let step = 0; step <= steps; step += 1) {
+    const current = path.getPointAtLength((step / steps) * length)
+    const candidate = { x: current.x, y: current.y }
+    const distance = Math.hypot(candidate.x - point.x, candidate.y - point.y)
+    if (!best || distance < best.distance) {
+      best = { screen: candidate, distance }
+    }
+  }
+  return best
+}
+
+function pointerInActionZone(clientX: number, clientY: number): boolean {
+  const preview = insertPointPreview.value
+  if (!preview) return false
+  const pointer = clientToScreenXY(clientX, clientY)
+  const barY = preview.screen.y - 34
+  return (
+    pointer.x >= preview.screen.x - 72 &&
+    pointer.x <= preview.screen.x + 72 &&
+    pointer.y >= barY - 22 &&
+    pointer.y <= preview.screen.y + 18
+  )
+}
+
+function updateInsertPointPreview(clientX: number, clientY: number): void {
+  // 选择 / 连接 / 尚未落点的线条模式都允许路径操作；测量与拖拽中不显示。
+  const pathActionsAllowed =
+    props.mode === 'select' ||
+    props.mode === 'connect' ||
+    (props.mode === 'line' && props.lineDraft.length === 0)
+  if (!pathActionsAllowed || drag.value || props.backgroundEditable) {
+    insertPointPreview.value = null
+    return
+  }
+  // Keep the action bar still while the pointer moves toward its buttons.
+  if (pointerInActionZone(clientX, clientY)) return
+  const lineId = selectedLineId.value
+  const edgeId = selectedEdgeId.value
+  if (!lineId && !edgeId) {
+    insertPointPreview.value = null
+    return
+  }
+  const target = lineId ? 'line' : 'edge'
+  const id = lineId ?? edgeId
+  if (!id) return
+  const path = svgRef.value?.querySelector<SVGPathElement>(
+    lineId
+      ? `path[data-line-id="${lineId}"]`
+      : `path[data-edge-id="${edgeId}"]`,
+  )
+  if (!path) {
+    insertPointPreview.value = null
+    return
+  }
+  const pointer = clientToScreenXY(clientX, clientY)
+  const closest = closestPointOnPath(path, pointer)
+  if (!closest || closest.distance > 60) {
+    insertPointPreview.value = null
+    return
+  }
+  const handles = lineId
+    ? lineControlHandles.value
+    : showHandles.value
+  const nearbyHandle =
+    handles &&
+    [
+      handles.start,
+      handles.end,
+      ...handles.controls,
+    ].some(
+      (handle) =>
+        Math.hypot(handle.x - closest.screen.x, handle.y - closest.screen.y) <
+        18,
+    )
+  if (nearbyHandle) {
+    insertPointPreview.value = null
+    return
+  }
+  insertPointPreview.value = {
+    target,
+    id,
+    screen: closest.screen,
+    world: screenToWorld(closest.screen, props.viewport),
+  }
+}
+
+function onInsertPointDown(event: PointerEvent): void {
+  if (event.button !== 0) return
+  const preview = insertPointPreview.value
+  if (!preview) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit(
+    'insert-path-point',
+    preview.target,
+    preview.id,
+    roundCoord(preview.world.x),
+    roundCoord(preview.world.y),
+  )
+  insertPointPreview.value = null
+}
+
+function onBranchAtPath(event: PointerEvent): void {
+  if (event.button !== 0) return
+  const preview = insertPointPreview.value
+  if (!preview) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit(
+    'branch-at-path',
+    preview.target,
+    preview.id,
+    roundCoord(preview.world.x),
+    roundCoord(preview.world.y),
+  )
+  insertPointPreview.value = null
+}
+
+function onStartBranch(event: PointerEvent): void {
+  if (event.button !== 0) return
+  const anchor = branchAnchor.value
+  if (!anchor) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit(
+    'start-branch',
+    anchor.target,
+    anchor.id,
+    anchor.index,
+    roundCoord(anchor.world.x),
+    roundCoord(anchor.world.y),
+  )
+}
+
 function onBackgroundDown(event: PointerEvent): void {
   const placing = isPlacementPress(event)
   if (!placing && event.button === 2) {
+    if (props.mode === 'line' && props.lineDraft.length > 0) {
+      event.preventDefault()
+      emit('finish-line')
+      return
+    }
     event.preventDefault()
     startMarquee(event)
     return
@@ -1445,9 +1886,14 @@ function onBackgroundDown(event: PointerEvent): void {
 }
 
 function onSvgPointerDown(event: PointerEvent): void {
-  // 右键从任意表面开始框选；中键在任何模式、任何目标上都用于平移。
+  // 右键从任意表面开始框选；线条绘制中右键改为「保留全部点并落地」。
   if (isPlacementPress(event)) return
   if (event.button === 2) {
+    if (props.mode === 'line' && props.lineDraft.length > 0) {
+      event.preventDefault()
+      emit('finish-line')
+      return
+    }
     event.preventDefault()
     startMarquee(event)
     return
@@ -1456,6 +1902,32 @@ function onSvgPointerDown(event: PointerEvent): void {
     event.preventDefault()
     startPan(event)
   }
+}
+
+/** 文字只有在其对象被选中时才接收指针事件，避免挡住图形本体。 */
+function onTextDown(
+  event: PointerEvent,
+  target: 'node' | 'line',
+  id: string,
+  textKey: NodeTextKey | 'line' | number,
+): void {
+  if (event.button !== 0) return
+  if (target === 'node' && !selectedNodeSet.value.has(id)) return
+  if (target === 'line' && !selectedLineSet.value.has(id)) return
+  event.stopPropagation()
+  event.preventDefault()
+  drag.value = {
+    kind: 'text',
+    pointerId: event.pointerId,
+    target,
+    id,
+    textKey,
+    start: clientToScreen(event),
+    startWorld: clientToWorld(event),
+    startOffset: currentTextOffset(target, id, textKey),
+    started: false,
+  }
+  capture(event.pointerId)
 }
 
 function onNodeDown(event: PointerEvent, node: MapNode): void {
@@ -1511,7 +1983,11 @@ function onEdgeDown(event: PointerEvent, edge: MapEdge): void {
     emit('measure-point', roundCoord(point.x), roundCoord(point.y))
     return
   }
-  if (!editActive.value) return
+  if (!editActive.value) {
+    // 连接模式下允许选中连线，以便使用「插点 / 分支」操作条，但不离开连接模式。
+    if (props.mode === 'connect') emit('select-edge-path', edge.id)
+    return
+  }
   emit('select-edge', edge.id)
 }
 
@@ -1793,6 +2269,9 @@ function onControlDown(
   event.preventDefault()
   const point = edge.route.points[index]
   if (!point) return
+  if (edge.route.type === 'polyline' || edge.route.type === 'orthogonal') {
+    emit('select-control', 'edge', edge.id, index)
+  }
   startControlDrag(event, 'edge', edge.id, index, point)
 }
 
@@ -1806,6 +2285,9 @@ function onLineControlDown(
   event.preventDefault()
   const point = line.route.points[index]
   if (!point) return
+  if (line.route.type === 'polyline' || line.route.type === 'orthogonal') {
+    emit('select-control', 'line', line.id, index)
+  }
   startControlDrag(event, 'line', line.id, index, point)
 }
 
@@ -1847,6 +2329,7 @@ function flushPointerMove(): void {
 
 function applyPointerMove(move: PointerSnapshot): void {
   const screen = clientToScreenXY(move.clientX, move.clientY)
+  updateInsertPointPreview(move.clientX, move.clientY)
   // 只有需要「跟随指针的预览」时才记录世界坐标：
   // 否则每次移动都会更新响应式状态，让整块画布白重渲染一次。
   const world = screenToWorld(screen, props.viewport)
@@ -2022,6 +2505,22 @@ function applyPointerMove(move: PointerSnapshot): void {
     )
     return
   }
+  if (current.kind === 'area-point') {
+    if (!current.started) {
+      if (distance(screen, current.start) <= 2) return
+      current.started = true
+      emit('area-point-start', current.nodeId)
+    }
+    const target = screenToWorld(screen, props.viewport)
+    emit(
+      'area-point-move',
+      current.nodeId,
+      current.index,
+      roundCoord(target.x - current.offset.x),
+      roundCoord(target.y - current.offset.y),
+    )
+    return
+  }
 
   if (current.kind === 'measurement-point') {
     if (!current.started) {
@@ -2132,6 +2631,24 @@ function applyPointerMove(move: PointerSnapshot): void {
     return
   }
 
+  if (current.kind === 'text') {
+    if (!current.started) {
+      if (distance(screen, current.start) <= 2) return
+      current.started = true
+      emit('text-drag-start', current.target, current.id, current.textKey)
+    }
+    const world = screenToWorld(screen, props.viewport)
+    emit(
+      'text-drag-move',
+      current.target,
+      current.id,
+      current.textKey,
+      roundCoord(current.startOffset.x + world.x - current.startWorld.x),
+      roundCoord(current.startOffset.y + world.y - current.startWorld.y),
+    )
+    return
+  }
+
   if (current.kind !== 'control') return
 
   if (!current.started) {
@@ -2207,11 +2724,38 @@ function completeDrag(current: DragState, cancelled: boolean): void {
     if (!cancelled && current.started) {
       const a = screenToWorld(current.startScreen, props.viewport)
       const b = screenToWorld(current.currentScreen, props.viewport)
+      const minX = Math.min(a.x, b.x)
+      const maxX = Math.max(a.x, b.x)
+      const minY = Math.min(a.y, b.y)
+      const maxY = Math.max(a.y, b.y)
+      if (props.candidateMode) {
+        if (!props.showCandidates) {
+          emit('select-candidates', [], false)
+          return
+        }
+        const ids = props.candidates
+          .filter((candidate) => {
+            let x0 = Number.POSITIVE_INFINITY
+            let y0 = Number.POSITIVE_INFINITY
+            let x1 = Number.NEGATIVE_INFINITY
+            let y1 = Number.NEGATIVE_INFINITY
+            for (const point of candidate.worldPoints) {
+              x0 = Math.min(x0, point.x)
+              y0 = Math.min(y0, point.y)
+              x1 = Math.max(x1, point.x)
+              y1 = Math.max(y1, point.y)
+            }
+            return x1 >= minX && x0 <= maxX && y1 >= minY && y0 <= maxY
+          })
+          .map((candidate) => candidate.id)
+        emit('select-candidates', ids, current.additive)
+        return
+      }
       const result = boxSelect(props.doc, {
-        minX: Math.min(a.x, b.x),
-        maxX: Math.max(a.x, b.x),
-        minY: Math.min(a.y, b.y),
-        maxY: Math.max(a.y, b.y),
+        minX,
+        maxX,
+        minY,
+        maxY,
       }, { mode: props.mode === 'measure' ? 'measurements' : 'objects' })
       // 框里有什么就选中什么；测量模式只选测量标注。
       emit(
@@ -2229,6 +2773,10 @@ function completeDrag(current: DragState, cancelled: boolean): void {
     if (current.started) emit('node-drag-end')
     return
   }
+  if (current.kind === 'area-point') {
+    if (current.started) emit('area-point-end')
+    return
+  }
   if (current.kind === 'resize') {
     if (current.started) emit('resize-node-end')
     return
@@ -2243,6 +2791,10 @@ function completeDrag(current: DragState, cancelled: boolean): void {
   }
   if (current.kind === 'line-move') {
     if (current.started) emit('line-move-end')
+    return
+  }
+  if (current.kind === 'text') {
+    if (current.started) emit('text-drag-end')
     return
   }
   if (current.kind === 'measurement-label') {
@@ -2295,7 +2847,7 @@ function onPointerCancel(event: PointerEvent): void {
 function onDoubleClick(event: MouseEvent): void {
   if (props.mode !== 'line' || props.lineDraft.length === 0) return
   event.preventDefault()
-  emit('finish-line')
+  emit('close-line')
 }
 
 /** 双指手势结束后，剩余手指抬起前不再开始新的单指拖拽。 */
@@ -2384,6 +2936,7 @@ function onPointerLeave(): void {
     hoverWorld.value = null
     snapPreview.value = null
   }
+  insertPointPreview.value = null
 }
 
 function onWheel(event: WheelEvent): void {
@@ -2536,6 +3089,49 @@ defineExpose({ fitView, zoomBy })
         </g>
       </g>
 
+      <g
+        v-if="showCandidates && candidates.length"
+        class="candidate-layer"
+        :transform="`translate(${viewport.x} ${viewport.y}) scale(${viewport.k})`"
+      >
+        <g
+          v-for="candidate in candidates"
+          :key="candidate.id"
+          class="candidate-shape"
+          :class="[
+            `candidate-${candidate.visualClass}`,
+            { selected: selectedCandidateIds.includes(candidate.id) },
+          ]"
+          @pointerdown="onCandidateDown($event, candidate.id)"
+        >
+          <polyline
+            v-if="candidate.visualClass === 'path'"
+            :points="candidate.worldPoints.map((p) => `${p.x},${p.y}`).join(' ')"
+            fill="none"
+            stroke="#111827"
+            :stroke-width="
+              (selectedCandidateIds.includes(candidate.id) ? 3.5 : 2) /
+              viewport.k
+            "
+            stroke-dasharray="6 4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <polygon
+            v-else
+            :points="candidate.worldPoints.map((p) => `${p.x},${p.y}`).join(' ')"
+            fill="rgba(255, 255, 255, 0.8)"
+            stroke="#111827"
+            :stroke-width="
+              (selectedCandidateIds.includes(candidate.id) ? 3.5 : 2) /
+              viewport.k
+            "
+            stroke-dasharray="6 4"
+            stroke-linejoin="round"
+          />
+        </g>
+      </g>
+
       <g class="edges">
         <g v-for="view in edgeViews" :key="view.edge.id">
           <path
@@ -2546,6 +3142,7 @@ defineExpose({ fitView, zoomBy })
           />
           <path
             class="edge-line"
+            :data-edge-id="view.edge.id"
             :class="{ selected: selectedEdgeSet.has(view.edge.id) }"
             :d="view.d"
             :style="{
@@ -2600,6 +3197,7 @@ defineExpose({ fitView, zoomBy })
           />
           <path
             class="line-body"
+            :data-line-id="view.line.id"
             :d="view.d"
             :style="{
               '--line-color': view.color,
@@ -2635,6 +3233,43 @@ defineExpose({ fitView, zoomBy })
         </g>
       </g>
 
+      <!-- 线条文字：折线每段一个，其他路线整条一个 -->
+      <g class="line-texts">
+        <text
+          v-for="item in lineTextView"
+          :key="item.key"
+          class="map-text"
+          :class="{ selected: item.selected }"
+          :x="item.x"
+          :y="item.y"
+          text-anchor="middle"
+          dominant-baseline="central"
+          :font-size="item.size"
+          :font-weight="item.weight"
+          :stroke-width="item.haloWidth"
+          :fill="item.fill"
+          :stroke="item.halo"
+          @pointerdown="onTextDown($event, item.target, item.id, item.textKey)"
+        >
+          {{ item.text }}
+        </text>
+      </g>
+
+      <g v-if="topologyJunctions.length" class="junction-layer">
+        <g
+          v-for="junction in topologyJunctions"
+          :key="junction.id"
+          class="junction-marker"
+          :transform="`translate(${junction.screen.x} ${junction.screen.y})`"
+        >
+          <title>
+            拓扑连接点 · {{ junction.branchIds.length }} 条分支
+          </title>
+          <circle class="junction-ring" r="6" />
+          <circle class="junction-core" r="2.5" />
+        </g>
+      </g>
+
       <g class="nodes">
         <g
           v-for="view in nodeViews"
@@ -2644,8 +3279,13 @@ defineExpose({ fitView, zoomBy })
             selected: selectedNodeSet.has(view.node.id),
             'connect-source': view.node.id === connectStartId,
             hovered: view.node.id === hoveredNodeId,
+            'area-node': view.isArea,
           }"
-          :transform="`translate(${view.x} ${view.y}) rotate(${view.rotation})`"
+          :transform="
+            view.isArea
+              ? undefined
+              : `translate(${view.x} ${view.y}) rotate(${view.rotation})`
+          "
           @pointerdown="onNodeDown($event, view.node)"
           @pointerenter="hoveredNodeId = view.node.id"
           @pointerleave="hoveredNodeId = null"
@@ -2656,8 +3296,9 @@ defineExpose({ fitView, zoomBy })
           </title>
           <rect
             v-if="
-              selectedNodeSet.has(view.node.id) ||
-              view.node.id === connectStartId
+              !view.isArea &&
+              (selectedNodeSet.has(view.node.id) ||
+                view.node.id === connectStartId)
             "
             class="node-selection-ring"
             :x="-(view.w / 2) - 7"
@@ -2665,8 +3306,44 @@ defineExpose({ fitView, zoomBy })
             :width="view.w + 14"
             :height="view.h + 14"
           />
+          <polygon
+            v-if="view.isArea && selectedNodeSet.has(view.node.id)"
+            class="area-selection-ring"
+            :points="view.areaPoints"
+          />
+          <g
+            v-if="view.isArea && selectedNodeSet.has(view.node.id)"
+            class="area-point-handles"
+          >
+            <circle
+              v-for="handle in view.areaPointViews"
+              :key="`area-point-${view.node.id}-${handle.index}`"
+              class="area-point-hit"
+              :cx="handle.point.x"
+              :cy="handle.point.y"
+              r="11"
+              @pointerdown="
+                startAreaPointDrag($event, view.node, handle.index, view.node.points![handle.index])
+              "
+            />
+            <circle
+              v-for="handle in view.areaPointViews"
+              :key="`area-point-dot-${view.node.id}-${handle.index}`"
+              class="area-point-dot"
+              :cx="handle.point.x"
+              :cy="handle.point.y"
+              r="4"
+              pointer-events="none"
+            />
+          </g>
+          <polygon
+            v-if="view.isArea"
+            class="node-body"
+            :points="view.areaPoints"
+            :style="view.bodyStyle"
+          />
           <circle
-            v-if="view.shape === 'circle'"
+            v-else-if="view.shape === 'circle'"
             class="node-body"
             :r="view.w / 2"
             :style="view.bodyStyle"
@@ -2693,32 +3370,29 @@ defineExpose({ fitView, zoomBy })
             :d="view.pathD ?? ''"
             :style="view.bodyStyle"
           />
-          <text
-            class="node-label"
-            text-anchor="middle"
-            dominant-baseline="central"
-            :fill="view.labelFill"
-            :font-size="(view.node.label || '?').length > 4 ? 9 : 12"
-          >
-            {{ view.node.label || '?' }}
-          </text>
-          <text
-            v-if="view.node.name"
-            class="node-name"
-            text-anchor="middle"
-            :y="view.h / 2 + 17"
-          >
-            {{ view.node.name.length > 18 ? `${view.node.name.slice(0, 18)}…` : view.node.name }}
-          </text>
-          <text
-            v-if="view.node.region"
-            class="node-region"
-            text-anchor="middle"
-            :y="view.h / 2 + 30"
-          >
-            {{ view.node.region.length > 24 ? `${view.node.region.slice(0, 24)}…` : view.node.region }}
-          </text>
         </g>
+      </g>
+
+      <!-- 节点文字：独立图层（不随节点旋转），字号按地图坐标随缩放变化 -->
+      <g class="node-texts">
+        <text
+          v-for="item in nodeTextView"
+          :key="item.key"
+          class="map-text"
+          :class="{ selected: item.selected }"
+          :x="item.x"
+          :y="item.y"
+          text-anchor="middle"
+          dominant-baseline="central"
+          :font-size="item.size"
+          :font-weight="item.weight"
+          :stroke-width="item.haloWidth"
+          :fill="item.fill"
+          :stroke="item.halo"
+          @pointerdown="onTextDown($event, item.target, item.id, item.textKey)"
+        >
+          {{ item.text }}
+        </text>
       </g>
 
       <g v-if="selectedPathOutlines.length" class="selection-overlay paths">
@@ -2855,6 +3529,12 @@ defineExpose({ fitView, zoomBy })
           v-for="(point, index) in lineControlHandles.controls"
           :key="`${lineControlHandles.line.id}-${index}`"
           class="control"
+          :class="{
+            selected:
+              selectedRoutePoint?.target === 'line' &&
+              selectedRoutePoint.id === lineControlHandles.line.id &&
+              selectedRoutePoint.index === index,
+          }"
           @pointerdown="onLineControlDown($event, lineControlHandles.line, index)"
         >
           <circle class="control-hit" :cx="point.x" :cy="point.y" r="12" />
@@ -3046,6 +3726,12 @@ defineExpose({ fitView, zoomBy })
           v-for="(point, index) in showHandles.controls"
           :key="`${showHandles.edge.id}-${index}`"
           class="control"
+          :class="{
+            selected:
+              selectedRoutePoint?.target === 'edge' &&
+              selectedRoutePoint.id === showHandles.edge.id &&
+              selectedRoutePoint.index === index,
+          }"
           @pointerdown="
             onControlDown($event, showHandles.edge, index)
           "
@@ -3073,6 +3759,48 @@ defineExpose({ fitView, zoomBy })
             r="5"
           />
         </g>
+      </g>
+
+      <g
+        v-if="insertPointPreview"
+        class="path-insert-marker"
+        :transform="`translate(${insertPointPreview.screen.x} ${insertPointPreview.screen.y - 34})`"
+      >
+        <rect class="path-action-bg" x="-60" y="-13" width="120" height="26" rx="13" />
+        <g
+          class="path-insert-action"
+          @pointerdown.stop.prevent="onInsertPointDown"
+        >
+          <title>在路径上插入角点</title>
+          <rect class="path-action-hit" x="-58" y="-11" width="56" height="22" rx="11" />
+          <text class="path-action-text insert" x="-30" y="0">+ 插点</text>
+        </g>
+        <g
+          class="path-branch-action"
+          @pointerdown.stop.prevent="onBranchAtPath"
+        >
+          <title>从此处创建分支</title>
+          <rect class="path-action-hit" x="2" y="-11" width="56" height="22" rx="11" />
+          <text class="path-action-text branch" x="30" y="0">分支</text>
+        </g>
+        <circle
+          class="path-action-anchor"
+          cx="0"
+          cy="34"
+          r="3.5"
+        />
+      </g>
+
+      <g
+        v-if="branchAnchor"
+        class="branch-start-marker"
+        :transform="`translate(${branchAnchor.screen.x + 16} ${branchAnchor.screen.y - 16})`"
+        @pointerdown.stop.prevent="onStartBranch"
+      >
+        <title>从这个连接点拉出新线</title>
+        <circle class="branch-start-hit" r="13" />
+        <circle class="branch-start-dot" r="8" />
+        <path class="branch-start-icon" d="M -4 4 L 0 0 L 4 -4 M 0 0 L 0 6" />
       </g>
 
       <g v-if="connectPreview" class="connect-preview">
@@ -3482,6 +4210,21 @@ defineExpose({ fitView, zoomBy })
   pointer-events: none;
 }
 
+.candidate-layer {
+  pointer-events: none;
+}
+
+.candidate-shape {
+  pointer-events: auto;
+  cursor: pointer;
+  opacity: 0.95;
+}
+
+.candidate-shape.selected {
+  opacity: 1;
+  filter: drop-shadow(0 0 2px rgba(15, 23, 42, 0.8));
+}
+
 /* 只有「移动/缩放」开关打开时才让底图参与命中，否则点击穿透到画布。 */
 .bg-layer.editable {
   pointer-events: auto;
@@ -3512,9 +4255,107 @@ defineExpose({ fitView, zoomBy })
 }
 
 .node.selected .node-body {
-  fill: #eef2ff;
   stroke: var(--accent);
   stroke-width: 2.5;
+}
+
+.node:not(.area-node).selected .node-body {
+  fill: #eef2ff;
+}
+
+.area-selection-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-dasharray: 8 4;
+  pointer-events: none;
+}
+
+.area-point-hit {
+  fill: transparent;
+  cursor: move;
+  pointer-events: all;
+}
+
+.area-point-dot {
+  fill: #fff;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.path-insert-marker {
+  cursor: default;
+}
+.path-action-bg {
+  fill: #fff;
+  stroke: #cbd5e1;
+  stroke-width: 1;
+  filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.18));
+}
+.path-action-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+.path-insert-action,
+.path-branch-action {
+  cursor: pointer;
+}
+.path-action-text {
+  font-size: 11px;
+  font-weight: 600;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+.path-action-text.insert {
+  fill: var(--accent-dark);
+}
+.path-action-text.branch {
+  fill: #0f766e;
+}
+.path-action-anchor {
+  fill: var(--accent);
+  stroke: #fff;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+.junction-layer {
+  pointer-events: none;
+}
+.junction-ring {
+  fill: none;
+  stroke: #0f766e;
+  stroke-width: 1.5;
+  opacity: 0.8;
+}
+.junction-core {
+  fill: #0f766e;
+}
+
+.branch-start-marker {
+  cursor: crosshair;
+}
+
+.branch-start-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+
+.branch-start-dot {
+  fill: #0f766e;
+  stroke: #fff;
+  stroke-width: 2;
+  filter: drop-shadow(0 2px 4px rgba(15, 23, 42, 0.3));
+}
+
+.branch-start-icon {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
 }
 
 .node.connect-source .node-body {
@@ -3536,30 +4377,17 @@ defineExpose({ fitView, zoomBy })
   stroke: var(--warning);
 }
 
-.node-label {
-  fill: #0f172a;
-  font-weight: 700;
+/* 地图文字（节点三类 + 线条分段）：未选中时不拦事件，选中后可拖。 */
+.map-text {
+  paint-order: stroke;
+  stroke-linejoin: round;
   pointer-events: none;
+  user-select: none;
 }
 
-.node-name {
-  fill: #334155;
-  font-size: 11px;
-  font-weight: 600;
-  paint-order: stroke;
-  stroke: rgba(255, 255, 255, 0.92);
-  stroke-width: 3px;
-  pointer-events: none;
-}
-
-.node-region {
-  fill: #64748b;
-  font-size: 9px;
-  font-weight: 500;
-  paint-order: stroke;
-  stroke: rgba(255, 255, 255, 0.92);
-  stroke-width: 3px;
-  pointer-events: none;
+.map-text.selected {
+  pointer-events: auto;
+  cursor: move;
 }
 
 .control-guide {
@@ -3585,6 +4413,17 @@ defineExpose({ fitView, zoomBy })
 
 .control {
   cursor: grab;
+}
+
+.control.selected .control-dot {
+  fill: var(--accent);
+  stroke: #ffffff;
+  stroke-width: 2.5;
+  filter: drop-shadow(0 0 4px rgba(79, 70, 229, 0.55));
+}
+
+.control.selected .control-hit {
+  cursor: pointer;
 }
 
 .resize-overlay {

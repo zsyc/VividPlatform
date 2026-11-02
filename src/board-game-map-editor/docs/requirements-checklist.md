@@ -59,6 +59,7 @@
 | B02 | 底图四边手柄单向拉伸（`preserveAspectRatio="none"`），按住 Shift 保持起始宽高比 | `resize.ts` 的 `keepAspect`、`MapCanvas` 传 `shiftKey` | `resize.test.ts`（3 条：单轴、横向 Shift、纵向 Shift、最小尺寸） |
 | B03 | 像素风开关：`image-rendering: pixelated`，随底图保存/导出（localStorage + zip） | `BackgroundImage.pixelated`、`storage.ts`、`archive.ts` | `storage.test.ts`、`archive.test.ts` |
 | B04 | 「恢复原比例」：宽度不变、按原图宽高比重算高度、中心不动 | `App.restoreBackgroundAspect` | 手工：单向拉伸后点一下 |
+| B05 | 最终电子版图不直接使用实体版图照片作为底图；照片仅作为结构录入和视觉参考，后续需形成风格一致的电子化底图，具体方式待定 | 后续需求，暂未实现 | 待方案确认 |
 | E07 | 旋转标记每个对象只保留一个（节点挂在顶点、线条/连线挂在终点） | `nodeRotationHandles` / `lineRotationHandles` / `edgeRotationHandles` | 手工目视 |
 | E08 | 选中的线条/连线用沿路径描边高亮，不再画包围盒 | `selectedPathOutlines` | 手工目视：曲线选中态 |
 
@@ -96,3 +97,103 @@ npm run build   # 会写入 sites/tool/board-game-map-editor/
 3. 颜色浮层：选色、双击关闭、浮层内滴管、外部滴管、取消。
 4. 测量：长度、角度端点自由拖、角度整体旋转、右键框选、批量删除。
 5. 新建节点两次，确认默认 50×50 与尺寸记忆。
+
+## 7. schema v3（S1：通用图元层）
+
+契约见 `docs/E1-handoff-v3.md`，字段说明见 `docs/schema-v3.md`。
+
+| ID | 需求 | 实现位置 | 验证 |
+| --- | --- | --- | --- |
+| V01 | `schemaVersion` 升到 4；**只接受当前版本**（v1/v2/v3 一律拒绝）；未知字段丢弃并写进 warnings（导入后以提示条展示，最多 3 条） | `core/io.ts`、`App.vue`（提示出口）、侧栏版本徽标读 `SCHEMA_VERSION` | `io.test.ts`（旧版本被拒绝、未知字段提示） |
+| V02 | `area` 是 `primitive === 'area'` 的 `MapNode`，几何为 `points`（≥3、首尾不重复），与 `shape` / `sides` 互斥 | `types/map.ts`、`core/io.ts`、`core/validation.ts` | `io.test.ts`、`validation.test.ts` |
+| V03 | area 渲染：按 `points` 画填充多边形（`color` / `opacity` / `stroke` / `showStroke`），不画编号文字与手柄 | `components/MapCanvas.vue` | 手工：导入 `docs/schema-v3.md` 的示例 JSON |
+| V04 | area 可点选（point-in-polygon）；吸附可落到 area 顶点；`适应内容` 计入 area 顶点 | `core/geometry.ts`、`core/snap.ts`、`core/fit.ts` | `geometry.test.ts`、`snap.test.ts`、`fit.test.ts` |
+| V05 | 存档只写、只读 `bgme.map.v4`；旧 key 被忽略（不删除、不改写，旧版本不兼容） | `core/storage.ts` | `storage.test.ts` |
+| V06 | 新字段校验：11 个 error code（primitive / points / area / role / status / confidence / source / props / 保留键）与 2 个 warning code（size / rotation） | `core/validation.ts` | `validation.test.ts` 的 `schema v3 semantics` |
+| V07 | `role` / `props` 可挂在 edge / line / measurement 上（透传，不解释） | `types/map.ts`、`core/io.ts` | `io.test.ts` |
+| V08 | 选中 area 时隐藏「形状 / 大小 / 边数」控件并给出说明，避免手滑写入非法 `shape`；普通 spot 控件不受影响 | `components/InspectorPanel.vue` 的 `hasArea` | 手工：分别选中 area 与 spot，对比属性栏 |
+| V09 | area 可整体拖动：平移 `points` 与代表点 `x/y`，一次拖动一步撤销；组缩放暂不作用于 area（避免只改 x/y 的数据漂移） | `App.vue` 的 `buildGroupDragBase` / `applyGroupDelta` / `resizeGroup` | 浏览器实测：拖动后顶点与屏幕位置同步位移、撤销可回退 |
+
+S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内会盖住连线；页面上没有新建 area 的入口，只能导入 JSON；
+属性栏没有 area 专属区块；area 的 `width/height/rotation` 不参与任何计算。
+
+## 8. schema v4（统一文字）
+
+| ID | 需求 | 实现位置 | 验证 |
+| --- | --- | --- | --- |
+| T01 | 几何三类文字（编号 / 名称 / 区域）默认在图形内部**居中堆叠**，只排非空行 | `core/text.ts` 的 `nodeTextPlacements` | `text.test.ts` |
+| T02 | 每类文字可单独设**字号**（4–96，地图坐标，随缩放变化） | `TextStyle.fontSize`、`App.updateTextSize`、`InspectorPanel` | `text.test.ts`、`io.test.ts` |
+| T03 | 选中对象后可在画布上直接**拖动**文字位置；未选中时文字不拦事件 | `MapCanvas.onTextDown` / `text-drag-*` | 浏览器实测：选中后可拖、未选中点得到图形 |
+| T04 | 「复位位置」只清偏移、保留字号 | `App.resetTextPosition` | 手工 |
+| T05 | 线条有一个显示名称（默认空）；**折线每段一个名称**，直线/贝塞尔/正交整条一个 | `core/text.ts` 的 `lineTextPlacements`、`MapLine.label` / `labels` | `text.test.ts`、`io.test.ts` |
+| T06 | 线条文字与几何文字属性一致：字号 + 可拖 + 可复位 | `MapLine.textStyle` / `labels[]` | 浏览器实测 |
+| T07 | 文字位置与字号进 JSON（`node.textStyles` / `line.textStyle` / `line.labels`），导出再导入完全一致 | `core/io.ts` | `io.test.ts` |
+| T08 | 文字字号的合法性与偏移的合法性有独立校验码 | `core/validation.ts` 的 `invalid-text-style` / `invalid-font-size` / `invalid-text-offset` / `invalid-line-label` / `invalid-segment-label` | `validation.test.ts` |
+
+## 9. 照片配准、候选层与 Profile（B + Profile）
+
+| ID | 需求 | 实现位置 | 验证 |
+| --- | --- | --- | --- |
+| P01 | 点击「导入 → 导入底图 / 照片（四角校正）」或底图面板「校正」→ 选图片 → 打开四角对话框；拖角点 → 实时预览 → 应用为底图 | `PhotoRegisterDialog.vue`、`App.onBackgroundFileChange` / `App.onPhotoApplied` | `extract-profile.js`（headless Edge，真实 day.jpg） |
+| P02 | 校正先在四角点上求透视变换，输出图直接落在世界坐标；原图与配准参数单独保留，不覆盖原文件 | `PhotoRegisterDialog.warp`、`PhotoRegistration` | 手工：应用后底图尺寸 = 角点平均边长；原图仍可重新校正 |
+| P03 | OpenCV.js 完全本地加载：开发走 Vite 中间件，构建时复制到产物根目录 | `core/opencv.ts`、`vite.config.ts` 的 `serveLocalOpenCv` / `copyOpenCvToDist`、`predev` / `prebuild` / `prepare:opencv` | 断网仍可识别；`npm run build` 产物含 `opencv.js` |
+| P04 | 通用候选层只产出 `frame` / `block` / `icon` / `path` / `region`，不使用棋盘坐标、模板或 AI；三遍检测：边缘轮廓 + 自适应阈值暗区 + HSV 色相/中性色分割补漏 | `core/candidates.ts` 的 `detectCandidates` | `candidates.test.ts`；headless 实测候选数与分类计数 |
+| P05 | 候选只存在于独立图层，接受前不写入 `BoardMap` / schema v4 / 导出 JSON；点击画布候选只会选中它，不会新建几何 | `App.candidates`、`MapCanvas.candidate-layer` / `onCandidateDown` | headless：提取后 `.node` 仍为 0；点候选后对象数不变、出现选中条 |
+| P06 | 候选可显示/隐藏、单个接受/丢弃、全部接受/丢弃、清空；选中候选出现「接受 / 丢弃」条，接受后自动选中新对象 | `CandidatePanel.vue`、`App.selectCandidate` / `acceptCandidates` | headless：点候选 → 选中条 → 接受后候选 -1、对象 +1 |
+| P07 | 接受后落到现有图元：`frame` / `region` → area 节点；`block` / `icon` → spot 节点；`path` → `MapLine` | `App.acceptCandidates` | `validation.test.ts` 数据约束；headless 结构校验 0 error |
+| P08 | Profile JSON v1 保存：已确认对象的世界坐标、配准参数、原图来源指纹、类别别名 | `types/candidate.ts`、`core/profile.ts`、`App.exportProfile` | `profile.test.ts`（往返、版本拒绝、坏字段降级、别名截断） |
+| P09 | Profile 可导入；导入后恢复地图、配准与别名，并提示坐标系尺寸 | `App.onProfileFileChange` | headless：新建清空 → 导入 Profile → 节点/线条/别名一致 |
+| P10 | 导入 Profile 后再拍新照片，照片按 Profile 的 `worldWidth/worldHeight` 校正，已有对象无需重新定位 | `PhotoRegisterDialog.canonicalSize`、`App.photoCanonicalSize` | 手工：Profile 世界尺寸 X×Y → 新照片应用后底图仍为 X×Y |
+| P11 | 类别别名只作为语义提示：写入 `props.classAlias`；只有符合 role 正则的别名才同时写 `role` | `App.candidateSemantics`、`ROLE_PATTERN` | `profile.test.ts`；`validation.test.ts` 的 role 规则 |
+| P12 | 应用过一次照片后，再点底图面板「校正」会沿用本次会话的原图与四角点，可直接微调；选新文件则替换 | `PhotoRegisterDialog.initialPhoto` / `initialCorners`、`App.photoInitialPhoto` | headless：重新打开后 4 个手柄和预览仍在 |
+| P13 | 「导入底图」默认走四角校正；已校正图片可在对话框点「直接使用原图」跳过校正，不额外增加菜单行 | `App.onBackgroundFileChange` / `applyRawBackground`、`PhotoRegisterDialog.onApplyRaw` | headless：直接使用原图后底图尺寸 = 原图 2906×3718 |
+| P14 | `Delete` / `Backspace` 统一删除：优先正式选择；没有正式选择时丢弃当前选中的候选 | `App.onKeyDown` | headless：选中候选按 Delete 后候选 -1、节点数不变 |
+| P15 | 校正预览使用全分辨率原图的角点，预览按世界尺寸缩小，不放大局部 | `PhotoRegisterDialog.warp` 的 `srcPointMat(..., 1)` | headless：预览显示完整棋盘；`photo-dialog.png` 目视 |
+| P16 | 底图控制独立成侧栏「底图」选项卡；无底图时显示导入入口，不再占用标题下方空间 | `components/BackgroundPanel.vue`、`App.openBackgroundTab` | headless：`.background-panel` 可见、`.map-meta .bg-panel` 不存在 |
+| P17 | 候选统一白底（80%）黑边；接受后 opacity 0.5、描边取区域主色；area 选中显示额外虚线选框 | `MapCanvas.candidate-layer`、`App.acceptCandidates`、`.area-selection-ring` | headless：候选 fill/stroke、接受后对象透明度/颜色、DOM 形状 |
+| P18 | 小元素按轮廓圆度与长宽比决定 `rect` / `circle`，非正方形不能强制成正圆 | `core/candidates.ts` 的 `shapeHint`、`App.acceptCandidates` | headless：长宽比 >1.35 的 icon 接受后是 `<rect>` |
+| P19 | 折线：右键结束并保留全部点；Esc 放弃最后一个点并落地剩余部分；双击自动连回首点闭合 | `MapCanvas.onSvgPointerDown` / `onDoubleClick`、`App.finishLine` / `settleLine` / `finishLineClosed` | headless：右键生成保留末点的折线；双击生成 from=to 的闭合折线；`zero-length-line` 不误报 |
+| P20 | 新建地图同时清除底图、配准信息、来源指纹与候选层 | `App.createNewMap` | 手工/headless：有底图时新建后画布无底图、底图状态为空 |
+| P21 | 颜色分割默认关闭，仅作为候选面板里的实验性补漏开关；默认结果不包含背景纹理分割 | `App.colorSegmentationEnabled`、`CandidatePanel`、`detectCandidates(..., enableColorSegmentation)` | headless：默认运行仍为边缘/区域结果；开启后才运行 HSV 色相与中性色分割 |
+| P22 | 接受候选后作为白色遮罩（opacity 0.6），边框取底色反色；area 选中显示顶点拖动点 | `App.acceptCandidates`、`MapCanvas.area-point-*` | 手工/headless：接受后检查样式；选中 area 后拖动顶点，points 和代表坐标同步变化 |
+| P23 | 候选多边形去重、去首尾重复点；检测到边自相交时回退到凸包，进入地图前保持简单闭合多边形 | `core/candidates.ts` 的 `sanitizePolygon` | 单元/手工：候选 SVG polygon 不自相交；导出 map 的 area points 不重复首点 |
+| P24 | 候选选项卡右键框选多个候选，Ctrl / Shift 追加；选中条支持一键「接受选中 / 丢弃选中」，Delete 丢弃整组 | `MapCanvas` 的候选 marquee、`App.selectCandidates` / `acceptSelectedCandidates` / `rejectSelectedCandidates` | headless：右键框选 5 个、一键丢弃、Ctrl 选 2 个一键接受、Delete 丢弃整组 |
+| P25 | 折线 / 正交线的中间角点可单独选中；Delete 只删除该角点并连接前后点；端点不可删；最后一角点删除后退化为直线 | `App.selectRoutePoint` / `deleteSelectedRoutePoint`、`MapCanvas` 的 `.control.selected` | headless：角点选中、删除后点数 -1 / 端点不变、最后角点变 straight、Ctrl+Z 恢复 |
+| P26 | 候选带几何家族：矩形 / 圆角矩形 / 圆 / 椭圆 / 半圆 / 多边形 / 不规则；提取前可多选形状偏好，至少保留一种 | `types/candidate.ts` 的 `CANDIDATE_SHAPES`、`core/candidates.ts` 的 `classifyShape`、`CandidatePanel` 提取形状区 | headless：只勾矩形重新提取，结果只含矩形 |
+| P27 | 提取后可按形状、最低置信度、面积区间、长宽比区间过滤；过滤同时作用于画布和列表，并清理已隐藏候选的选中状态 | `App.filteredCandidates` / `candidateFilters`、`CandidatePanel` 过滤区 | headless：关闭多边形后画布与列表同步减少；置信度 70% 后 74→9 |
+| P28 | 路径 / 水流作为独立候选类型：提取对象可分别选择「封闭元素」和「开放路径」；路径不受形状勾选影响，可按类型单独过滤 | `CandidatePanel` 的提取对象与过滤类型、`candidates.ts` 的 `collectPaths` | headless：路径开启后生成路径候选；路径可单独过滤；仅路径提取时无元素候选 |
+| P29 | 路径候选由亮区连通分量生成中心线，简化为多段线；接受后成为 `MapLine`，不自动写成 `MapEdge` | `core/candidates.ts` 的 `collectPaths`、`App.acceptCandidates` 的 path 分支 | headless：接受路径后 `.line-body` +1，节点数不变 |
+| P30 | 选中线 / 连线后，鼠标靠近路径显示插入标记；点击在最近段插入角点并选中；直线插入后转为 polyline；可拖动、Delete 删除并连接前后点 | `MapCanvas.updateInsertPointPreview` / `onInsertPointDown`、`App.insertPathPoint` | headless：多段线、直线、连线上插入均成功，删除与撤销正确 |
+| P31 | 选中路径角点后出现分支手柄；点击从该点开始画新线；右键结束 / Esc 放弃最后一点 / 双击闭合；新线记录 branchFrom / branchTarget / branchIndex | `MapCanvas` 的 `branchAnchor` / `start-branch`、`App.startBranch` / `createLine` | headless：分支起点与角点完全一致，新线 role=branch，Props 指向主线 |
+| P32 | 分支起点跟随源角点拖动；源角点删除、源线条删除或路线类型重置时分支自动脱离为独立线条；插入角点时同步 branchIndex | `App.syncBranchesForSource` / `detachBranchesForSource` / `shiftBranchIndices` | headless：拖动主线角点后分支 from 同步；删除源角点后分支保留且 role/props 清除 |
+| P33 | 新建分支末端靠近节点 / 线条端点时自动绑定；绑定端点随目标移动；目标删除或分支被单独移动时解除绑定但保留线条 | `App.bindBranchEnd` / `syncBranchEndsForNode` / `syncBranchEndsForLine` / `detachBranchEnd` | headless：分支末端绑定节点、拖动节点同步、删除节点后分支保留并清除 branchTo* |
+| P34 | 拓扑层从分支元数据实时推导 Junction 与连接关系；校验面板显示连接点/分支数量，断开的源/目标产生 warning 并可定位到线条 | `core/topology.ts` 的 `buildTopology`、`core/validation.ts`、`ValidationPanel` | `topology.test.ts`；headless：绑定分支后校验面板显示 1 个连接点 |
+| P35 | Profile JSON 持久化拓扑快照（junctions / connections / 图节点 / 图边）；旧 Profile 缺少快照时从 map 重新推导；画布显示拓扑连接点 | `types/topology.ts`、`core/profile.ts`、`MapCanvas.junction-layer` | `profile.test.ts`、`topology.test.ts`；headless：绑定分支后出现 junction marker |
+| P36 | 悬停线条 / 连线任意位置可「插入角点」或「从此处创建分支」；分支操作自动插入连接点并立即进入画线状态 | `MapCanvas` 的 `path-insert-marker` / `path-branch-action`、`App.branchAtPath` | headless：直线任意位置分支后主线路转 polyline 且 branchIndex 指向新角点 |
+| P37 | MapLine 分支终点可绑定节点、线条端点或另一条线条的角点（`branchToIndex`）；目标角点移动/插点/删除时同步、平移或解绑 | `App.bindBranchEnd` / `syncBranchEndsForLine` / `shiftBranchTargetIndices` / `handleDeletedTargetPoint` | `topology.test.ts`；headless：分支终点落在另一条线角点后记录 `branchToIndex` |
+| P38 | 连接模式下点击连线可选中它但不离开连接模式，悬停仍可使用「插点 / 分支」 | `MapCanvas.onEdgeDown` / `updateInsertPointPreview`、`App.selectEdgeForPath` | headless：连接模式点连线后出现分支操作条，模式仍为连接 |
+| P39 | 从连线画分支时，若落点吸附到有效节点 / 连接点，自动结束分支，无需再按右键 | `App.onAddLine` / `finishLine` | headless：点节点即生成分支，未再按右键 |
+
+手工回归步骤：
+
+1. 导入照片 → 拖动四角 → 应用为底图 → 顶栏「提取」 → 开始提取。
+2. 确认候选层显示、计数非零，且此时地图节点数仍为 0；候选为白底 80% + 黑边。
+3. 在画布上点一个候选：应出现「已选 candidate-xxx」条，且不会新建节点；按 Delete 可丢弃它。
+4. 给 `block` 填别名（如「地块」）→ 接受选中候选 → 检查对象透明度 50%、描边为原图主色，属性栏可编辑。
+5. 「导出 Profile」→ 检查 JSON 含 `profileVersion`、`registration`、`sourceFingerprint.sha256`、`classAliases`、`map`。
+6. 新建地图 → 导入该 Profile → 点底图选项卡「校正」导入新照片，确认底图尺寸沿用 Profile 的世界尺寸。
+7. 再导入一张已校正图片，点「直接使用原图」，确认底图按原图尺寸加载。
+8. 线条模式：左键逐点；右键结束并保留全部点；Esc 放弃最后一点并落地；双击自动回到首点闭合。
+
+## 10. schema v5（连线分支与 Junction）
+
+| 编号 | 契约 | 实现位置 | 验证 |
+|---|---|---|---|
+| V5-01 | `schemaVersion` 升到 5，只接受当前版本；本地存档 key 改为 `bgme.map.v5` | `types/map.ts`、`core/storage.ts` | `io.test.ts`、`storage.test.ts`、`document.test.ts` |
+| V5-02 | `MapEdge.junctions?: { id, pointIdx, branches }[]`：Junction 归属于连线，`pointIdx` 指向该边 `route.points` 的中间点；`id` 才是稳定身份 | `types/map.ts`、`core/io.ts` | `io.test.ts` |
+| V5-03 | 分支几何仍是 `MapLine`，但关系存于 `MapEdge.junctions[].branches`：`{ lineId, target, direction }`；目标只允许 `MapNode` 或另一条连线上的 Junction（`edgeId + id`） | `types/map.ts`、`core/io.ts` | `io.test.ts`（悬空 lineId / 节点 / Junction / 重复引用均被拒绝） |
+| V5-04 | 分支方向 `both / forward / reverse`；新建分支固定 `both`。主线有向时主边分段保留方向，分支不继承 | `core/topology.ts` | `topology.test.ts` |
+| V5-05 | 拓扑推导：先把所有连线 Junction 展开成图节点，再按 `pointIdx` 排序把主边拆段；分支作为 Junction → 目标图边；分支线条不再被当成独立线条链 | `core/topology.ts` | `topology.test.ts` |
+| V5-06 | 分支完成时必须绑定有效节点或 Junction：未绑定时不写文档，保留绘制草稿并提示；Junction 只在分支落地时创建，取消绘制不会留下空 Junction | `App.createLine` / `findBranchTarget` / `abortBranchDraft` | headless：未吸附时线条数不变 |
+| V5-07 | 删除路线点、删除连线、删除目标节点/连线时级联删除分支线条和记录，不留悬空引用；插入路线点时同步平移 `pointIdx` | `App.removeEdgeJunctionAt` / `deleteEdge` / `deleteNodes` / `deleteSelection` / `insertPathPoint` | headless：删除目标节点后 junction 与分支线条一起消失 |
+| V5-08 | Profile 版本升到 2，拓扑快照增加 `directed` 与 Junction 目标；旧 Profile 不做兼容 | `types/candidate.ts`、`core/profile.ts`、`types/topology.ts` | `profile.test.ts` |

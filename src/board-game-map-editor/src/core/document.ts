@@ -13,7 +13,9 @@ export function nowIso(): string {
 }
 
 /** 生成稳定且不会与显示编号耦合的 ID。 */
-export function makeId(prefix: 'node' | 'edge' | 'line' | 'measurement'): string {
+export function makeId(
+  prefix: 'node' | 'edge' | 'line' | 'measurement' | 'junction',
+): string {
   const uuid =
     globalThis.crypto?.randomUUID?.() ??
     `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`

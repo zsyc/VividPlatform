@@ -66,6 +66,12 @@ export function mapContentBounds(
   let hasContent = false
 
   for (const node of map.nodes) {
+    if (node.primitive === 'area' && Array.isArray(node.points) && node.points.length > 0) {
+      // area 的几何是 points，宽高对它是无意义的缺省值，不能拿 nodeExtent 兜底。
+      for (const point of node.points) include(bounds, point)
+      hasContent = true
+      continue
+    }
     const extent = nodeExtent(node)
     bounds.minX = Math.min(bounds.minX, node.x - extent.x)
     bounds.minY = Math.min(bounds.minY, node.y - extent.y)
