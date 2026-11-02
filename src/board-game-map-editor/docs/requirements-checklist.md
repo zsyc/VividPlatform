@@ -132,6 +132,10 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 
 ## 9. 照片配准、候选层与 Profile（B + Profile）
 
+> **当前决策：OpenCV 自动元素提取暂停。**原因是候选质量不令人满意；当前不把候选层用于正式录入，也不继续调参扩展。此决定适用于 P04–P07、P14、P17–P18、P21–P24、P26–P29；这些条目记录的是已有实验实现与历史验证，不代表它们是当前推荐工作流。未来如恢复自动提取，改为评估视觉模型。
+>
+> P01–P03 的四角照片配准仍可使用；OpenCV 在此处只负责透视校正，不等同于自动元素提取。当前元素录入以人工在底图上直接创建、编辑、保存为准。手工闭合 area 的创建入口目前缺失，若需要此类对象，应作为独立的手工绘制能力补齐。详见 [`board-image-digitization-workflow.md`](board-image-digitization-workflow.md)。
+
 | ID | 需求 | 实现位置 | 验证 |
 | --- | --- | --- | --- |
 | P01 | 点击「导入 → 导入底图 / 照片（四角校正）」或底图面板「校正」→ 选图片 → 打开四角对话框；拖角点 → 实时预览 → 应用为底图 | `PhotoRegisterDialog.vue`、`App.onBackgroundFileChange` / `App.onPhotoApplied` | `extract-profile.js`（headless Edge，真实 day.jpg） |

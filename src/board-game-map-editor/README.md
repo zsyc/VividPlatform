@@ -14,6 +14,16 @@
 
 实体版图照片只作为结构录入和视觉参考，不能直接作为最终电子版图的发布底图。最终底图需要经过电子化处理，以保持产品整体风格一致；具体采用何种处理方式暂未确定。无论采用何种方式，都不得改变已确认的地图结构、比例和坐标。
 
+## 当前元素录入方式与自动提取状态
+
+当前默认方式是：导入并校正底图，然后由人工直接在底图上新建、编辑和保存地图元素。OpenCV 自动元素提取已暂停，因为识别质量不能令人满意；现有候选提取实现保留为实验性代码，不是当前推荐流程，也不继续通过调阈值扩展。未来如恢复自动提取，方向改为评估视觉模型。
+
+这里暂停的是“自动元素提取”，不是 OpenCV 的所有用途：四角透视校正仍由现有 OpenCV 流程提供。人工录入后，地图可导出为 JSON；带底图的完整项目可导出为 ZIP，配准信息可随 Profile 保存。
+
+当前手工工具可创建和编辑普通图元及线条；**手工创建闭合 area 多边形的入口尚缺**。若通用流程需要手工描绘闭合区域，应先补齐这个编辑器能力，不要用质量不合格的 OpenCV 候选流程代替。
+
+通用流程及当前边界见 [`docs/board-image-digitization-workflow.md`](docs/board-image-digitization-workflow.md)。
+
 ## 在新电脑上运行测试版
 
 要求 Node.js 20+（本项目在 Node 20.11 / npm 10 上验证）和 Git。仓库是私有的，需要配置 SSH key，或使用 HTTPS + GitHub Token。
@@ -258,7 +268,7 @@ sites/tool/board-game-map-editor/
 - 控制点使用地图绝对坐标；移动节点只更新端点，不自动平移控制点；移动整条独立线条时会同步平移其控制点。
 - `measurements` 是**记录在地图上的测量标注**：`type` 取 `length`（2 个点）或 `angle`（3 个点，第 2 个为顶点）；`labelOffset` 是数值标签相对默认位置（长度=线段中垂线、角度=内角平分线）的偏移。
 - 底图**不存进 JSON**：它是编辑器辅助层。导出为 zip 时，图片本体与 `background.json`（位置、尺寸、旋转、透明度、饱和度）一起打包，重新导入会原样还原；底图在 `localStorage` 里拆成 `bgme.background.image.v1`（图片）与 `bgme.background.meta.v1`（参数）两个 key。
-- 当前只接受 `schemaVersion: 4`；v1 / v2 / v3 文件会被拒绝。`primitive` / `points` / `role` / `props` / `textStyles` / `labels` 等字段见 [`docs/schema-v4.md`](docs/schema-v4.md)。
+- 当前只接受 `schemaVersion: 5`；旧版本文件会被拒绝。`primitive` / `points` / `role` / `props` / `textStyles` / `labels` 以及 Junction / 分支字段见 [`docs/schema-v5.md`](docs/schema-v5.md)。
 
 ## 结构校验
 
