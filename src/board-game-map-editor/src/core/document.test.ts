@@ -24,7 +24,7 @@ function node(id: string, label: string): MapNode {
 describe('createEmptyMap', () => {
   it('creates a versioned empty document', () => {
     const map = createEmptyMap()
-    expect(map.schemaVersion).toBe(4)
+    expect(map.schemaVersion).toBe(5)
     expect(map.title).toBe('未命名地图')
     expect(map.nodes).toEqual([])
     expect(map.edges).toEqual([])

@@ -1,4 +1,4 @@
-import type { Point } from './map'
+import type { BranchDirection, Point } from './map'
 
 export interface TopologyJunction {
   id: string
@@ -17,7 +17,11 @@ export interface TopologyConnection {
   target:
     | { type: 'node'; id: string }
     | { type: 'line-end'; id: string; end: 'from' | 'to' }
+    | { type: 'line-point'; id: string; index: number }
+    | { type: 'junction'; edgeId: string; id: string }
     | { type: 'unbound' }
+  /** 仅有结构化的连线分支带方向；旧式 MapLine 分支缺省 both。 */
+  direction?: BranchDirection
 }
 
 export type TopologyNodeType = 'node' | 'junction' | 'line-end' | 'unbound'
@@ -37,11 +41,14 @@ export interface TopologyEdge {
   from: string
   to: string
   kind: TopologyEdgeKind
+  /** 有向图边；主线分段继承 MapEdge.directed，分支按 direction 决定。 */
+  directed: boolean
 }
 
 export type TopologyIssueCode =
   | 'branch-missing-source'
   | 'branch-source-missing'
+  | 'branch-line-missing'
   | 'branch-target-missing'
 
 export interface TopologyIssue {

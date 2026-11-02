@@ -667,3 +667,100 @@ describe('text styles', () => {
     }
   })
 })
+
+describe('schema v5 edge junctions', () => {
+  function junctionMap(): BoardMap {
+    const map = sampleMap()
+    map.edges[0] = {
+      ...map.edges[0],
+      junctions: [
+        {
+          id: 'j1',
+          pointIdx: 0,
+          branches: [
+            {
+              lineId: 'branch-c',
+              target: { type: 'node', id: 'node-c' },
+              direction: 'both',
+            },
+          ],
+        },
+      ],
+    }
+    map.lines = [
+      {
+        id: 'branch-c',
+        from: { x: 60, y: -10 },
+        to: { x: 200, y: 90 },
+        route: { type: 'straight', points: [] },
+      },
+    ]
+    return map
+  }
+
+  function rawMap(): Record<string, any> {
+    return JSON.parse(serializeMap(junctionMap())) as Record<string, any>
+  }
+
+  it('round-trips junctions, targets and directions', () => {
+    const map = junctionMap()
+    const result = parseMapJson(serializeMap(map))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.map.edges).toEqual(map.edges)
+    expect(result.map.lines).toEqual(map.lines)
+  })
+
+  it('rejects dangling branch references and bad anchors', () => {
+    const patches: Array<(raw: Record<string, any>) => void> = [
+      (raw) => {
+        raw.edges[0].junctions[0].branches[0].lineId = 'ghost'
+      },
+      (raw) => {
+        raw.edges[0].junctions[0].pointIdx = 9
+      },
+      (raw) => {
+        raw.edges[0].junctions[0].branches[0].target.id = 'ghost'
+      },
+      (raw) => {
+        raw.edges[0].junctions[0].branches[0].target = {
+          type: 'junction',
+          id: 'missing',
+          edgeId: 'edge-1',
+        }
+      },
+      (raw) => {
+        raw.edges[0].junctions.push({
+          id: 'j2',
+          pointIdx: 0,
+          branches: [
+            {
+              lineId: 'branch-c',
+              target: { type: 'node', id: 'node-c' },
+              direction: 'both',
+            },
+          ],
+        })
+      },
+      (raw) => {
+        raw.edges[0].junctions[0].branches[0].direction = 'sideways'
+      },
+      (raw) => {
+        raw.edges[0].junctions[0].id = 'j1'
+        raw.edges[0].junctions.push({
+          id: 'j1',
+          pointIdx: 0,
+          branches: [],
+        })
+      },
+      (raw) => {
+        raw.edges[0].route = { type: 'straight', points: [] }
+      },
+    ]
+    for (const patch of patches) {
+      const raw = rawMap()
+      patch(raw)
+      expect(parseMapJson(JSON.stringify(raw)).ok).toBe(false)
+    }
+  })
+})

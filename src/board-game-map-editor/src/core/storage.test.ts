@@ -187,8 +187,8 @@ describe('background storage', () => {
 })
 
 describe('map storage keys', () => {
-  const MAP_KEY = 'bgme.map.v4'
-  const LEGACY_MAP_KEY = 'bgme.map.v3'
+  const MAP_KEY = 'bgme.map.v5'
+  const LEGACY_MAP_KEY = 'bgme.map.v4'
 
   function legacyDoc(title: string): string {
     return JSON.stringify({
@@ -203,12 +203,12 @@ describe('map storage keys', () => {
     })
   }
 
-  it('writes v4 with schemaVersion 4 and reads it back', () => {
+  it('writes v5 with schemaVersion 5 and reads it back', () => {
     const map = createEmptyMap('新图')
     map.nodes = [{ id: 'a', label: '1', x: 1, y: 2 }]
     expect(saveStoredMap(map)).toBeNull()
 
-    expect(JSON.parse(storage.getItem(MAP_KEY) ?? '{}').schemaVersion).toBe(4)
+    expect(JSON.parse(storage.getItem(MAP_KEY) ?? '{}').schemaVersion).toBe(5)
     const loaded = loadStoredMap()
     expect(loaded.error).toBeUndefined()
     expect(loaded.map?.title).toBe('新图')
@@ -229,7 +229,7 @@ describe('map storage keys', () => {
   })
 
   it('keeps a corrupt save untouched and opens a blank map', () => {
-    const corrupt = '{"schemaVersion":4,"nodes":'
+    const corrupt = '{"schemaVersion":5,"nodes":'
     storage.setItem(MAP_KEY, corrupt)
 
     const loaded = loadStoredMap()
@@ -251,7 +251,7 @@ describe('map storage keys', () => {
   })
 
   it('never overwrites a corrupt save just by loading', () => {
-    const corrupt = '{"schemaVersion":4,"nodes":[{"id":1}]}'
+    const corrupt = '{"schemaVersion":5,"nodes":[{"id":1}]}'
     storage.setItem(MAP_KEY, corrupt)
 
     for (let attempt = 0; attempt < 3; attempt += 1) {

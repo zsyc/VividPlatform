@@ -170,6 +170,9 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 | P34 | 拓扑层从分支元数据实时推导 Junction 与连接关系；校验面板显示连接点/分支数量，断开的源/目标产生 warning 并可定位到线条 | `core/topology.ts` 的 `buildTopology`、`core/validation.ts`、`ValidationPanel` | `topology.test.ts`；headless：绑定分支后校验面板显示 1 个连接点 |
 | P35 | Profile JSON 持久化拓扑快照（junctions / connections / 图节点 / 图边）；旧 Profile 缺少快照时从 map 重新推导；画布显示拓扑连接点 | `types/topology.ts`、`core/profile.ts`、`MapCanvas.junction-layer` | `profile.test.ts`、`topology.test.ts`；headless：绑定分支后出现 junction marker |
 | P36 | 悬停线条 / 连线任意位置可「插入角点」或「从此处创建分支」；分支操作自动插入连接点并立即进入画线状态 | `MapCanvas` 的 `path-insert-marker` / `path-branch-action`、`App.branchAtPath` | headless：直线任意位置分支后主线路转 polyline 且 branchIndex 指向新角点 |
+| P37 | MapLine 分支终点可绑定节点、线条端点或另一条线条的角点（`branchToIndex`）；目标角点移动/插点/删除时同步、平移或解绑 | `App.bindBranchEnd` / `syncBranchEndsForLine` / `shiftBranchTargetIndices` / `handleDeletedTargetPoint` | `topology.test.ts`；headless：分支终点落在另一条线角点后记录 `branchToIndex` |
+| P38 | 连接模式下点击连线可选中它但不离开连接模式，悬停仍可使用「插点 / 分支」 | `MapCanvas.onEdgeDown` / `updateInsertPointPreview`、`App.selectEdgeForPath` | headless：连接模式点连线后出现分支操作条，模式仍为连接 |
+| P39 | 从连线画分支时，若落点吸附到有效节点 / 连接点，自动结束分支，无需再按右键 | `App.onAddLine` / `finishLine` | headless：点节点即生成分支，未再按右键 |
 
 手工回归步骤：
 
@@ -181,3 +184,16 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 6. 新建地图 → 导入该 Profile → 点底图选项卡「校正」导入新照片，确认底图尺寸沿用 Profile 的世界尺寸。
 7. 再导入一张已校正图片，点「直接使用原图」，确认底图按原图尺寸加载。
 8. 线条模式：左键逐点；右键结束并保留全部点；Esc 放弃最后一点并落地；双击自动回到首点闭合。
+
+## 10. schema v5（连线分支与 Junction）
+
+| 编号 | 契约 | 实现位置 | 验证 |
+|---|---|---|---|
+| V5-01 | `schemaVersion` 升到 5，只接受当前版本；本地存档 key 改为 `bgme.map.v5` | `types/map.ts`、`core/storage.ts` | `io.test.ts`、`storage.test.ts`、`document.test.ts` |
+| V5-02 | `MapEdge.junctions?: { id, pointIdx, branches }[]`：Junction 归属于连线，`pointIdx` 指向该边 `route.points` 的中间点；`id` 才是稳定身份 | `types/map.ts`、`core/io.ts` | `io.test.ts` |
+| V5-03 | 分支几何仍是 `MapLine`，但关系存于 `MapEdge.junctions[].branches`：`{ lineId, target, direction }`；目标只允许 `MapNode` 或另一条连线上的 Junction（`edgeId + id`） | `types/map.ts`、`core/io.ts` | `io.test.ts`（悬空 lineId / 节点 / Junction / 重复引用均被拒绝） |
+| V5-04 | 分支方向 `both / forward / reverse`；新建分支固定 `both`。主线有向时主边分段保留方向，分支不继承 | `core/topology.ts` | `topology.test.ts` |
+| V5-05 | 拓扑推导：先把所有连线 Junction 展开成图节点，再按 `pointIdx` 排序把主边拆段；分支作为 Junction → 目标图边；分支线条不再被当成独立线条链 | `core/topology.ts` | `topology.test.ts` |
+| V5-06 | 分支完成时必须绑定有效节点或 Junction：未绑定时不写文档，保留绘制草稿并提示；Junction 只在分支落地时创建，取消绘制不会留下空 Junction | `App.createLine` / `findBranchTarget` / `abortBranchDraft` | headless：未吸附时线条数不变 |
+| V5-07 | 删除路线点、删除连线、删除目标节点/连线时级联删除分支线条和记录，不留悬空引用；插入路线点时同步平移 `pointIdx` | `App.removeEdgeJunctionAt` / `deleteEdge` / `deleteNodes` / `deleteSelection` / `insertPathPoint` | headless：删除目标节点后 junction 与分支线条一起消失 |
+| V5-08 | Profile 版本升到 2，拓扑快照增加 `directed` 与 Junction 目标；旧 Profile 不做兼容 | `types/candidate.ts`、`core/profile.ts`、`types/topology.ts` | `profile.test.ts` |

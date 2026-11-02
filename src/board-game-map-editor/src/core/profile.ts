@@ -17,7 +17,7 @@ import { parseMapJson, serializeMap } from './io'
 import { nowIso } from './document'
 import { buildTopology } from './topology'
 
-export const PROFILE_VERSION = 1 as const
+export const PROFILE_VERSION = 2 as const
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -138,6 +138,17 @@ function isConnection(value: unknown): value is TopologyConnection {
       (target.end === 'from' || target.end === 'to')
     )
   }
+  if (target.type === 'line-point') {
+    return (
+      typeof target.id === 'string' &&
+      typeof target.index === 'number' &&
+      Number.isInteger(target.index) &&
+      target.index >= 0
+    )
+  }
+  if (target.type === 'junction') {
+    return typeof target.id === 'string' && typeof target.edgeId === 'string'
+  }
   return false
 }
 
@@ -149,7 +160,8 @@ function isEdge(value: unknown): value is TopologyEdge {
     typeof value.to === 'string' &&
     (value.kind === 'line' ||
       value.kind === 'edge' ||
-      value.kind === 'branch')
+      value.kind === 'branch') &&
+    typeof value.directed === 'boolean'
   )
 }
 

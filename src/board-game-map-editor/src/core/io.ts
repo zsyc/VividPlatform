@@ -1,5 +1,6 @@
 import {
   ARROW_STYLES,
+  BRANCH_DIRECTIONS,
   DASH_STYLES,
   LINE_CAPS,
   MEASUREMENT_TYPES,
@@ -11,9 +12,13 @@ import {
   SCHEMA_VERSION,
   type ArrowStyle,
   type BoardMap,
+  type BranchDirection,
   type DashStyle,
   type LineCap,
+  type MapBranchTarget,
   type MapEdge,
+  type MapEdgeBranch,
+  type MapEdgeJunction,
   type MapLine,
   type MapMeasurement,
   type MapNode,
@@ -89,6 +94,7 @@ const EDGE_KEYS = new Set([
   'from',
   'to',
   'route',
+  'junctions',
   'color',
   'width',
   'dash',
@@ -413,6 +419,146 @@ function parseRoute(value: unknown, where: string, errors: string[]): RouteShape
   return route
 }
 
+function parseBranchTarget(
+  value: unknown,
+  where: string,
+  errors: string[],
+): MapBranchTarget | null {
+  if (!isRecord(value)) {
+    errors.push(`${where} 不是对象。`)
+    return null
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== 'type' && key !== 'id' && key !== 'edgeId') {
+      errors.push(`${where} 含未知字段「${key}」。`)
+      return null
+    }
+  }
+  if (value.type !== 'node' && value.type !== 'junction') {
+    errors.push(`${where}.type 必须是 node 或 junction。`)
+    return null
+  }
+  if (typeof value.id !== 'string' || value.id.trim() === '') {
+    errors.push(`${where}.id 必须是非空字符串。`)
+    return null
+  }
+  if (value.type === 'junction') {
+    if (typeof value.edgeId !== 'string' || value.edgeId.trim() === '') {
+      errors.push(`${where}.edgeId 在目标是连接点时必须是非空连线 ID。`)
+      return null
+    }
+    return { type: 'junction', id: value.id, edgeId: value.edgeId }
+  }
+  if (value.edgeId !== undefined) {
+    errors.push(`${where}.edgeId 只允许在 type 为 junction 时出现。`)
+    return null
+  }
+  return { type: 'node', id: value.id }
+}
+
+function parseEdgeJunctions(
+  value: unknown,
+  route: RouteShape,
+  where: string,
+  errors: string[],
+): MapEdgeJunction[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) {
+    errors.push(`${where} 必须是数组。`)
+    return undefined
+  }
+  if (route.type !== 'polyline' && route.type !== 'orthogonal') {
+    errors.push(`${where} 只允许出现在折线或正交连线上。`)
+    return undefined
+  }
+  const junctions: MapEdgeJunction[] = []
+  const seenIds = new Set<string>()
+  const seenLines = new Set<string>()
+  value.forEach((item, index) => {
+    const itemWhere = `${where}[${index}]`
+    if (!isRecord(item)) {
+      errors.push(`${itemWhere} 不是对象。`)
+      return
+    }
+    for (const key of Object.keys(item)) {
+      if (key !== 'id' && key !== 'pointIdx' && key !== 'branches') {
+        errors.push(`${itemWhere} 含未知字段「${key}」。`)
+        return
+      }
+    }
+    if (typeof item.id !== 'string' || item.id.trim() === '') {
+      errors.push(`${itemWhere}.id 必须是非空字符串。`)
+      return
+    }
+    if (seenIds.has(item.id)) {
+      errors.push(`${itemWhere}.id「${item.id}」与同一连线上的其他连接点重复。`)
+      return
+    }
+    seenIds.add(item.id)
+    if (
+      typeof item.pointIdx !== 'number' ||
+      !Number.isInteger(item.pointIdx) ||
+      item.pointIdx < 0 ||
+      item.pointIdx >= route.points.length
+    ) {
+      errors.push(
+        `${itemWhere}.pointIdx 必须是路线中间点的有效下标（0–${Math.max(0, route.points.length - 1)}）。`,
+      )
+      return
+    }
+    if (!Array.isArray(item.branches)) {
+      errors.push(`${itemWhere}.branches 必须是数组。`)
+      return
+    }
+    const branches: MapEdgeBranch[] = []
+    for (let branchIndex = 0; branchIndex < item.branches.length; branchIndex += 1) {
+      const branchWhere = `${itemWhere}.branches[${branchIndex}]`
+      const entry = item.branches[branchIndex]
+      if (!isRecord(entry)) {
+        errors.push(`${branchWhere} 不是对象。`)
+        return
+      }
+      for (const key of Object.keys(entry)) {
+        if (key !== 'lineId' && key !== 'target' && key !== 'direction') {
+          errors.push(`${branchWhere} 含未知字段「${key}」。`)
+          return
+        }
+      }
+      if (typeof entry.lineId !== 'string' || entry.lineId.trim() === '') {
+        errors.push(`${branchWhere}.lineId 必须是非空字符串。`)
+        return
+      }
+      if (seenLines.has(entry.lineId)) {
+        errors.push(`${branchWhere}.lineId「${entry.lineId}」在连线内被重复引用。`)
+        return
+      }
+      seenLines.add(entry.lineId)
+      if (
+        typeof entry.direction !== 'string' ||
+        !BRANCH_DIRECTIONS.includes(entry.direction as BranchDirection)
+      ) {
+        errors.push(
+          `${branchWhere}.direction 必须是 ${BRANCH_DIRECTIONS.join(' / ')}。`,
+        )
+        return
+      }
+      const target = parseBranchTarget(
+        entry.target,
+        `${branchWhere}.target`,
+        errors,
+      )
+      if (!target) return
+      branches.push({
+        lineId: entry.lineId,
+        target,
+        direction: entry.direction as BranchDirection,
+      })
+    }
+    junctions.push({ id: item.id, pointIdx: item.pointIdx, branches })
+  })
+  return junctions.length > 0 ? junctions : undefined
+}
+
 function parseNode(
   value: unknown,
   index: number,
@@ -673,8 +819,15 @@ function parseEdge(
 
   const route = parseRoute(value.route, `${where}.route`, errors)
   if (!route) return null
+  const junctions = parseEdgeJunctions(
+    value.junctions,
+    route,
+    `${where}.junctions`,
+    errors,
+  )
 
   const edge: MapEdge = { id: value.id, from, to, route }
+  if (junctions) edge.junctions = junctions
   if (value.color !== undefined) {
     if (typeof value.color !== 'string' || !isValidHexColor(value.color)) {
       errors.push(`${where}.color 必须是 #rrggbb 形式的颜色。`)
@@ -1072,7 +1225,56 @@ export function parseMapJson(text: string): ParseMapResult {
     lines,
     measurements,
   }
+  validateJunctionReferences(map, errors)
+  if (errors.length > 0) return { ok: false, errors }
   return { ok: true, map, warnings }
+}
+
+/** 分支引用跨对象，等 nodes / edges / lines 全部解析完再统一校验。 */
+function validateJunctionReferences(map: BoardMap, errors: string[]): void {
+  const nodeIds = new Set(map.nodes.map((node) => node.id))
+  const edges = new Map(map.edges.map((edge) => [edge.id, edge]))
+  const lineIds = new Set(map.lines.map((line) => line.id))
+  const usedLines = new Map<string, string>()
+
+  for (const edge of map.edges) {
+    for (const junction of edge.junctions ?? []) {
+      for (const branch of junction.branches) {
+        const where = `连线「${edge.id}」的连接点「${junction.id}」的分支「${branch.lineId}」`
+        const previous = usedLines.get(branch.lineId)
+        if (previous) {
+          errors.push(`${where}重复引用同一条分支线条（已被 ${previous} 引用）。`)
+        } else {
+          usedLines.set(branch.lineId, where)
+        }
+        if (!lineIds.has(branch.lineId)) {
+          errors.push(`${where}引用了不存在的线条。`)
+        }
+        if (branch.target.type === 'node') {
+          if (!nodeIds.has(branch.target.id)) {
+            errors.push(`${where}引用了不存在的节点「${branch.target.id}」。`)
+          }
+          continue
+        }
+        const targetEdge = edges.get(branch.target.edgeId ?? '')
+        if (!targetEdge) {
+          errors.push(
+            `${where}引用了不存在的目标连线「${branch.target.edgeId ?? ''}」。`,
+          )
+          continue
+        }
+        if (
+          !(targetEdge.junctions ?? []).some(
+            (item) => item.id === branch.target.id,
+          )
+        ) {
+          errors.push(
+            `${where}引用了目标连线「${targetEdge.id}」上不存在的连接点「${branch.target.id}」。`,
+          )
+        }
+      }
+    }
+  }
 }
 
 /** 导出的字段顺序固定，方便 diff；结果可以再次导入。 */
@@ -1174,6 +1376,24 @@ export function serializeMap(map: BoardMap): string {
         from: edge.from,
         to: edge.to,
         route: serializeRoute(edge.route),
+      }
+      if (edge.junctions !== undefined && edge.junctions.length > 0) {
+        item.junctions = edge.junctions.map((junction) => ({
+          id: junction.id,
+          pointIdx: junction.pointIdx,
+          branches: junction.branches.map((branch) => ({
+            lineId: branch.lineId,
+            target:
+              branch.target.type === 'junction'
+                ? {
+                    type: 'junction',
+                    id: branch.target.id,
+                    edgeId: branch.target.edgeId,
+                  }
+                : { type: 'node', id: branch.target.id },
+            direction: branch.direction,
+          })),
+        }))
       }
       if (edge.color !== undefined) item.color = edge.color
       if (edge.width !== undefined) item.width = edge.width

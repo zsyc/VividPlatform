@@ -81,7 +81,7 @@ export interface SourceFingerprint {
 export type ClassAliases = Partial<Record<CandidateClass, string>>
 
 export interface BoardProfile {
-  profileVersion: 1
+  profileVersion: 2
   name: string
   createdAt: string
   updatedAt: string

@@ -120,6 +120,7 @@ const emit = defineEmits<{
   'toggle-node': [id: string]
   'select-mixed': [nodes: string[], lines: string[], edges: string[], measurements: string[], additive: boolean]
   'select-edge': [id: string]
+  'select-edge-path': [id: string]
   'select-line': [id: string]
   'select-measurement': [id: string]
   'clear-selection': []
@@ -1741,10 +1742,12 @@ function pointerInActionZone(clientX: number, clientY: number): boolean {
 }
 
 function updateInsertPointPreview(clientX: number, clientY: number): void {
-  const editingPath =
+  // 选择 / 连接 / 尚未落点的线条模式都允许路径操作；测量与拖拽中不显示。
+  const pathActionsAllowed =
     props.mode === 'select' ||
+    props.mode === 'connect' ||
     (props.mode === 'line' && props.lineDraft.length === 0)
-  if (!editingPath || drag.value || props.backgroundEditable) {
+  if (!pathActionsAllowed || drag.value || props.backgroundEditable) {
     insertPointPreview.value = null
     return
   }
@@ -1980,7 +1983,11 @@ function onEdgeDown(event: PointerEvent, edge: MapEdge): void {
     emit('measure-point', roundCoord(point.x), roundCoord(point.y))
     return
   }
-  if (!editActive.value) return
+  if (!editActive.value) {
+    // 连接模式下允许选中连线，以便使用「插点 / 分支」操作条，但不离开连接模式。
+    if (props.mode === 'connect') emit('select-edge-path', edge.id)
+    return
+  }
   emit('select-edge', edge.id)
 }
 

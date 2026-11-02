@@ -1,5 +1,5 @@
 /** 地图文件版本。结构变化时递增，并在导入时明确拒绝未知版本。 */
-export const SCHEMA_VERSION = 4 as const
+export const SCHEMA_VERSION = 5 as const
 
 export const ROUTE_TYPES = ['straight', 'polyline', 'bezier', 'orthogonal'] as const
 export type RouteType = (typeof ROUTE_TYPES)[number]
@@ -133,6 +133,36 @@ export interface MapNode extends Point, ObjectSemantics {
   textStyles?: NodeTextStyles
 }
 
+/** 分支方向。both = 双向；forward = 连接点 → 目标；reverse = 目标 → 连接点。 */
+export const BRANCH_DIRECTIONS = ['both', 'forward', 'reverse'] as const
+export type BranchDirection = (typeof BRANCH_DIRECTIONS)[number]
+
+/**
+ * 分支终点。只保存引用，不复制目标坐标：
+ * - node：地图元素节点；
+ * - junction：另一条连线上的连接点，必须带 edgeId 指明所属连线。
+ */
+export type MapBranchTarget =
+  | { type: 'node'; id: string }
+  | { type: 'junction'; id: string; edgeId: string }
+
+/** 从连线连接点出发的一条分支。几何在单独的 MapLine 里。 */
+export interface MapEdgeBranch {
+  lineId: string
+  target: MapBranchTarget
+  direction: BranchDirection
+}
+
+/**
+ * 连线路线上的连接点。归属于它所在的 MapEdge，不进入 MapNode。
+ * pointIdx 指向该边 route.points 的下标；id 才是稳定身份。
+ */
+export interface MapEdgeJunction {
+  id: string
+  pointIdx: number
+  branches: MapEdgeBranch[]
+}
+
 /**
  * 路线的视觉形状。points 只保存中间控制点 / waypoint，且始终是地图坐标。
  * 端点不存进 points —— 连线由 from/to 节点决定，独立线条由 from/to 坐标决定。
@@ -150,6 +180,8 @@ export interface MapEdge extends Pick<ObjectSemantics, 'role' | 'props'> {
   from: string
   to: string
   route: RouteShape
+  /** 路线上的连接点；分支从这些点出发。 */
+  junctions?: MapEdgeJunction[]
   /** 描边颜色（#rrggbb），缺省用默认灰色 */
   color?: string
   /** 描边粗细（地图坐标），缺省 3 */

@@ -4,7 +4,7 @@ import { parseMapJson, serializeMap } from './io'
 import { NODE_SHAPES } from '../types/map'
 import type { BackgroundImage } from '../types/ui'
 
-const MAP_KEY = 'bgme.map.v4'
+const MAP_KEY = 'bgme.map.v5'
 const VIEWPORT_KEY = 'bgme.viewport.v1'
 const DEFAULT_SHAPE_KEY = 'bgme.default-shape.v1'
 const DEFAULT_NODE_SIZE_KEY = 'bgme.default-node-size.v2'

@@ -21,7 +21,10 @@ import type {
   BoardMap,
   EditorMode,
   LineCap,
+  MapBranchTarget,
   MapEdge,
+  MapEdgeBranch,
+  MapEdgeJunction,
   MapLine,
   MapMeasurement,
   MapNode,
@@ -213,6 +216,11 @@ const selectedRoutePoint = ref<{
   id: string
   index: number
 } | null>(null)
+/**
+ * 当前正在绘制的分支来源。
+ * - target: 'edge' → schema v5 结构化分支，关系写入 MapEdge.junctions；
+ * - target: 'line' → 旧式 MapLine 分支，关系仍写在 props。
+ */
 const branchDraftSource = ref<{
   target: 'edge' | 'line'
   id: string
@@ -663,7 +671,7 @@ watch(
 watch(mode, (next) => {
   if (next !== 'line') {
     lineDraftPoints.value = []
-    branchDraftSource.value = null
+    abortBranchDraft()
   }
 })
 
@@ -894,6 +902,13 @@ function selectEdge(id: string): void {
   selection.value = selectSingle('edge', id)
 }
 
+/** 连接模式下选中连线，但不切换模式：用于「插点 / 分支」操作条。 */
+function selectEdgeForPath(id: string): void {
+  if (!findEdge(doc.value, id)) return
+  commitPendingFieldEdit()
+  selection.value = selectSingle('edge', id)
+}
+
 function selectLine(id: string): void {
   if (!findLine(doc.value, id)) return
   commitPendingFieldEdit()
@@ -938,22 +953,41 @@ function onAddLine(x: number, y: number): void {
   }
   if (points.length === 0) {
     // 开始画新线时结束旧选择，避免“选中态”与“画线中”混在一起。
-    branchDraftSource.value = null
+    abortBranchDraft()
     selection.value = emptySelection()
+  }
+  const branch = branchDraftSource.value
+  if (branch?.target === 'edge' && points.length > 0) {
+    const edge = findEdge(doc.value, branch.id)
+    // 终点落在节点 / 连接点上：直接完成分支，不需要再按右键。
+    // 这里先把绑定结果算出来传给 finishLine，避免 createLine 再扫描一遍。
+    const bound = edge
+      ? findBranchTarget(point, edge.id, branch.index)
+      : null
+    if (bound) {
+      lineDraftPoints.value = [...points, point]
+      finishLine(bound)
+      return
+    }
   }
   lineDraftPoints.value = [...points, point]
 }
 
 /** 双击结束：2 个点 = 直线，3 个及以上 = 多段线（中间点作为控制点）。 */
-function finishLine(): void {
+function finishLine(prebound?: BoundBranchTarget): void {
   const points = [...lineDraftPoints.value]
   lineDraftPoints.value = []
   if (points.length < 2) {
-    branchDraftSource.value = null
+    abortBranchDraft()
     if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
     return
   }
-  const line = createLine(trimLineTail(points))
+  const line = createLine(trimLineTail(points), prebound)
+  if (!line) {
+    // 分支仍未绑定目标：保留草稿，让用户继续画或按 Esc 取消。
+    lineDraftPoints.value = points
+    return
+  }
   addToast(
     line.route.type === 'polyline'
       ? `已添加 ${line.route.points.length + 2} 点折线线条，可继续拖控制点调整`
@@ -969,11 +1003,15 @@ function finishLineClosed(): void {
   const points = trimLineTail([...lineDraftPoints.value])
   lineDraftPoints.value = []
   if (points.length < 2) {
-    branchDraftSource.value = null
+    abortBranchDraft()
     if (points.length === 1) addToast('线条至少需要两个点，已取消', 'warning')
     return
   }
   const line = createLine([...points, { ...points[0] }])
+  if (!line) {
+    lineDraftPoints.value = points
+    return
+  }
   addToast(
     `已闭合并添加 ${line.route.points.length + 2} 点线条`,
     'success',
@@ -987,15 +1025,20 @@ function finishLineClosed(): void {
 function settleLine(): void {
   const points = [...lineDraftPoints.value]
   if (points.length === 0) return
-  lineDraftPoints.value = []
   const kept = points.slice(0, -1)
   if (kept.length < 2) {
-    branchDraftSource.value = null
+    lineDraftPoints.value = []
+    abortBranchDraft()
     addToast('已放弃最后一个点，剩余点数不足，画线取消', 'info')
     return
   }
+  lineDraftPoints.value = []
   const cleaned = trimLineTail(kept)
   const line = createLine(cleaned)
+  if (!line) {
+    lineDraftPoints.value = points
+    return
+  }
   addToast(
     line.route.type === 'polyline'
       ? `已放弃最后一个点，固定为 ${line.route.points.length + 2} 点线条`
@@ -1018,7 +1061,15 @@ function trimLineTail(points: Point[]): Point[] {
   return result
 }
 
-function createLine(points: Point[]): MapLine {
+/** 放弃绘制中的分支：清空草稿。Junction 只在分支落地时创建。 */
+function abortBranchDraft(): void {
+  branchDraftSource.value = null
+}
+
+function createLine(
+  points: Point[],
+  prebound?: BoundBranchTarget,
+): MapLine | null {
   const from = points[0]
   const to = points[points.length - 1]
   const middle = points.slice(1, -1)
@@ -1032,7 +1083,53 @@ function createLine(points: Point[]): MapLine {
         ? { type: 'polyline', points: middle }
         : { type: 'straight', points: [] },
   }
+  if (branch?.target === 'edge') {
+    // v5：分支关系归 MapEdge.junctions 所有，MapLine 只保存几何。
+    const edge = findEdge(doc.value, branch.id)
+    const point = edge?.route.points[branch.index]
+    if (!edge || !point) {
+      abortBranchDraft()
+      addToast('分支的源路线点已不存在，已取消', 'warning')
+      return null
+    }
+    line.from = { x: point.x, y: point.y }
+    const bound =
+      prebound ?? findBranchTarget(line.to, edge.id, branch.index)
+    if (!bound) {
+      addToast('分支末端必须连接有效节点或连接点，请继续绘制或取消', 'warning')
+      return null
+    }
+    line.to = { ...bound.point }
+    transact(() => {
+      doc.value.lines.push(line)
+      const record: MapEdgeBranch = {
+        lineId: line.id,
+        target: bound.target,
+        direction: 'both',
+      }
+      const existing = edge.junctions?.find(
+        (item) => item.pointIdx === branch.index,
+      )
+      if (existing) {
+        existing.branches.push(record)
+      } else {
+        const junction: MapEdgeJunction = {
+          id: makeId('junction'),
+          pointIdx: branch.index,
+          branches: [record],
+        }
+        edge.junctions = [...(edge.junctions ?? []), junction].sort(
+          (a, b) => a.pointIdx - b.pointIdx,
+        )
+      }
+    })
+    branchDraftSource.value = null
+    selection.value = selectSingle('line', line.id)
+    sidebarTab.value = 'inspector'
+    return line
+  }
   if (branch) {
+    // 旧式 MapLine 分支：保持原有 props 结构，不受 v5 影响。
     line.role = 'branch'
     line.props = {
       branchFrom: branch.id,
@@ -1180,8 +1277,14 @@ function deleteNode(id: string): void {
 function deleteEdge(id: string): void {
   const edge = findEdge(doc.value, id)
   if (!edge) return
+  const cascade = collectEdgeCascadeLineIds(id)
   transact(() => {
     doc.value.edges = doc.value.edges.filter((item) => item.id !== id)
+    pruneEdgeBranches(
+      (_edge, _junction, branch) =>
+        branch.target.type === 'junction' && branch.target.edgeId === id,
+    )
+    removeLinesByIds(cascade)
     detachBranchesForSource('edge', id)
   })
   if (selection.value.edges.includes(id)) {
@@ -1193,13 +1296,19 @@ function deleteEdge(id: string): void {
     }
     if (isSelectionEmpty(selection.value)) selection.value = emptySelection()
   }
-  addToast('已删除连接', 'success')
+  addToast(
+    cascade.size > 0
+      ? `已删除连接及 ${cascade.size} 条分支`
+      : '已删除连接',
+    'success',
+  )
 }
 
 function deleteLine(id: string): void {
   const line = findLine(doc.value, id)
   if (!line) return
   transact(() => {
+    pruneEdgeBranches((_edge, _junction, branch) => branch.lineId === id)
     doc.value.lines = doc.value.lines.filter((item) => item.id !== id)
     detachBranchesForSource('line', id)
     detachBranchEndsForLine(id)
@@ -1232,16 +1341,30 @@ function updateLineStyle(id: string, patch: Partial<MapLine>): void {
 function deleteNodes(ids: string[]): void {
   const valid = ids.filter((id) => findNode(doc.value, id))
   if (valid.length === 0) return
+  const nodeSet = new Set(valid)
   const removedEdgeIds = doc.value.edges
     .filter(
-      (edge) => valid.includes(edge.from) || valid.includes(edge.to),
+      (edge) => nodeSet.has(edge.from) || nodeSet.has(edge.to),
     )
     .map((edge) => edge.id)
+  const removedEdgeSet = new Set(removedEdgeIds)
+  const cascade = collectNodeCascadeLineIds(nodeSet)
+  for (const edgeId of removedEdgeIds) {
+    for (const lineId of collectEdgeCascadeLineIds(edgeId)) cascade.add(lineId)
+  }
   transact(() => {
-    doc.value.nodes = doc.value.nodes.filter((item) => !valid.includes(item.id))
+    doc.value.nodes = doc.value.nodes.filter((item) => !nodeSet.has(item.id))
     doc.value.edges = doc.value.edges.filter(
-      (edge) => !valid.includes(edge.from) && !valid.includes(edge.to),
+      (edge) => !removedEdgeSet.has(edge.id),
     )
+    pruneEdgeBranches(
+      (_edge, _junction, branch) =>
+        (branch.target.type === 'node' &&
+          nodeSet.has(branch.target.id)) ||
+        (branch.target.type === 'junction' &&
+          removedEdgeSet.has(branch.target.edgeId ?? '')),
+    )
+    removeLinesByIds(cascade)
     for (const edgeId of removedEdgeIds) detachBranchesForSource('edge', edgeId)
     for (const nodeId of valid) detachBranchEndsForNode(nodeId)
   })
@@ -1275,8 +1398,26 @@ function deleteSelection(): void {
     addToast('请先选择要删除的对象', 'info')
     return
   }
+  const nodeSet = new Set(nodes)
+  const edgeSet = new Set(edges)
+  const lineSet = new Set(lines)
+  const cascade = collectNodeCascadeLineIds(nodeSet)
+  for (const edgeId of edges) {
+    for (const lineId of collectEdgeCascadeLineIds(edgeId)) cascade.add(lineId)
+  }
+  for (const lineId of lines) {
+    if (edgeBranchOfLine(lineId)) cascade.add(lineId)
+  }
   transact(() => {
     doc.value = withoutSelection(doc.value, selection.value)
+    pruneEdgeBranches(
+      (_edge, _junction, branch) =>
+        lineSet.has(branch.lineId) ||
+        (branch.target.type === 'node' && nodeSet.has(branch.target.id)) ||
+        (branch.target.type === 'junction' &&
+          edgeSet.has(branch.target.edgeId ?? '')),
+    )
+    removeLinesByIds(cascade)
     for (const id of edges) detachBranchesForSource('edge', id)
     for (const id of lines) {
       detachBranchesForSource('line', id)
@@ -1451,9 +1592,6 @@ function applyGroupDelta(dx: number, dy: number): void {
       }))
     }
   }
-  for (const base of groupDragBase.nodes.values()) {
-    syncBranchEndsForNode(base.node.id)
-  }
   const movedNodeIds = new Set(
     [...groupDragBase.nodes.values()].map((base) => base.node.id),
   )
@@ -1491,6 +1629,10 @@ function applyGroupDelta(dx: number, dy: number): void {
     syncBranchesForSource('line', id)
     syncBranchEndsForLine(id)
   }
+  // 结构化分支：被拖动的分支线两个端点重新钉回拓扑目标；
+  // 未拖动但目标节点被拖动的分支，终点跟随节点。
+  syncEdgeBranchLines(movedLineIds)
+  syncBranchEndsForNodes(movedNodeIds)
 }
 
 function onNodeDragStart(id: string): void {
@@ -1739,6 +1881,24 @@ function moveLineEndpoint(
 ): void {
   const line = findLine(doc.value, lineId)
   if (!line) return
+  const structured = edgeBranchOfLine(lineId)
+  if (structured) {
+    if (end === 'from') {
+      // 分支起点属于连接点，不能拖走。
+      const point = junctionPoint(structured.edge, structured.junction)
+      if (point) line.from = { ...point }
+      return
+    }
+    const bound = findBranchTarget(
+      { x, y },
+      structured.edge.id,
+      structured.junction.pointIdx,
+    )
+    if (!bound) return
+    line.to = { ...bound.point }
+    structured.branch.target = bound.target
+    return
+  }
   if (end === 'to') detachBranchEnd(line)
   line[end].x = x
   line[end].y = y
@@ -1759,6 +1919,7 @@ function moveControlPoint(edgeId: string, index: number, x: number, y: number): 
   point.x = x
   point.y = y
   syncBranchesForSource('edge', edgeId)
+  syncEdgeJunctionBranches(edgeId)
 }
 
 /** 独立线条的控制点：与连线共用同一套拖拽事件与撤销分组。 */
@@ -1784,6 +1945,7 @@ function moveLineControlPoint(
   point.x = x
   point.y = y
   syncBranchesForSource('line', lineId)
+  syncBranchEndsForLine(lineId)
 }
 
 function selectRoutePoint(
@@ -1861,6 +2023,7 @@ interface BranchEnd {
   type: 'node' | 'line'
   id: string
   end?: 'from' | 'to'
+  index?: number
 }
 
 function branchEndOf(line: MapLine): BranchEnd | null {
@@ -1876,8 +2039,10 @@ function branchEndOf(line: MapLine): BranchEnd | null {
     props.branchToEnd === 'from' || props.branchToEnd === 'to'
       ? props.branchToEnd
       : undefined
+  const index =
+    typeof props.branchToIndex === 'number' ? props.branchToIndex : undefined
   if (!type || !id) return null
-  return { type, id, end }
+  return { type, id, end, index }
 }
 
 function detachBranchEnd(line: MapLine): boolean {
@@ -1886,19 +2051,37 @@ function detachBranchEnd(line: MapLine): boolean {
   delete props.branchToType
   delete props.branchToId
   delete props.branchToEnd
+  delete props.branchToIndex
   if (Object.keys(props).length === 0) delete line.props
   return true
 }
 
-function syncBranchEndsForNode(nodeId: string): void {
-  const node = findNode(doc.value, nodeId)
-  if (!node) return
+function syncBranchEndsForNodes(nodeIds: Set<string>): void {
+  if (nodeIds.size === 0) return
+  const nodesById = new Map(doc.value.nodes.map((node) => [node.id, node]))
+  const linesById = new Map(doc.value.lines.map((line) => [line.id, line]))
   for (const line of doc.value.lines) {
     const end = branchEndOf(line)
-    if (end?.type === 'node' && end.id === nodeId) {
-      line.to = { x: node.x, y: node.y }
+    if (end?.type !== 'node' || !nodeIds.has(end.id)) continue
+    const node = nodesById.get(end.id)
+    if (node) line.to = { x: node.x, y: node.y }
+  }
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      for (const branch of junction.branches) {
+        if (branch.target.type !== 'node' || !nodeIds.has(branch.target.id)) {
+          continue
+        }
+        const node = nodesById.get(branch.target.id)
+        const line = linesById.get(branch.lineId)
+        if (node && line) line.to = { x: node.x, y: node.y }
+      }
     }
   }
+}
+
+function syncBranchEndsForNode(nodeId: string): void {
+  syncBranchEndsForNodes(new Set([nodeId]))
 }
 
 function syncBranchEndsForLine(lineId: string): void {
@@ -1906,10 +2089,65 @@ function syncBranchEndsForLine(lineId: string): void {
   if (!target) return
   for (const line of doc.value.lines) {
     const end = branchEndOf(line)
-    if (end?.type === 'line' && end.id === lineId && end.end) {
+    if (end?.type !== 'line' || end.id !== lineId) continue
+    if (end.end) {
       line.to = { ...target[end.end] }
+      continue
+    }
+    if (end.index !== undefined) {
+      const point = target.route.points[end.index]
+      if (point) line.to = { ...point }
+      else detachBranchEnd(line)
     }
   }
+}
+
+/** 目标线条插入路线点时，把绑定到该线条角点的分支索引一起后移。 */
+function shiftBranchTargetIndices(
+  lineId: string,
+  fromIndex: number,
+  delta: number,
+): void {
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type !== 'line' || end.id !== lineId) continue
+    if (end.index !== undefined && end.index >= fromIndex && line.props) {
+      line.props.branchToIndex = end.index + delta
+    }
+  }
+}
+
+/** 目标线条删除角点：命中则解除绑定，之后的角点索引前移。 */
+function handleDeletedTargetPoint(lineId: string, index: number): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const end = branchEndOf(line)
+    if (end?.type !== 'line' || end.id !== lineId) continue
+    if (end.index === undefined) continue
+    if (end.index === index) {
+      if (detachBranchEnd(line)) detached += 1
+    } else if (end.index > index && line.props) {
+      line.props.branchToIndex = end.index - 1
+    }
+  }
+  return detached
+}
+
+/** 目标线条路线类型变化：角点索引失效，只解除角点绑定，保留端点绑定。 */
+function detachBranchCornerEndsForLine(lineId: string): number {
+  let detached = 0
+  for (const line of doc.value.lines) {
+    const props = line.props
+    if (
+      props?.branchToType !== 'line' ||
+      props.branchToId !== lineId ||
+      typeof props.branchToIndex !== 'number'
+    ) {
+      continue
+    }
+    if (detachBranchEnd(line)) detached += 1
+  }
+  return detached
 }
 
 function detachBranchEndsForNode(nodeId: string): number {
@@ -1934,11 +2172,18 @@ function detachBranchEndsForLine(lineId: string): number {
   return detached
 }
 
-/** Bind a newly created branch end to the nearest node / line endpoint. */
+/** Bind a newly created branch end to the nearest node / line endpoint / line corner. */
 function bindBranchEnd(line: MapLine): boolean {
   const threshold = 18 / Math.max(viewport.value.k, 0.01)
   let best:
-    | { distance: number; type: 'node' | 'line'; id: string; point: Point; end?: 'from' | 'to' }
+    | {
+        distance: number
+        type: 'node' | 'line'
+        id: string
+        point: Point
+        end?: 'from' | 'to'
+        index?: number
+      }
     | null = null
   for (const node of doc.value.nodes) {
     const distance = Math.hypot(line.to.x - node.x, line.to.y - node.y)
@@ -1947,8 +2192,18 @@ function bindBranchEnd(line: MapLine): boolean {
       best = { distance, type: 'node', id: node.id, point: { x: node.x, y: node.y } }
     }
   }
+  // 结构化分支线没有可引用的角点拓扑，不把它作为绑定目标。
+  const structuredBranchLines = new Set<string>()
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      for (const branch of junction.branches) {
+        structuredBranchLines.add(branch.lineId)
+      }
+    }
+  }
   for (const target of doc.value.lines) {
     if (target.id === line.id) continue
+    if (structuredBranchLines.has(target.id)) continue
     for (const end of ['from', 'to'] as const) {
       const point = target[end]
       const distance = Math.hypot(line.to.x - point.x, line.to.y - point.y)
@@ -1962,16 +2217,334 @@ function bindBranchEnd(line: MapLine): boolean {
         end,
       }
     }
+    for (let index = 0; index < target.route.points.length; index += 1) {
+      const point = target.route.points[index]
+      const distance = Math.hypot(line.to.x - point.x, line.to.y - point.y)
+      if (distance > threshold) continue
+      if (best && best.distance <= distance) continue
+      best = {
+        distance,
+        type: 'line',
+        id: target.id,
+        point: { x: point.x, y: point.y },
+        index,
+      }
+    }
   }
   if (!best) return false
   line.to = { ...best.point }
+  const props = { ...(line.props ?? {}) }
+  delete props.branchToType
+  delete props.branchToId
+  delete props.branchToEnd
+  delete props.branchToIndex
   line.props = {
-    ...(line.props ?? {}),
+    ...props,
     branchToType: best.type,
     branchToId: best.id,
     ...(best.end ? { branchToEnd: best.end } : {}),
+    ...(best.index !== undefined ? { branchToIndex: best.index } : {}),
   }
   return true
+}
+
+interface BoundBranchTarget {
+  target: MapBranchTarget
+  point: Point
+}
+
+function junctionPoint(
+  edge: MapEdge,
+  junction: MapEdgeJunction,
+): Point | null {
+  const point = edge.route.points[junction.pointIdx]
+  return point ? { x: point.x, y: point.y } : null
+}
+
+/** 分支末端只允许绑定 MapNode 或另一条连线上的 Junction。 */
+function findBranchTarget(
+  point: Point,
+  sourceEdgeId: string,
+  sourcePointIdx: number,
+): BoundBranchTarget | null {
+  const threshold = 18 / Math.max(viewport.value.k, 0.01)
+  let best: (BoundBranchTarget & { distance: number }) | null = null
+  for (const node of doc.value.nodes) {
+    const distance = Math.hypot(point.x - node.x, point.y - node.y)
+    if (distance > threshold) continue
+    if (best && best.distance <= distance) continue
+    best = {
+      distance,
+      target: { type: 'node', id: node.id },
+      point: { x: node.x, y: node.y },
+    }
+  }
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      if (edge.id === sourceEdgeId && junction.pointIdx === sourcePointIdx) {
+        continue
+      }
+      const candidate = junctionPoint(edge, junction)
+      if (!candidate) continue
+      const distance = Math.hypot(point.x - candidate.x, point.y - candidate.y)
+      if (distance > threshold) continue
+      if (best && best.distance <= distance) continue
+      best = {
+        distance,
+        target: {
+          type: 'junction',
+          id: junction.id,
+          edgeId: edge.id,
+        },
+        point: candidate,
+      }
+    }
+  }
+  return best ? { target: best.target, point: best.point } : null
+}
+
+/** 找到（必要时创建）路线点上的连接点。pointIdx 必须指向 route.points。 */
+
+function edgeBranchOfLine(
+  lineId: string,
+): { edge: MapEdge; junction: MapEdgeJunction; branch: MapEdgeBranch } | null {
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      const branch = junction.branches.find((item) => item.lineId === lineId)
+      if (branch) return { edge, junction, branch }
+    }
+  }
+  return null
+}
+
+/**
+ * 批量重新钉住被移动的结构化分支线（起点 Junction + 终点目标）。
+ * 一次遍历所有连线，避免按线条数量重复扫描整张图。
+ */
+function syncEdgeBranchLines(lineIds: Set<string>): void {
+  if (lineIds.size === 0) return
+  const linesById = new Map(doc.value.lines.map((line) => [line.id, line]))
+  const nodesById = new Map(doc.value.nodes.map((node) => [node.id, node]))
+  const edgesById = new Map(doc.value.edges.map((edge) => [edge.id, edge]))
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      const fromPoint = junctionPoint(edge, junction)
+      for (const branch of junction.branches) {
+        if (!lineIds.has(branch.lineId)) continue
+        const line = linesById.get(branch.lineId)
+        if (!line) continue
+        if (fromPoint) line.from = { ...fromPoint }
+        if (branch.target.type === 'node') {
+          const node = nodesById.get(branch.target.id)
+          if (node) line.to = { x: node.x, y: node.y }
+          continue
+        }
+        const targetEdge = edgesById.get(branch.target.edgeId)
+        const targetJunction = targetEdge?.junctions?.find(
+          (item) => item.id === branch.target.id,
+        )
+        if (!targetEdge || !targetJunction) continue
+        const targetPoint = junctionPoint(targetEdge, targetJunction)
+        if (targetPoint) line.to = { ...targetPoint }
+      }
+    }
+  }
+}
+
+function branchLineIdsForEdge(edge: MapEdge): string[] {
+  return (edge.junctions ?? []).flatMap((junction) =>
+    junction.branches.map((branch) => branch.lineId),
+  )
+}
+
+/** 删除连线前，收集必须一起消失的分支线条（含指向它连接点的分支）。 */
+function collectEdgeCascadeLineIds(edgeId: string): Set<string> {
+  const ids = new Set<string>()
+  const edge = findEdge(doc.value, edgeId)
+  if (edge) {
+    for (const lineId of branchLineIdsForEdge(edge)) ids.add(lineId)
+  }
+  for (const other of doc.value.edges) {
+    if (other.id === edgeId) continue
+    for (const junction of other.junctions ?? []) {
+      for (const branch of junction.branches) {
+        if (
+          branch.target.type === 'junction' &&
+          branch.target.edgeId === edgeId
+        ) {
+          ids.add(branch.lineId)
+        }
+      }
+    }
+  }
+  return ids
+}
+
+/** 收集绑定到这些节点的分支线条。 */
+function collectNodeCascadeLineIds(nodeIds: Set<string>): Set<string> {
+  const ids = new Set<string>()
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      for (const branch of junction.branches) {
+        if (
+          branch.target.type === 'node' &&
+          nodeIds.has(branch.target.id)
+        ) {
+          ids.add(branch.lineId)
+        }
+      }
+    }
+  }
+  return ids
+}
+
+/**
+ * 删除不满足条件的结构化分支记录，返回被删除的分支线条 ID。
+ * 记录是唯一真源；线条由调用方统一删除。
+ */
+function pruneEdgeBranches(
+  predicate: (
+    edge: MapEdge,
+    junction: MapEdgeJunction,
+    branch: MapEdgeBranch,
+  ) => boolean,
+): Set<string> {
+  const removed = new Set<string>()
+  for (const edge of doc.value.edges) {
+    for (const junction of edge.junctions ?? []) {
+      junction.branches = junction.branches.filter((branch) => {
+        const shouldRemove = predicate(edge, junction, branch)
+        if (shouldRemove) removed.add(branch.lineId)
+        return !shouldRemove
+      })
+    }
+    edge.junctions = (edge.junctions ?? []).filter(
+      (junction) => junction.branches.length > 0,
+    )
+    if (edge.junctions.length === 0) delete edge.junctions
+  }
+  return removed
+}
+
+function removeLinesByIds(ids: Set<string>): number {
+  if (ids.size === 0) return 0
+  const before = doc.value.lines.length
+  doc.value.lines = doc.value.lines.filter((line) => !ids.has(line.id))
+  const removed = before - doc.value.lines.length
+  if (removed > 0) {
+    selection.value = {
+      ...selection.value,
+      lines: selection.value.lines.filter((id) => !ids.has(id)),
+    }
+  }
+  return removed
+}
+
+/** Keep structured branch geometry glued to its junction / target. */
+function syncEdgeJunctionBranches(edgeId: string): void {
+  const edge = findEdge(doc.value, edgeId)
+  if (edge) {
+    for (const junction of edge.junctions ?? []) {
+      const point = junctionPoint(edge, junction)
+      if (!point) continue
+      for (const branch of junction.branches) {
+        const line = findLine(doc.value, branch.lineId)
+        if (line) line.from = { ...point }
+      }
+    }
+  }
+  // 其他连线绑到本连线连接点的分支，终点跟随。
+  for (const other of doc.value.edges) {
+    if (other.id === edgeId) continue
+    for (const junction of other.junctions ?? []) {
+      for (const branch of junction.branches) {
+        if (
+          branch.target.type !== 'junction' ||
+          branch.target.edgeId !== edgeId
+        ) {
+          continue
+        }
+        const targetEdge = findEdge(doc.value, edgeId)
+        const targetJunction = targetEdge?.junctions?.find(
+          (item) => item.id === branch.target.id,
+        )
+        if (!targetEdge || !targetJunction) continue
+        const point = junctionPoint(targetEdge, targetJunction)
+        const line = findLine(doc.value, branch.lineId)
+        if (point && line) line.to = { ...point }
+      }
+    }
+  }
+}
+
+function shiftEdgeJunctionIndices(
+  edgeId: string,
+  fromIndex: number,
+  delta: number,
+): void {
+  const edge = findEdge(doc.value, edgeId)
+  if (!edge?.junctions) return
+  for (const junction of edge.junctions) {
+    if (junction.pointIdx >= fromIndex) junction.pointIdx += delta
+  }
+  edge.junctions.sort((a, b) => a.pointIdx - b.pointIdx)
+}
+
+/** 路线点被删除：删掉该连接点及其所有分支，后续索引前移。 */
+function removeEdgeJunctionAt(
+  edgeId: string,
+  pointIdx: number,
+): Set<string> {
+  const removed = new Set<string>()
+  const edge = findEdge(doc.value, edgeId)
+  if (!edge?.junctions) return removed
+  const removedJunctionIds = new Set<string>()
+  const kept: MapEdgeJunction[] = []
+  for (const junction of edge.junctions) {
+    if (junction.pointIdx === pointIdx) {
+      removedJunctionIds.add(junction.id)
+      for (const branch of junction.branches) removed.add(branch.lineId)
+      continue
+    }
+    if (junction.pointIdx > pointIdx) junction.pointIdx -= 1
+    kept.push(junction)
+  }
+  if (kept.length > 0) edge.junctions = kept
+  else delete edge.junctions
+  if (removedJunctionIds.size > 0) {
+    // 指向这些连接点的其他连线分支也必须一起删掉。
+    for (const lineId of pruneEdgeBranches(
+      (_edge, _junction, branch) =>
+        branch.target.type === 'junction' &&
+        branch.target.edgeId === edgeId &&
+        removedJunctionIds.has(branch.target.id),
+    )) {
+      removed.add(lineId)
+    }
+  }
+  return removed
+}
+
+/** 路线形状被整体重置 / 转换：原有连接点全部失效，级联删除分支。 */
+function dropEdgeJunctionsForRouteChange(edgeId: string): number {
+  const edge = findEdge(doc.value, edgeId)
+  if (!edge?.junctions) return 0
+  const removed = new Set<string>()
+  const removedJunctionIds = new Set<string>()
+  for (const junction of edge.junctions) {
+    removedJunctionIds.add(junction.id)
+    for (const branch of junction.branches) removed.add(branch.lineId)
+  }
+  delete edge.junctions
+  for (const lineId of pruneEdgeBranches(
+    (_edge, _junction, branch) =>
+      branch.target.type === 'junction' &&
+      branch.target.edgeId === edgeId &&
+      removedJunctionIds.has(branch.target.id),
+  )) {
+    removed.add(lineId)
+  }
+  return removeLinesByIds(removed)
 }
 
 function detachBranchesForSource(
@@ -2039,10 +2612,25 @@ function startBranch(
   y: number,
 ): void {
   if (mode.value !== 'line') setMode('line')
-  lineDraftPoints.value = [{ x: roundCoord(x), y: roundCoord(y) }]
-  branchDraftSource.value = { target, id, index }
+  // 分支一旦开始，源角点不再是「待删除的选中角点」，避免 Delete 误删连接点。
+  selectedRoutePoint.value = null
+  if (target === 'edge') {
+    const edge = findEdge(doc.value, id)
+    const point = edge?.route.points[index]
+    if (!edge || !point) {
+      addToast('该位置无法建立连接点', 'warning')
+      return
+    }
+    branchDraftSource.value = { target, id, index }
+    lineDraftPoints.value = [{ x: roundCoord(point.x), y: roundCoord(point.y) }]
+  } else {
+    branchDraftSource.value = { target, id, index }
+    lineDraftPoints.value = [{ x: roundCoord(x), y: roundCoord(y) }]
+  }
   addToast(
-    '从连接点画分支：左键追加，右键结束，双击闭合，Esc 放弃最后一点',
+    target === 'edge'
+      ? '从连线连接点画分支：左键追加，右键结束，双击闭合，Esc 放弃最后一点'
+      : '从连接点画分支：左键追加，右键结束，双击闭合，Esc 放弃最后一点',
     'info',
   )
 }
@@ -2093,6 +2681,11 @@ function insertPathPoint(
   transact(() => {
     if (route.type === 'straight') route.type = 'polyline'
     shiftBranchIndices(target, id, insertIndex, 1)
+    if (target === 'edge') {
+      shiftEdgeJunctionIndices(id, insertIndex, 1)
+    } else {
+      shiftBranchTargetIndices(id, insertIndex, 1)
+    }
     route.points.splice(insertIndex, 0, {
       x: roundCoord(x),
       y: roundCoord(y),
@@ -2131,23 +2724,33 @@ function deleteSelectedRoutePoint(): boolean {
   const targetId = selected.id
   const target = selected.target
   let detached = 0
+  let removedBranches = 0
   transact(() => {
     const currentRoute =
       target === 'edge'
         ? findEdge(doc.value, targetId)?.route
         : findLine(doc.value, targetId)?.route
     if (!currentRoute) return
+    if (target === 'edge') {
+      // 连接点归属的路线点即将消失：连带删除它的分支，不能留下悬空引用。
+      removedBranches = removeLinesByIds(
+        removeEdgeJunctionAt(targetId, selected.index),
+      )
+    }
+    detached += handleDeletedTargetPoint(targetId, selected.index)
     currentRoute.points.splice(selected.index, 1)
-    detached = handleDeletedSourcePoint(target, targetId, selected.index)
+    detached += handleDeletedSourcePoint(target, targetId, selected.index)
     if (currentRoute.type === 'polyline' && currentRoute.points.length === 0) {
       currentRoute.type = 'straight'
     }
   })
   selectedRoutePoint.value = null
   addToast(
-    detached > 0
-      ? `已删除角点，${detached} 条分支已脱离为独立线条`
-      : '已删除角点，前后点已直接连接',
+    removedBranches > 0
+      ? `已删除角点及其 ${removedBranches} 条分支`
+      : detached > 0
+        ? `已删除角点，${detached} 条分支已脱离为独立线条`
+        : '已删除角点，前后点已直接连接',
     'success',
   )
   return true
@@ -2160,6 +2763,8 @@ function setRouteType(
   type: RouteType,
 ): void {
   let changed = 0
+  let removedBranches = 0
+  let detachedBranches = 0
   transact(() => {
     for (const id of ids) {
       const item =
@@ -2175,7 +2780,12 @@ function setRouteType(
           : (item as MapLine).to
       if (!from || !to) continue
       item.route = convertRoute(item.route, type, from, to)
-      detachBranchesForSource(target, id)
+      if (target === 'edge') {
+        removedBranches += dropEdgeJunctionsForRouteChange(id)
+      } else {
+        detachBranchesForSource(target, id)
+        detachedBranches += detachBranchCornerEndsForLine(id)
+      }
       changed += 1
     }
   })
@@ -2186,12 +2796,20 @@ function setRouteType(
   ) {
     selectedRoutePoint.value = null
   }
-  addToast(`路线已切换为${ROUTE_NAMES[type]}`, 'success')
+  const suffix =
+    removedBranches > 0
+      ? `，${removedBranches} 条分支因连接点失效已删除`
+      : detachedBranches > 0
+        ? `，${detachedBranches} 条分支的角点绑定已解除`
+        : ''
+  addToast(`路线已切换为${ROUTE_NAMES[type]}${suffix}`, 'success')
 }
 
 /** 批量重置路线形状。 */
 function resetRoute(target: 'edge' | 'line', ids: string[]): void {
   let changed = 0
+  let removedBranches = 0
+  let detachedBranches = 0
   transact(() => {
     for (const id of ids) {
       const item =
@@ -2207,7 +2825,12 @@ function resetRoute(target: 'edge' | 'line', ids: string[]): void {
           : (item as MapLine).to
       if (!from || !to) continue
       item.route = defaultRoute(item.route.type, from, to)
-      detachBranchesForSource(target, id)
+      if (target === 'edge') {
+        removedBranches += dropEdgeJunctionsForRouteChange(id)
+      } else {
+        detachBranchesForSource(target, id)
+        detachedBranches += detachBranchCornerEndsForLine(id)
+      }
       changed += 1
     }
   })
@@ -2218,7 +2841,13 @@ function resetRoute(target: 'edge' | 'line', ids: string[]): void {
   ) {
     selectedRoutePoint.value = null
   }
-  addToast('已重置路线形状', 'success')
+  const suffix =
+    removedBranches > 0
+      ? `，${removedBranches} 条分支因连接点失效已删除`
+      : detachedBranches > 0
+        ? `，${detachedBranches} 条分支的角点绑定已解除`
+        : ''
+  addToast(`已重置路线形状${suffix}`, 'success')
 }
 
 function requestNewMap(): void {
@@ -3598,6 +4227,7 @@ onBeforeUnmount(() => {
           @toggle-node="toggleNode"
           @select-mixed="selectMixed"
           @select-edge="selectEdge"
+          @select-edge-path="selectEdgeForPath"
           @select-line="selectLine"
           @select-measurement="selectMeasurement"
           @clear-selection="clearSelection"
