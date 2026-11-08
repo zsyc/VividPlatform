@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createEmptyMap } from './document'
 import { boxSelect, resolveEmptyClick } from './boxselect'
 import type { BoardMap } from '../types/map'
+import { freeEndpoint, nodeEndpoint } from './endpoints'
 
 function sampleDoc(): BoardMap {
   const map = createEmptyMap('框选测试')
@@ -13,16 +14,16 @@ function sampleDoc(): BoardMap {
   map.edges = [
     {
       id: 'e1',
-      from: 'n1',
-      to: 'n2',
+      from: nodeEndpoint('n1'),
+      to: nodeEndpoint('n2'),
       route: { type: 'straight', points: [] },
     },
   ]
   map.lines = [
     {
       id: 'l1',
-      from: { x: 15, y: 5 },
-      to: { x: 25, y: 15 },
+      from: freeEndpoint({ x: 15, y: 5 }),
+      to: freeEndpoint({ x: 25, y: 15 }),
       route: { type: 'straight', points: [] },
     },
   ]
@@ -59,8 +60,8 @@ describe('boxSelect', () => {
     map.lines = [
       {
         id: 'l-outer',
-        from: { x: 10, y: 10 },
-        to: { x: 500, y: 500 },
+        from: freeEndpoint({ x: 10, y: 10 }),
+        to: freeEndpoint({ x: 500, y: 500 }),
         route: { type: 'straight', points: [] },
       },
     ]
@@ -73,8 +74,8 @@ describe('boxSelect', () => {
     map.lines = [
       {
         id: 'l-cross',
-        from: { x: -100, y: 20 },
-        to: { x: 200, y: 20 },
+        from: freeEndpoint({ x: -100, y: 20 }),
+        to: freeEndpoint({ x: 200, y: 20 }),
         route: { type: 'straight', points: [] },
       },
     ]
@@ -146,8 +147,8 @@ describe('boxSelect geometry adapters', () => {
     map.lines = [
       {
         id: 'l',
-        from: { x: -100, y: 100 },
-        to: { x: 200, y: 100 },
+        from: freeEndpoint({ x: -100, y: 100 }),
+        to: freeEndpoint({ x: 200, y: 100 }),
         route: { type: 'polyline', points: [{ x: 20, y: 20 }] },
       },
     ]

@@ -5,7 +5,13 @@ import {
   type SnapKind,
   SNAP_PRIORITY,
 } from './geometry-primitives'
-import { adapterFor, geometryRefs } from './geometry-adapters'
+import {
+  adapterFor,
+  edgeJunctionPoint,
+  geometryRefs,
+  resolveLineJunctionPoint,
+  type GeometrySnapTarget,
+} from './geometry-adapters'
 
 export { SNAP_PRIORITY } from './geometry-primitives'
 export type { SnapKind } from './geometry-primitives'
@@ -25,7 +31,7 @@ export interface SnapCandidate {
   /** 命中的对象 ID（节点 / 连线 / 线条），用于提示与高亮。 */
   targetId: string
   /** 命中对象的类型，决定提示文案（例如「连线」还是「线条」）。 */
-  target: 'node' | 'edge' | 'line'
+  target: 'node' | 'edge' | 'line' | 'junction'
 }
 
 export interface SnapOptions {
@@ -33,6 +39,7 @@ export interface SnapOptions {
   radius: number
   excludeNodeIds?: ReadonlySet<string>
   excludePathIds?: ReadonlySet<string>
+  excludeJunctionIds?: ReadonlySet<string>
   /**
    * 指针落在节点内部时是否无条件吸附到中心（默认 true）。
    * 放置测量点用 true（点节点 = 取中心）；拖动端点用 false，
@@ -54,6 +61,35 @@ function withinBounds(
   )
 }
 
+function junctionSnapTargets(map: BoardMap): GeometrySnapTarget[] {
+  const targets: GeometrySnapTarget[] = []
+  for (const edge of map.edges) {
+    for (const junction of edge.junctions ?? []) {
+      const point = edgeJunctionPoint(map, edge, junction)
+      if (!point) continue
+      targets.push({
+        kind: 'junction',
+        point,
+        targetId: `edge:${edge.id}:${junction.id}`,
+        target: 'junction',
+      })
+    }
+  }
+  for (const line of map.lines) {
+    for (const junction of line.junctions ?? []) {
+      const point = resolveLineJunctionPoint(map, line, junction)
+      if (!point) continue
+      targets.push({
+        kind: 'junction',
+        point,
+        targetId: `line:${line.id}:${junction.id}`,
+        target: 'junction',
+      })
+    }
+  }
+  return targets
+}
+
 /**
  * 求最佳吸附点：按 SNAP_PRIORITY 分档，档内取最近。
  * 几何候选由 geometry-adapters 提供；这里只负责半径过滤、优先级和强制中心规则。
@@ -67,6 +103,46 @@ export function snapPoint(
   const best = new Map<SnapKind, SnapCandidate>()
   /** 每个 kind 当前候选的来源：always / fallback / 普通。 */
   const forceModes = new Map<SnapKind, 'always' | 'fallback' | undefined>()
+
+  const consider = (target: GeometrySnapTarget): void => {
+    if (
+      target.target === 'junction' &&
+      options.excludeJunctionIds?.has(target.targetId)
+    ) {
+      return
+    }
+    const mode = target.force
+    const forceEnabled = mode !== undefined && options.insideCenter !== false
+    const isAlways = mode === 'always' && forceEnabled
+    const isFallback = mode === 'fallback' && forceEnabled
+    const currentDistance = distance(point, target.point)
+    if (!forceEnabled && currentDistance > radius) return
+
+    const previous = best.get(target.kind)
+    const previousMode = forceModes.get(target.kind)
+    const rank = isAlways ? 2 : isFallback ? 0 : 1
+    const previousRank =
+      previousMode === 'always' ? 2 : previousMode === 'fallback' ? 0 : 1
+    if (
+      previous &&
+      (rank < previousRank ||
+        (rank === previousRank && previous.distance <= currentDistance))
+    ) {
+      return
+    }
+    best.set(target.kind, {
+      kind: target.kind,
+      point: target.point,
+      distance: currentDistance,
+      targetId: target.targetId,
+      target: target.target,
+    })
+    if (isAlways) forceModes.set(target.kind, 'always')
+    else if (isFallback) forceModes.set(target.kind, 'fallback')
+    else forceModes.delete(target.kind)
+  }
+
+  for (const target of junctionSnapTargets(map)) consider(target)
 
   for (const ref of geometryRefs(map)) {
     if (ref.kind === 'spot-node' || ref.kind === 'area-node') {
@@ -82,36 +158,7 @@ export function snapPoint(
     if (!bounds || !withinBounds(point, bounds, radius)) continue
 
     for (const target of adapter.snapTargets(ref, point)) {
-      const mode = target.force
-      const forceEnabled =
-        mode !== undefined && options.insideCenter !== false
-      const isAlways = mode === 'always' && forceEnabled
-      const isFallback = mode === 'fallback' && forceEnabled
-      const currentDistance = distance(point, target.point)
-      if (!forceEnabled && currentDistance > radius) continue
-
-      const previous = best.get(target.kind)
-      const previousMode = forceModes.get(target.kind)
-      const rank = isAlways ? 2 : isFallback ? 0 : 1
-      const previousRank =
-        previousMode === 'always' ? 2 : previousMode === 'fallback' ? 0 : 1
-      if (
-        previous &&
-        (rank < previousRank ||
-          (rank === previousRank && previous.distance <= currentDistance))
-      ) {
-        continue
-      }
-      best.set(target.kind, {
-        kind: target.kind,
-        point: target.point,
-        distance: currentDistance,
-        targetId: target.targetId,
-        target: target.target,
-      })
-      if (isAlways) forceModes.set(target.kind, 'always')
-      else if (isFallback) forceModes.set(target.kind, 'fallback')
-      else forceModes.delete(target.kind)
+      consider(target)
     }
   }
 
@@ -140,6 +187,7 @@ export const SNAP_LABELS: Record<SnapKind, string> = {
   vertex: '顶点',
   center: '中心',
   endpoint: '端点',
+  junction: '连接点',
   corner: '拐点',
   outline: '轮廓',
   edge: '连线',

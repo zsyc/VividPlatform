@@ -15,6 +15,7 @@ export const SNAP_PRIORITY = [
   'vertex',
   'center',
   'endpoint',
+  'junction',
   'corner',
   'outline',
   'edge',
@@ -135,7 +136,7 @@ export function pointInNode(node: MapNode, point: Point): boolean {
   )
 }
 
-/** 节点可吸附的顶点；圆 / 椭圆没有顶点，靠「轮廓」层吸附。 */
+/** 节点几何顶点；圆 / 椭圆不参与常规对象吸附的顶点类别。 */
 export function nodeVertices(node: MapNode): Point[] {
   if (node.primitive === 'area') {
     return (node.points ?? [])
@@ -168,6 +169,28 @@ export function nodeVertices(node: MapNode): Point[] {
     const rotated = rotateVector(vertex, rotation)
     return { x: node.x + rotated.x, y: node.y + rotated.y }
   })
+}
+
+/** 专供对齐辅助使用：节点中心加几何顶点，圆/椭圆四极点视为顶点。 */
+export function nodeAlignmentPoints(node: MapNode): Point[] {
+  if (node.primitive === 'area') return [{ x: node.x, y: node.y }, ...nodeVertices(node)]
+  const shape = nodeShape(node)
+  if (shape !== 'circle' && shape !== 'ellipse') {
+    return [{ x: node.x, y: node.y }, ...nodeVertices(node)]
+  }
+  const halfWidth = nodeWidth(node) / 2
+  const halfHeight = nodeHeight(node) / 2
+  const rotation = node.rotation ?? 0
+  const poles = [
+    { x: 0, y: -halfHeight },
+    { x: halfWidth, y: 0 },
+    { x: 0, y: halfHeight },
+    { x: -halfWidth, y: 0 },
+  ].map((point) => {
+    const rotated = rotateVector(point, rotation)
+    return { x: node.x + rotated.x, y: node.y + rotated.y }
+  })
+  return [{ x: node.x, y: node.y }, ...poles]
 }
 
 /**

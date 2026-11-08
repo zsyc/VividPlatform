@@ -49,14 +49,11 @@ function locate(issue: ValidationIssue): void {
     </header>
 
     <section v-if="topology.junctions.length > 0" class="topology-summary">
-      <h3 class="group-title">分支拓扑</h3>
-      <p>
-        {{ topology.junctions.length }} 个连接点 ·
-        {{ topology.connections.length }} 条分支关系
-      </p>
+      <h3 class="group-title">连接拓扑</h3>
+      <p>{{ topology.junctions.length }} 个连接点</p>
       <p class="topology-note">
         游戏逻辑图：{{ topology.nodes.length }} 个图节点 ·
-        {{ topology.edges.length }} 条图边（由分支元数据实时推导）
+        {{ topology.edges.length }} 条图边（由连线端点与连接点实时推导）
       </p>
     </section>
 

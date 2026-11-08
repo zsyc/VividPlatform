@@ -1,6 +1,11 @@
-import type { BoardMap } from '../types/map'
+import type { BoardMap, Point } from '../types/map'
 import { measurementDefaultLabel, routeSamplePoints } from './geometry'
-import { adapterFor, geometryRefForNode } from './geometry-adapters'
+import {
+  adapterFor,
+  geometryRefForNode,
+  resolveEdgeEndpointPoint,
+  resolveLinePoints,
+} from './geometry-adapters'
 
 export interface Box {
   minX: number
@@ -160,13 +165,15 @@ export function boxSelect(
 
   const lines = doc.lines
     .filter((line) => {
-      const ref = { kind: 'line-route' as const, line }
+      const ref = { kind: 'line-route' as const, line, map: doc }
       const bounds = adapterFor(ref).bounds(ref)
       if (!bounds || !boundsHitBox(bounds, box)) return false
+      const points = resolveLinePoints(doc, line)
+      if (!points) return false
       const polyline = routeSamplePoints(
-        line.from,
+        points.from,
         line.route.points,
-        line.to,
+        points.to,
         line.route,
       )
       return polylineHitsBox(polyline, box)
@@ -174,10 +181,31 @@ export function boxSelect(
     .map((line) => line.id)
 
   const edges = doc.edges
-    .filter((edge) => nodeSet.has(edge.from) && nodeSet.has(edge.to))
+    .filter((edge) => {
+      const fromIn =
+        edge.from.kind === 'node'
+          ? nodeSet.has(edge.from.nodeId)
+          : endpointInBox(resolveEdgeEndpointPoint(doc, edge.from), box)
+      const toIn =
+        edge.to.kind === 'node'
+          ? nodeSet.has(edge.to.nodeId)
+          : endpointInBox(resolveEdgeEndpointPoint(doc, edge.to), box)
+      return fromIn && toIn
+    })
     .map((edge) => edge.id)
 
   return { nodes, lines, edges, measurements: [] }
+}
+
+/** 端点是否落在框内（解析失败按不在框内处理）。 */
+function endpointInBox(point: Point | null, box: Box): boolean {
+  if (!point) return false
+  return (
+    point.x >= box.minX &&
+    point.x <= box.maxX &&
+    point.y >= box.minY &&
+    point.y <= box.maxY
+  )
 }
 
 /** 测量标签当前所在位置（默认位置 + 拖拽偏移）。 */

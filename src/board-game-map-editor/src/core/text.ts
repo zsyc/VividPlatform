@@ -1,5 +1,6 @@
-import type { MapLine, MapNode, NodeTextKey, Point } from '../types/map'
+import type { BoardMap, MapLine, MapNode, NodeTextKey, Point } from '../types/map'
 import { polylineMidpoint, routeSamplePoints } from './geometry'
+import { resolveLinePoints } from './geometry-adapters'
 
 /** 各类文字的默认字号（地图坐标）。 */
 export const TEXT_SIZE_DEFAULTS: Record<NodeTextKey | 'line', number> = {
@@ -82,8 +83,10 @@ export function nodeTextPlacements(node: MapNode): PlacedText[] {
 }
 
 /** 线条被画出来的采样点（与吸附/渲染共用同一套）。 */
-function lineSamples(line: MapLine): Point[] {
-  return routeSamplePoints(line.from, line.route.points, line.to, line.route)
+function lineSamples(map: BoardMap, line: MapLine): Point[] {
+  const points = resolveLinePoints(map, line)
+  if (!points) return []
+  return routeSamplePoints(points.from, line.route.points, points.to, line.route)
 }
 
 /**
@@ -91,8 +94,9 @@ function lineSamples(line: MapLine): Point[] {
  * - 折线：每段一个（`labels[index]`），锚点为该段中点；
  * - 直线 / 贝塞尔 / 正交：整条线一个（`label`），锚点为整条路径的中点。
  */
-export function lineTextPlacements(line: MapLine): PlacedText[] {
-  const samples = lineSamples(line)
+export function lineTextPlacements(map: BoardMap, line: MapLine): PlacedText[] {
+  const samples = lineSamples(map, line)
+  if (samples.length === 0) return []
   if (line.route.type === 'polyline') {
     const placements: PlacedText[] = []
     for (let index = 0; index < samples.length - 1; index += 1) {

@@ -43,14 +43,19 @@ Hermes → GitHub → GitHub Actions → 部署平台
 git switch -c feat/<slug>                      # 从 main 切出
 # …开发，随时 commit / push 到远端（不会上线）
 bash scripts/build-dist.sh --tag "check" && bash scripts/validate-site.sh
-git switch main && git merge --no-ff feat/<slug>
+# 将开发分支改动 squash 成一个功能提交，再用临时集成分支制造独立合并提交
+git switch main && git switch -c integration/<slug>
+git merge --squash feat/<slug> && git commit -m "feat: <milestone>"
+git switch main && git merge --no-ff integration/<slug> -m "merge: <milestone>"
 git push origin main
-git branch -d feat/<slug> && git push origin --delete feat/<slug>
+# 清理临时集成分支；原 feat/<slug> 分支保留，由用户决定何时删除
+git branch -d integration/<slug>
 ```
 
 - 分支 push **不触发任何工作流**（触发器只有 `publish-v*` Tag）。
 - 里程碑达成、本地打包与校验都通过，才合并回 `main`。**合并也不会上线**。
-- 一个分支 = 一个里程碑；合并后删除分支。
+- 一个分支 = 一个里程碑；main 历史保留一个 squash 功能提交和一个 `--no-ff` 合并提交。
+- 合并后保留原开发分支（本地 + 远端），由用户决定何时删除；只清理临时集成分支。
 - **Tag 只能打在合并后的 `main` 上**：`validate-tag` 会检查 commit 能否追溯到默认分支，未合并的会被拒。
 - 不强推 `main`、不 rebase 已推送的共享分支。
 

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   bezierPoint,
+  bezierSegmentHandles,
+  cubicControlsFromBezierHandle,
+  moveBezierSegmentHandle,
+  moveBezierAnchor,
+  bezierRoutePoint,
+  splitBezierControls,
   convertRoute,
   defaultRoute,
   distanceToLine,
@@ -164,6 +170,118 @@ describe('routePathD', () => {
   it('falls back to a quadratic when bezier has one control', () => {
     const d = routePathD(from, [{ x: 200, y: 0 }], to, 'bezier')
     expect(d).toContain(' Q ')
+  })
+})
+
+describe('single exterior Bézier handles', () => {
+  it('maps a cubic segment to one handle and reconstructs its cubic controls', () => {
+    const start = { x: 0, y: 0 }
+    const end = { x: 9, y: 0 }
+    const controls = [{ x: 3, y: 6 }, { x: 6, y: 6 }]
+    const [handle] = bezierSegmentHandles(start, controls, end)
+
+    expect(handle).toEqual({ x: 4.5, y: 9 })
+    expect(cubicControlsFromBezierHandle(start, end, handle)).toEqual(controls)
+  })
+
+  it('returns and edits one independent handle per encoded cubic segment', () => {
+    const start = { x: 0, y: 0 }
+    const middle = { x: 10, y: 10 }
+    const end = { x: 20, y: 0 }
+    const secondControls = cubicControlsFromBezierHandle(middle, end, { x: 15, y: 10 })
+    const controls = [
+      { x: 2, y: 4 }, { x: 7, y: 8 }, middle,
+      ...secondControls,
+    ]
+    const handles = bezierSegmentHandles(start, controls, end)
+    expect(handles).toHaveLength(2)
+
+    const changedFirst = cubicControlsFromBezierHandle(start, middle, { x: 5, y: 20 })
+    expect(changedFirst).not.toEqual(controls.slice(0, 2))
+    expect(cubicControlsFromBezierHandle(middle, end, handles[1])).toEqual(secondControls)
+    expect(controls[2]).toEqual(middle)
+  })
+
+  it('returns no handles for malformed cubic control arrays', () => {
+    expect(bezierSegmentHandles(from, [{ x: 1, y: 2 }], to)).toEqual([])
+  })
+
+  it('keeps arbitrary existing cubic controls unchanged until its handle moves', () => {
+    const start = { x: 0, y: 0 }
+    const middle = { x: 10, y: 10 }
+    const end = { x: 20, y: 0 }
+    const controls = [
+      { x: 2, y: 5 }, { x: 8, y: 3 }, middle,
+      { x: 13, y: 6 }, { x: 17, y: 3 },
+    ]
+    const original = structuredClone(controls)
+    const handle = bezierSegmentHandles(start, controls, end)[0]
+    expect(moveBezierSegmentHandle(start, controls, end, 0, handle)).toEqual(original.slice(0, 2))
+
+    const moved = moveBezierSegmentHandle(start, controls, end, 0, {
+      x: handle.x + 6,
+      y: handle.y - 3,
+    })
+    expect(moved).toEqual([
+      { x: controls[0].x + 4, y: controls[0].y - 2 },
+      { x: controls[1].x + 4, y: controls[1].y - 2 },
+    ])
+    expect(controls.slice(3)).toEqual(original.slice(3))
+  })
+
+  it('moves an interior anchor and only its adjacent cubic controls', () => {
+    const points = [
+      { x: 2, y: 0 }, { x: 8, y: 0 }, { x: 10, y: 5 },
+      { x: 12, y: 10 }, { x: 18, y: 10 },
+    ]
+    const moved = moveBezierAnchor(points, 2, { x: 15, y: 2 })
+    expect(moved).toEqual([
+      { x: 2, y: 0 }, { x: 13, y: -3 }, { x: 15, y: 2 },
+      { x: 17, y: 7 }, { x: 18, y: 10 },
+    ])
+    expect(points[0]).toEqual({ x: 2, y: 0 })
+    expect(points[4]).toEqual({ x: 18, y: 10 })
+  })
+
+  it('rejects cubic endpoints and non-anchor route point indices', () => {
+    const points = [
+      { x: 2, y: 0 }, { x: 8, y: 0 }, { x: 10, y: 5 },
+      { x: 12, y: 10 }, { x: 18, y: 10 },
+    ]
+    expect(moveBezierAnchor(points, 1, { x: 0, y: 0 })).toBeNull()
+    expect(moveBezierAnchor(points, 5, { x: 0, y: 0 })).toBeNull()
+  })
+})
+
+describe('multi-segment bezier routes', () => {
+  it('renders continuous cubic segments from the compact route point encoding', () => {
+    const start = { x: 0, y: 0 }
+    const controls = [
+      { x: 20, y: 0 }, { x: 30, y: 20 }, { x: 50, y: 20 },
+      { x: 70, y: 20 }, { x: 80, y: 0 },
+    ]
+    const d = routePathD(start, controls, { x: 100, y: 0 }, 'bezier')
+    expect((d.match(/ C /g) ?? []).length).toBe(2)
+    expect(bezierRoutePoint(start, controls, { x: 100, y: 0 }, 0.5)).toEqual({ x: 50, y: 20 })
+  })
+
+  it('splits a cubic without changing its geometric locus', () => {
+    const start = { x: 0, y: 0 }
+    const end = { x: 100, y: 0 }
+    const controls = [{ x: 10, y: 80 }, { x: 90, y: 80 }]
+    const split = splitBezierControls(start, controls, end, 0.4)
+    expect(split).not.toBeNull()
+    expect(bezierRoutePoint(start, controls, end, 0.4).x).toBeCloseTo(split!.point.x, 8)
+    expect(bezierRoutePoint(start, controls, end, 0.4).y).toBeCloseTo(split!.point.y, 8)
+    expect(bezierRoutePoint(start, split!.controls, end, 0.5).x).toBeCloseTo(split!.point.x, 8)
+    expect(bezierRoutePoint(start, split!.controls, end, 0.5).y).toBeCloseTo(split!.point.y, 8)
+    for (const t of [0, 0.1, 0.25, 0.6, 0.9, 1]) {
+      const oldPoint = bezierRoutePoint(start, controls, end, t)
+      const mappedT = t <= 0.4 ? (t / 0.4) * 0.5 : (0.5 + ((t - 0.4) / 0.6) * 0.5)
+      const newPoint = bezierRoutePoint(start, split!.controls, end, mappedT)
+      expect(newPoint.x).toBeCloseTo(oldPoint.x, 6)
+      expect(newPoint.y).toBeCloseTo(oldPoint.y, 6)
+    }
   })
 })
 

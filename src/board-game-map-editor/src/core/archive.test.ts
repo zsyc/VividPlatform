@@ -94,6 +94,19 @@ describe('exportZip', () => {
     expect(zip.file('background.bmp')).not.toBeNull()
   })
 
+  it('keeps the original background bytes without recompression', async () => {
+    const blob = await exportZip(MAP_JSON, sampleBackground())
+    const zip = await JSZip.loadAsync(blob)
+    const entry = zip.file('background.png')
+    expect(entry).not.toBeNull()
+    if (!entry) return
+    const stored = await entry.async('uint8array')
+    const original = new Uint8Array(
+      await dataUrlToBlob(TINY_PNG).arrayBuffer(),
+    )
+    expect(stored).toEqual(original)
+  })
+
   it('carries the pixelated flag through a zip round-trip', async () => {
     const blob = await exportZip(MAP_JSON, {
       ...sampleBackground(),

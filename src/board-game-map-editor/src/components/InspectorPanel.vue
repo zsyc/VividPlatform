@@ -13,8 +13,9 @@ import type {
   RouteType,
   Selection,
 } from '../types/map'
-import { DASH_STYLES, NODE_SHAPES, ROUTE_TYPES } from '../types/map'
+import { DASH_STYLES, NODE_SHAPES } from '../types/map'
 import { nodeLabel } from '../core/document'
+import { resolveLinePoints } from '../core/geometry-adapters'
 import { TEXT_SIZE_DEFAULTS } from '../core/text'
 import {
   DEFAULT_NODE_HEIGHT,
@@ -31,6 +32,11 @@ import LineCapPicker from './LineCapPicker.vue'
 const props = defineProps<{
   doc: BoardMap
   selection: Selection
+  /** 编辑模式下未选中对象：面板改为编辑「新对象默认属性」。 */
+  creatingKind?: 'node' | 'line' | 'area' | 'edge' | null
+  draftNode?: MapNode | null
+  draftLine?: MapLine | null
+  draftEdge?: MapEdge | null
 }>()
 
 const emit = defineEmits<{
@@ -42,6 +48,7 @@ const emit = defineEmits<{
   'update-node-color': [ids: string[], color: string]
   'update-node-opacity': [ids: string[], opacity: number]
   'update-node-stroke-color': [ids: string[], color: string]
+  'update-node-stroke-width': [ids: string[], width: number]
   'update-node-show-stroke': [ids: string[], show: boolean]
   'update-node-size': [id: string, width: number, height: number]
   'update-node-sides': [id: string, sides: number]
@@ -58,11 +65,27 @@ const emit = defineEmits<{
   'reset-route': [target: 'edge' | 'line', ids: string[]]
   'update-text-size': [target: 'node' | 'line', id: string, key: NodeTextKey | 'line' | number, size: number]
   'reset-text-position': [target: 'node' | 'line', id: string, key: NodeTextKey | 'line' | number]
+  'reset-node-text-positions': [ids: string[], key: NodeTextKey]
   'update-line-label': [id: string, text: string]
   'update-line-segment-label': [id: string, index: number, text: string]
 }>()
 
-const selectedIds = computed<string[]>(() => props.selection.nodes)
+const creating = computed(() => props.creatingKind !== null && props.creatingKind !== undefined)
+const creatingLine = computed(() => props.creatingKind === 'line')
+const creatingArea = computed(() => props.creatingKind === 'area')
+const creatingEdge = computed(() => props.creatingKind === 'edge')
+
+const draftNodeActive = computed(
+  () =>
+    (props.creatingKind === 'node' || props.creatingKind === 'area') &&
+    Boolean(props.draftNode),
+)
+
+const selectedIds = computed<string[]>(() =>
+  draftNodeActive.value && props.draftNode
+    ? [props.draftNode.id]
+    : props.selection.nodes,
+)
 
 /** 按 ID 批量取对象：一次建索引，避免「每个 id 扫一遍整个数组」。 */
 function pickById<T extends { id: string }>(items: T[], ids: string[]): T[] {
@@ -74,21 +97,29 @@ function pickById<T extends { id: string }>(items: T[], ids: string[]): T[] {
 }
 
 const selectedNodes = computed<MapNode[]>(() =>
-  pickById(props.doc.nodes, selectedIds.value),
+  draftNodeActive.value && props.draftNode
+    ? [props.draftNode]
+    : pickById(props.doc.nodes, selectedIds.value),
 )
 
 const primaryNode = computed<MapNode | undefined>(() => selectedNodes.value[0])
 
 const hasNodes = computed(() => selectedNodes.value.length > 0)
-const isMulti = computed(() => selectedNodes.value.length > 1)
+const isMulti = computed(
+  () => !creating.value && selectedNodes.value.length > 1,
+)
 /** 选区里只要包含 area，就不给形状/尺寸控件：area 的几何只由 points 决定。 */
 const hasArea = computed(() =>
   selectedNodes.value.some((node) => node.primitive === 'area'),
 )
 
 const nodeCount = computed(() => selectedNodes.value.length)
-const edgeCount = computed(() => props.selection.edges.length)
-const lineCount = computed(() => props.selection.lines.length)
+const edgeCount = computed(() =>
+  creatingEdge.value && props.draftEdge ? 1 : props.selection.edges.length,
+)
+const lineCount = computed(() =>
+  creatingLine.value && props.draftLine ? 1 : props.selection.lines.length,
+)
 const measurementCount = computed(() => props.selection.measurements.length)
 /** 当前选择里的可批量操作对象总数（混合选择也算）。 */
 const totalCount = computed(
@@ -107,10 +138,14 @@ const mixedKinds = computed(
 
 /** 多选时样式修改必须应用到每一条，而不是只改第一条。 */
 const selectedEdges = computed<MapEdge[]>(() =>
-  pickById(props.doc.edges, props.selection.edges),
+  creatingEdge.value && props.draftEdge
+    ? [props.draftEdge]
+    : pickById(props.doc.edges, props.selection.edges),
 )
 const selectedLines = computed<MapLine[]>(() =>
-  pickById(props.doc.lines, props.selection.lines),
+  creatingLine.value && props.draftLine
+    ? [props.draftLine]
+    : pickById(props.doc.lines, props.selection.lines),
 )
 const selectedMeasurements = computed(() =>
   pickById(props.doc.measurements, props.selection.measurements),
@@ -119,25 +154,143 @@ const selectedMeasurements = computed(() =>
 /** 只读参考：多选时面板顶部展示第一条的属性。 */
 const selectedEdge = computed<MapEdge | undefined>(() => selectedEdges.value[0])
 const selectedLine = computed<MapLine | undefined>(() => selectedLines.value[0])
+const lineRouteTypes = computed<RouteType[]>(() =>
+  creatingLine.value
+    ? ['polyline', 'bezier']
+    : selectedLine.value?.route.type === 'polyline'
+      ? ['straight', 'orthogonal', 'bezier', 'polyline']
+      : ['straight', 'orthogonal', 'bezier'],
+)
+const edgeRouteTypes = computed<RouteType[]>(() => {
+  const types: RouteType[] = ['straight', 'orthogonal', 'bezier']
+  if (!creatingEdge.value && selectedEdge.value?.route.type === 'polyline') {
+    types.push('polyline')
+  }
+  return types
+})
+
+interface LineBranchInfo {
+  kind: 'edge' | 'line'
+  source: string
+  junction: string
+  target: string
+  direction?: string
+}
+
+/** 连线/线条端点的可读名称：Junction 用所属路线的名字，绝不显示内部 ID。 */
+function describeEdgeEndpoint(
+  endpoint: MapEdge['from'],
+  depth = 0,
+): string {
+  if (endpoint.kind === 'node') {
+    return nodeLabel(props.doc.nodes.find((node) => node.id === endpoint.nodeId))
+  }
+  const owner = props.doc.edges.find((item) => item.id === endpoint.edgeId)
+  if (!owner || depth > 1) return '连线'
+  return `${describeEdgeEndpoint(owner.from, depth + 1)} — ${describeEdgeEndpoint(owner.to, depth + 1)}`
+}
+
+function describeLineEndpoint(endpoint: MapLine['from']): string {
+  if (endpoint.kind === 'free') return '自由坐标'
+  if (endpoint.kind === 'node') {
+    return nodeLabel(props.doc.nodes.find((node) => node.id === endpoint.nodeId))
+  }
+  const owner = props.doc.lines.find((item) => item.id === endpoint.lineId)
+  return owner?.label?.trim() || '线条'
+}
+
+/** 连接点在所属路线里的序号（界面只说第几个，不暴露内部 ID）。 */
+function junctionOrdinal(
+  owner: MapEdge | MapLine | undefined,
+  junctionId: string,
+): string {
+  const list = owner?.junctions ?? []
+  const index = list.findIndex((item) => item.id === junctionId)
+  return index >= 0 ? `第 ${index + 1} 个` : '连接点'
+}
+
+/** 线条分支：起点锚定在本域 Junction 上，源就是那条线条。 */
+const selectedLineBranch = computed<LineBranchInfo | null>(() => {
+  const line = selectedLine.value
+  if (!line) return null
+  if (line.from.kind !== 'line-junction') return null
+  const source = line.from
+  const owner = props.doc.lines.find((item) => item.id === source.lineId)
+  if (!owner) return null
+  return {
+    kind: 'line',
+    source: owner.label?.trim() || '线条',
+    junction: junctionOrdinal(owner, source.junctionId),
+    target: describeLineEndpoint(line.to),
+  }
+})
+
+/** 连线分支：端点锚定在 Edge Junction 上。 */
+const selectedEdgeBranch = computed<LineBranchInfo | null>(() => {
+  const edge = selectedEdge.value
+  if (!edge) return null
+  const junctionEndpoint = edge.from.kind === 'edge-junction'
+    ? edge.from
+    : edge.to.kind === 'edge-junction'
+      ? edge.to
+      : null
+  if (!junctionEndpoint) return null
+  const owner = props.doc.edges.find(
+    (item) => item.id === junctionEndpoint.edgeId,
+  )
+  return {
+    kind: 'edge',
+    source: owner
+      ? `${describeEdgeEndpoint(owner.from)} — ${describeEdgeEndpoint(owner.to)}`
+      : '连线',
+    junction: junctionOrdinal(owner, junctionEndpoint.junctionId),
+    target: describeEdgeEndpoint(edge.to),
+    direction: edge.directed ? '有向' : '双向',
+  }
+})
+/**
+ * 连线标题：统一用「—」连接。
+ * 端点是 Junction 时加括号，避免把「所属连线」误读成路径中的第三段；
+ * 标题里不出现箭头，箭头只由 `directed` 决定是否画在画布上。
+ */
+const selectedEdgeTitle = computed(() => {
+  const edge = selectedEdge.value
+  if (!edge) return ''
+  const from = describeEdgeEndpoint(edge.from)
+  const to = describeEdgeEndpoint(edge.to)
+  const fromText = edge.from.kind === 'edge-junction' ? `（${from}）` : from
+  const toText = edge.to.kind === 'edge-junction' ? `（${to}）` : to
+  return `${fromText} — ${toText}`
+})
+
 const selectedMeasurement = computed(() => selectedMeasurements.value[0])
 
+/** 线条两个端点的实际坐标（自由坐标 / 节点 / Junction 统一解析）。 */
+const selectedLinePoints = computed(() => {
+  const line = selectedLine.value
+  if (!line) return null
+  return resolveLinePoints(props.doc, line)
+})
+
 const edgeFrom = computed(() =>
-  selectedEdge.value
-    ? props.doc.nodes.find((node) => node.id === selectedEdge.value?.from)
+  selectedEdge.value && selectedEdge.value.from.kind === 'node'
+    ? props.doc.nodes.find((node) => node.id === (selectedEdge.value!.from as { nodeId: string }).nodeId)
     : undefined,
 )
 
 const edgeTo = computed(() =>
-  selectedEdge.value
-    ? props.doc.nodes.find((node) => node.id === selectedEdge.value?.to)
+  selectedEdge.value && selectedEdge.value.to.kind === 'node'
+    ? props.doc.nodes.find((node) => node.id === (selectedEdge.value!.to as { nodeId: string }).nodeId)
     : undefined,
 )
 
 const nodeConnectionCount = computed(() => {
-  if (!primaryNode.value) return 0
+  const id = primaryNode.value?.id
+  if (!id) return 0
   return props.doc.edges.filter(
     (edge) =>
-      edge.from === primaryNode.value?.id || edge.to === primaryNode.value?.id,
+      (edge.from.kind === 'node' && edge.from.nodeId === id) ||
+      (edge.to.kind === 'node' && edge.to.nodeId === id),
   ).length
 })
 
@@ -145,7 +298,7 @@ const edgeColor = computed(() => selectedEdge.value?.color ?? '#94a3b8')
 
 const ROUTE_LABELS: Record<RouteType, string> = {
   straight: '直线',
-  polyline: '折线',
+  polyline: '多段线',
   bezier: '贝塞尔曲线',
   orthogonal: '正交',
 }
@@ -153,7 +306,7 @@ const ROUTE_LABELS: Record<RouteType, string> = {
 const ROUTE_HINTS: Record<RouteType, string> = {
   straight: '端点直接相连，不保存控制点。',
   polyline: '拖动橙色方形控制点，路线按顺序折向它们；可加圆角。',
-  bezier: '拖动两个橙色圆形控制点调整曲率，虚线是控制臂。',
+  bezier: '每段拖动一个橙色圆形外侧控制点调整曲率；中间方形锚点可拖动，各段独立。',
   orthogonal: '自动走横平竖直的肘形；拖动控制点可改转折位置，可加圆角。',
 }
 
@@ -187,6 +340,9 @@ const primaryOpacity = computed(() => primaryNode.value?.opacity ?? 1)
 const opacityPercent = computed(() => Math.round(primaryOpacity.value * 100))
 /** 边框：颜色与是否显示。 */
 const primaryStroke = computed(() => primaryNode.value?.stroke ?? '#475569')
+const primaryStrokeWidth = computed(
+  () => primaryNode.value?.strokeWidth ?? 2,
+)
 const primaryShowStroke = computed(() => primaryNode.value?.showStroke ?? true)
 
 function inputValue(event: Event): string {
@@ -201,9 +357,72 @@ function updateNode(
   emit('update-node-field', primaryNode.value.id, field, inputValue(event))
 }
 
+/** 多选文字：全部相同则显示共同值，否则显示（多样）并留空。 */
+function multiNodeText(field: 'label' | 'name' | 'region'): {
+  value: string
+  mixed: boolean
+} {
+  const values = selectedNodes.value.map((node) => node[field] ?? '')
+  const value = values[0] ?? ''
+  const mixed = values.some((item) => item !== value)
+  return { value: mixed ? '' : value, mixed }
+}
+
+const multiLabel = computed(() => multiNodeText('label'))
+const multiName = computed(() => multiNodeText('name'))
+const multiRegion = computed(() => multiNodeText('region'))
+
+function multiNodeTextSize(key: NodeTextKey): {
+  value: number | ''
+  mixed: boolean
+} {
+  const values = selectedNodes.value.map(
+    (node) => node.textStyles?.[key]?.fontSize ?? TEXT_SIZE_DEFAULTS[key],
+  )
+  const value = values[0] ?? TEXT_SIZE_DEFAULTS[key]
+  const mixed = values.some((item) => item !== value)
+  return { value: mixed ? '' : value, mixed }
+}
+
+const multiLabelSize = computed(() => multiNodeTextSize('label'))
+const multiNameSize = computed(() => multiNodeTextSize('name'))
+const multiRegionSize = computed(() => multiNodeTextSize('region'))
+
+function setMultiTextSize(key: NodeTextKey, event: Event): void {
+  const raw = (event.target as HTMLInputElement).value.trim()
+  if (raw === '') return
+  const size = Number.parseFloat(raw)
+  if (!Number.isFinite(size)) return
+  for (const id of selectedIds.value) {
+    emit('update-text-size', 'node', id, key, size)
+  }
+}
+
+function resetMultiTextPosition(key: NodeTextKey): void {
+  if (selectedIds.value.length === 0) return
+  emit('reset-node-text-positions', selectedIds.value, key)
+}
+
+/** 多选编辑文字：一次输入同时写入所有选中几何体；focus/blur 负责合并为一步撤销。 */
+function updateMultiNodeText(
+  field: 'label' | 'name' | 'region',
+  event: Event,
+): void {
+  const value = inputValue(event)
+  for (const id of selectedIds.value) {
+    emit('update-node-field', id, field, value)
+  }
+}
+
 function setRoute(target: 'edge' | 'line', type: RouteType): void {
   const ids =
-    target === 'edge' ? props.selection.edges : props.selection.lines
+    target === 'edge'
+      ? creatingEdge.value && selectedEdge.value
+        ? [selectedEdge.value.id]
+        : props.selection.edges
+      : creatingLine.value && selectedLine.value
+        ? [selectedLine.value.id]
+        : props.selection.lines
   if (ids.length === 0) return
   emit('set-route-type', target, ids, type)
 }
@@ -261,6 +480,16 @@ function setStrokeColorValue(color: string): void {
 function setShowStroke(show: boolean): void {
   if (selectedIds.value.length === 0 || primaryShowStroke.value === show) return
   emit('update-node-show-stroke', selectedIds.value, show)
+}
+
+function setStrokeWidth(event: Event): void {
+  if (selectedIds.value.length === 0) return
+  const raw = (event.target as HTMLInputElement).value.trim()
+  if (raw === '') return
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed)) return
+  const width = Math.min(24, Math.max(0, parsed))
+  emit('update-node-stroke-width', selectedIds.value, width)
 }
 
 function pickStrokeColor(): void {
@@ -638,11 +867,146 @@ function coord(value: number): string {
     <template v-else-if="hasNodes">
       <header class="section-head">
         <div>
-          <p class="eyebrow">{{ isMulti ? '节点 · 多选' : '节点' }}</p>
-          <h2>{{ isMulti ? `${selectedNodes.length} 个节点` : nodeLabel(primaryNode) }}</h2>
+          <p class="eyebrow">
+            {{ creatingArea ? '新面' : creating ? '新节点' : isMulti ? '节点 · 多选' : '节点' }}
+          </p>
+          <h2>
+            {{
+              creatingArea
+                ? '设置下次新建面的默认属性'
+                : creating
+                  ? '设置下次新建节点的默认属性'
+                  : isMulti
+                    ? `${selectedNodes.length} 个节点`
+                    : nodeLabel(primaryNode)
+            }}
+          </h2>
         </div>
-        <span v-if="!isMulti" class="pill">{{ nodeConnectionCount }} 条连接</span>
+        <span v-if="!isMulti && !creating" class="pill">
+          {{ nodeConnectionCount }} 条连接
+        </span>
       </header>
+
+      <template v-if="isMulti">
+        <div class="field">
+          <label for="multi-node-label">显示编号 / 名称</label>
+          <div class="text-row">
+            <input
+              id="multi-node-label"
+              :value="multiLabel.value"
+              :placeholder="multiLabel.mixed ? '（多样）' : '例如 12'"
+              autocomplete="off"
+              @input="updateMultiNodeText('label', $event)"
+              @focus="emit('field-focus')"
+              @blur="emit('field-blur')"
+            />
+            <label class="text-size" title="字号（地图坐标，随缩放变化）">
+              <span>字号</span>
+              <input
+                class="text-size-input"
+                type="number"
+                min="4"
+                max="96"
+                step="0.5"
+                :value="multiLabelSize.value"
+                :placeholder="multiLabelSize.mixed ? '多样' : ''"
+                @change="setMultiTextSize('label', $event)"
+                @focus="emit('field-focus')"
+                @blur="emit('field-blur')"
+              />
+            </label>
+            <button
+              type="button"
+              class="text-reset"
+              title="复位全部选中对象的文字位置"
+              @click="resetMultiTextPosition('label')"
+            >
+              ↺
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="multi-node-name">备注名称 <span>可选</span></label>
+          <div class="text-row">
+            <input
+              id="multi-node-name"
+              :value="multiName.value"
+              :placeholder="multiName.mixed ? '（多样）' : '例如 起点 / 港口'"
+              autocomplete="off"
+              @input="updateMultiNodeText('name', $event)"
+              @focus="emit('field-focus')"
+              @blur="emit('field-blur')"
+            />
+            <label class="text-size" title="字号（地图坐标，随缩放变化）">
+              <span>字号</span>
+              <input
+                class="text-size-input"
+                type="number"
+                min="4"
+                max="96"
+                step="0.5"
+                :value="multiNameSize.value"
+                :placeholder="multiNameSize.mixed ? '多样' : ''"
+                @change="setMultiTextSize('name', $event)"
+                @focus="emit('field-focus')"
+                @blur="emit('field-blur')"
+              />
+            </label>
+            <button
+              type="button"
+              class="text-reset"
+              title="复位全部选中对象的文字位置"
+              @click="resetMultiTextPosition('name')"
+            >
+              ↺
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="multi-node-region">区域 <span>可选</span></label>
+          <div class="text-row">
+            <input
+              id="multi-node-region"
+              :value="multiRegion.value"
+              :placeholder="multiRegion.mixed ? '（多样）' : '例如 北境'"
+              autocomplete="off"
+              @input="updateMultiNodeText('region', $event)"
+              @focus="emit('field-focus')"
+              @blur="emit('field-blur')"
+            />
+            <label class="text-size" title="字号（地图坐标，随缩放变化）">
+              <span>字号</span>
+              <input
+                class="text-size-input"
+                type="number"
+                min="4"
+                max="96"
+                step="0.5"
+                :value="multiRegionSize.value"
+                :placeholder="multiRegionSize.mixed ? '多样' : ''"
+                @change="setMultiTextSize('region', $event)"
+                @focus="emit('field-focus')"
+                @blur="emit('field-blur')"
+              />
+            </label>
+            <button
+              type="button"
+              class="text-reset"
+              title="复位全部选中对象的文字位置"
+              @click="resetMultiTextPosition('region')"
+            >
+              ↺
+            </button>
+          </div>
+        </div>
+
+        <p class="hint">
+          多选：文字、字号、复位都会统一作用于选中的
+          {{ selectedNodes.length }} 个几何体；留空会同时清空。
+        </p>
+      </template>
 
       <template v-if="!isMulti">
         <div class="field">
@@ -901,6 +1265,19 @@ function coord(value: number): string {
             滴管取色
           </button>
         </div>
+        <label class="size-item cap-size">
+          <span>边框粗细（地图坐标）</span>
+          <input
+            type="number"
+            min="0"
+            max="24"
+            step="0.5"
+            :value="primaryStrokeWidth"
+            @change="setStrokeWidth"
+            @focus="emit('field-focus')"
+            @blur="emit('field-blur')"
+          />
+        </label>
       </div>
 
       <div class="field">
@@ -917,7 +1294,7 @@ function coord(value: number): string {
         />
       </div>
 
-      <dl v-if="!isMulti" class="meta">
+      <dl v-if="!isMulti && !creating" class="meta">
         <div>
           <dt>稳定 ID</dt>
           <dd><code :title="primaryNode?.id">{{ primaryNode?.id }}</code></dd>
@@ -929,6 +1306,7 @@ function coord(value: number): string {
       </dl>
 
       <button
+        v-if="!creating"
         class="button danger block"
         type="button"
         @click="deleteSelected"
@@ -938,22 +1316,24 @@ function coord(value: number): string {
           （连同 {{ nodeConnectionCount }} 条连接）</template
         >
       </button>
-      <p class="hint center">删除后可用撤销恢复。</p>
+      <p v-if="!creating" class="hint center">删除后可用撤销恢复。</p>
     </template>
 
     <template v-else-if="selectedEdge">
       <header class="section-head">
         <div>
           <p class="eyebrow">
-            连接 · {{ selectedEdge.directed ? '有向' : '无向' }}
-            <template v-if="edgeCount > 1"> · 多选</template>
+            连线<template v-if="creatingEdge"> · 新建</template>
+            <template v-else> · {{ selectedEdge.directed ? '有向' : '无向' }}</template>
+            <template v-if="!creatingEdge && edgeCount > 1"> · 多选</template>
           </p>
-          <h2 v-if="edgeCount > 1">{{ edgeCount }} 条连接</h2>
-          <h2 v-else>{{ nodeLabel(edgeFrom) }} — {{ nodeLabel(edgeTo) }}</h2>
+          <h2 v-if="creatingEdge">设置下次新建连线的默认样式</h2>
+          <h2 v-else-if="edgeCount > 1">{{ edgeCount }} 条连接</h2>
+          <h2 v-else>{{ selectedEdgeTitle }}</h2>
         </div>
       </header>
 
-      <div v-if="edgeCount === 1" class="endpoints">
+      <div v-if="edgeCount === 1 && !creatingEdge" class="endpoints">
         <button
           v-if="edgeFrom"
           type="button"
@@ -977,6 +1357,24 @@ function coord(value: number): string {
         </button>
       </div>
 
+      <dl
+        v-if="edgeCount === 1 && !creatingEdge && selectedEdgeBranch"
+        class="meta branch-info"
+      >
+        <div>
+          <dt>来源</dt>
+          <dd>{{ selectedEdgeBranch.source }}</dd>
+        </div>
+        <div>
+          <dt>连接点</dt>
+          <dd>{{ selectedEdgeBranch.junction }}</dd>
+        </div>
+        <div>
+          <dt>目标</dt>
+          <dd>{{ selectedEdgeBranch.target }}</dd>
+        </div>
+      </dl>
+
       <p v-if="edgeCount > 1" class="hint">
         多选：下面的样式修改会应用到全部 {{ edgeCount }} 条连接。
       </p>
@@ -985,16 +1383,20 @@ function coord(value: number): string {
         <label>路线类型</label>
         <div class="segmented" role="group" aria-label="路线类型">
           <button
-            v-for="type in ROUTE_TYPES"
+            v-for="type in edgeRouteTypes"
             :key="type"
             type="button"
             :class="{ active: selectedEdge.route.type === type }"
             :aria-pressed="selectedEdge.route.type === type"
+            :disabled="type === 'polyline'"
             @click="setRoute('edge', type)"
           >
-            {{ ROUTE_LABELS[type] }}
+            {{ type === 'polyline' ? '多段线（现有）' : ROUTE_LABELS[type] }}
           </button>
         </div>
+        <p v-if="selectedEdge.route.type === 'polyline'" class="hint">
+          保留既有多段线路径；选择其他路线类型时才会转换。
+        </p>
         <p class="hint">{{ ROUTE_HINTS[selectedEdge.route.type] }}</p>
       </div>
 
@@ -1139,12 +1541,18 @@ function coord(value: number): string {
         v-if="selectedEdge.route.type !== 'straight'"
         type="button"
         class="button subtle block"
-        @click="emit('reset-route', 'edge', selection.edges)"
+        @click="
+          emit(
+            'reset-route',
+            'edge',
+            creatingEdge ? [selectedEdge.id] : selection.edges,
+          )
+        "
       >
         重置路线形状（{{ selectedEdge.route.points.length }} 个控制点）
       </button>
 
-      <dl class="meta">
+      <dl v-if="!creatingEdge" class="meta">
         <div>
           <dt>连接 ID</dt>
           <dd><code :title="selectedEdge.id">{{ selectedEdge.id }}</code></dd>
@@ -1156,6 +1564,7 @@ function coord(value: number): string {
       </dl>
 
       <button
+        v-if="!creatingEdge"
         class="button danger block"
         type="button"
         @click="
@@ -1166,19 +1575,42 @@ function coord(value: number): string {
       >
         {{ edgeCount > 1 ? `删除全部 ${edgeCount} 条连接` : '删除连接' }}
       </button>
-      <p class="hint center">删除后可用撤销恢复。</p>
+      <p v-if="!creatingEdge" class="hint center">删除后可用撤销恢复。</p>
     </template>
 
     <template v-else-if="selectedLine">
       <header class="section-head">
         <div>
           <p class="eyebrow">
-            线条<template v-if="lineCount > 1"> · 多选</template>
+            <template v-if="creatingLine">线条 · 新建</template>
+            <template v-else>
+              线条<template v-if="lineCount > 1"> · 多选</template>
+            </template>
           </p>
-          <h2 v-if="lineCount > 1">{{ lineCount }} 条线条</h2>
-          <h2 v-else>独立线条</h2>
+          <h2 v-if="creatingLine">新建线条属性</h2>
+          <h2 v-else-if="lineCount > 1">{{ lineCount }} 条线条</h2>
+          <h2 v-else>线条</h2>
         </div>
       </header>
+
+      <dl v-if="selectedLineBranch" class="meta branch-info">
+        <div>
+          <dt>来源</dt>
+          <dd>{{ selectedLineBranch.source }}</dd>
+        </div>
+        <div>
+          <dt>连接点</dt>
+          <dd>{{ selectedLineBranch.junction }}</dd>
+        </div>
+        <div>
+          <dt>目标</dt>
+          <dd>{{ selectedLineBranch.target }}</dd>
+        </div>
+        <div v-if="selectedLineBranch.direction">
+          <dt>方向</dt>
+          <dd>{{ selectedLineBranch.direction }}</dd>
+        </div>
+      </dl>
 
       <p v-if="lineCount > 1" class="hint">
         多选：下面的样式修改会应用到全部 {{ lineCount }} 条线条。
@@ -1271,16 +1703,23 @@ function coord(value: number): string {
         <label>路线类型</label>
         <div class="segmented" role="group" aria-label="线条路线类型">
           <button
-            v-for="type in ROUTE_TYPES"
+            v-for="type in lineRouteTypes"
             :key="type"
             type="button"
             :class="{ active: selectedLine.route.type === type }"
             :aria-pressed="selectedLine.route.type === type"
+            :disabled="type === 'polyline'"
             @click="setRoute('line', type)"
           >
-            {{ ROUTE_LABELS[type] }}
+            {{ type === 'polyline' && !creatingLine ? '多段线（现有）' : ROUTE_LABELS[type] }}
           </button>
         </div>
+        <p
+          v-if="!creatingLine && selectedLine.route.type === 'polyline'"
+          class="hint"
+        >
+          当前路线为多段线；选择下方类型可转换。
+        </p>
         <p class="hint">{{ ROUTE_HINTS[selectedLine.route.type] }}</p>
       </div>
 
@@ -1398,23 +1837,36 @@ function coord(value: number): string {
         v-if="selectedLine.route.type !== 'straight'"
         type="button"
         class="button subtle block"
-        @click="emit('reset-route', 'line', selection.lines)"
+        @click="
+          emit(
+            'reset-route',
+            'line',
+            creatingLine ? [selectedLine.id] : selection.lines,
+          )
+        "
       >
         重置路线形状（{{ selectedLine.route.points.length }} 个控制点）
       </button>
 
-      <dl class="meta">
+      <dl v-if="!creatingLine" class="meta">
         <div>
           <dt>起点</dt>
-          <dd>{{ coord(selectedLine.from.x) }}, {{ coord(selectedLine.from.y) }}</dd>
+          <dd v-if="selectedLinePoints">
+            {{ coord(selectedLinePoints.from.x) }}, {{ coord(selectedLinePoints.from.y) }}
+          </dd>
+          <dd v-else>—</dd>
         </div>
         <div>
           <dt>终点</dt>
-          <dd>{{ coord(selectedLine.to.x) }}, {{ coord(selectedLine.to.y) }}</dd>
+          <dd v-if="selectedLinePoints">
+            {{ coord(selectedLinePoints.to.x) }}, {{ coord(selectedLinePoints.to.y) }}
+          </dd>
+          <dd v-else>—</dd>
         </div>
       </dl>
 
       <button
+        v-if="!creatingLine"
         class="button danger block"
         type="button"
         @click="
@@ -1425,7 +1877,7 @@ function coord(value: number): string {
       >
         {{ lineCount > 1 ? `删除全部 ${lineCount} 条线条` : '删除线条' }}
       </button>
-      <p class="hint center">删除后可用撤销恢复。</p>
+      <p v-if="!creatingLine" class="hint center">删除后可用撤销恢复。</p>
     </template>
 
     <template v-else-if="selectedMeasurement">

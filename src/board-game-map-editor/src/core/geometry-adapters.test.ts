@@ -2,12 +2,20 @@ import { describe, expect, it } from 'vitest'
 import { createEmptyMap } from './document'
 import {
   adapterFor,
+  edgeBezierPoint,
+  edgeJunctionPoint,
   edgeRenderEndpoints,
   geometryRefForNode,
   geometryRefs,
+  nearestBezierT,
+  nearestLineBezierT,
+  resolveLineJunctionPoint,
+  selfLoopRoute,
   type GeometryRef,
 } from './geometry-adapters'
+import { bezierPoint } from './geometry'
 import { scaleSelection } from './selection-transform'
+import { freeEndpoint, nodeEndpoint } from './endpoints'
 
 function mapWithAllKinds() {
   const map = createEmptyMap('adapters')
@@ -29,13 +37,13 @@ function mapWithAllKinds() {
     { id: 'other', label: 'O', x: 200, y: 0 },
   ]
   map.edges = [
-    { id: 'edge', from: 'spot', to: 'other', route: { type: 'straight', points: [] } },
+    { id: 'edge', from: nodeEndpoint('spot'), to: nodeEndpoint('other'), route: { type: 'straight', points: [] } },
   ]
   map.lines = [
     {
       id: 'line',
-      from: { x: 0, y: 200 },
-      to: { x: 100, y: 200 },
+      from: freeEndpoint({ x: 0, y: 200 }),
+      to: freeEndpoint({ x: 100, y: 200 }),
       route: { type: 'straight', points: [] },
     },
   ]
@@ -181,8 +189,8 @@ describe('geometry adapters', () => {
       ],
     })
     expect(map.lines[0]).toMatchObject({
-      from: { x: 10, y: 220 },
-      to: { x: 110, y: 220 },
+      from: freeEndpoint({ x: 10, y: 220 }),
+      to: freeEndpoint({ x: 110, y: 220 }),
     })
     expect(map.edges[0].route.points).toEqual([])
   })
@@ -193,20 +201,107 @@ describe('geometry adapters', () => {
     const spot = { id: 'spot', label: 'S', x: 300, y: 50, width: 40, height: 40 }
     map.nodes = [area, spot]
     map.edges = [
-      { id: 'e', from: 'area', to: 'spot', route: { type: 'straight', points: [] } },
+      { id: 'e', from: nodeEndpoint('area'), to: nodeEndpoint('spot'), route: { type: 'straight', points: [] } },
     ]
-    const endpoints = edgeRenderEndpoints(map.edges[0], area, spot)
+    const endpoints = edgeRenderEndpoints(map, map.edges[0])
     expect(endpoints).toBeTruthy()
     // area 为 0..100 的正方形，spot 在右侧：边应从 (100, 50) 附近出发。
     expect(endpoints?.start.x).toBeCloseTo(100, 6)
     expect(endpoints?.start.y).toBeCloseTo(50, 6)
   })
 
-  it('uses synthesized loop controls for self-loop bounds and snapping', () => {
-    const map = createEmptyMap('self loop')
+  it('resolves bezier branch points by curve parameter t', () => {
+    const map = createEmptyMap('bezier t')
+    const from = { id: 'a', label: 'A', x: 0, y: 0, width: 0, height: 0 }
+    const to = { id: 'b', label: 'B', x: 200, y: 0, width: 0, height: 0 }
+    map.nodes = [from, to]
+    const edge = {
+      id: 'curve',
+      from: nodeEndpoint('a'),
+      to: nodeEndpoint('b'),
+      route: {
+        type: 'bezier' as const,
+        points: [
+          { x: 50, y: 100 },
+          { x: 150, y: 100 },
+        ],
+      },
+    }
+    map.edges = [edge]
+    const frame = edgeRenderEndpoints(map, edge)
+    if (!frame) throw new Error('frame missing')
+    const point = edgeBezierPoint(frame, edge, 0.5)
+    expect(point).toBeTruthy()
+    expect(point?.x).toBeCloseTo(100, 6)
+    expect(point?.y).toBeCloseTo(75, 6)
+    expect(nearestBezierT(map, edge, { x: 100, y: 75 })).toBeCloseTo(
+      0.5,
+      2,
+    )
+    expect(
+      edgeJunctionPoint(map, edge, { pointIdx: 0, t: 0.5 }),
+    ).toEqual(point)
+  })
+
+  it('finds bezier line parameters with the same precision as edges', () => {
+    const map = createEmptyMap('line bezier')
+    const line = {
+      id: 'l',
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 200, y: 0 }),
+      route: {
+        type: 'bezier' as const,
+        points: [
+          { x: 60, y: 100 },
+          { x: 140, y: 100 },
+        ],
+      },
+    }
+    map.lines = [line]
+    const mid = nearestLineBezierT(map, line, { x: 100, y: 75 })
+    expect(mid).not.toBeNull()
+    expect(mid).toBeCloseTo(0.5, 2)
+    const junction = { id: 'j', pointIdx: 0, t: mid! }
+    const point = resolveLineJunctionPoint(map, line, junction)
+    expect(point?.x).toBeCloseTo(100, 1)
+    expect(point?.y).toBeCloseTo(75, 1)
+  })
+
+  it('resolves bezier junctions on the rendered (clipped) curve', () => {
+    const map = createEmptyMap('bezier clipped')
+    map.nodes = [
+      { id: 'a', label: 'A', x: 0, y: 0, width: 120, height: 80 },
+      { id: 'b', label: 'B', x: 300, y: 0, width: 120, height: 80 },
+    ]
+    const edge = {
+      id: 'curve',
+      from: nodeEndpoint('a'),
+      to: nodeEndpoint('b'),
+      route: {
+        type: 'bezier' as const,
+        points: [
+          { x: 80, y: 120 },
+          { x: 220, y: 120 },
+        ],
+      },
+      junctions: [{ id: 'j', pointIdx: 0, t: 0.4 }],
+    }
+    map.edges = [edge]
+    const frame = edgeRenderEndpoints(map, edge)
+    if (!frame) throw new Error('frame missing')
+    const sampled = edgeBezierPoint(frame, edge, 0.4)
+    expect(edgeJunctionPoint(map, edge, { pointIdx: 0, t: 0.4 })).toEqual(sampled)
+    // 端点被裁剪到节点边界，因此结果不等于「节点中心 + 控制点」的未裁剪曲线。
+    expect(sampled?.x).not.toBeCloseTo(
+      bezierPoint({ x: 0, y: 0 }, edge.route.points[0], edge.route.points[1], { x: 300, y: 0 }, 0.4).x,
+      3,
+    )
+  })
+
+  it('uses synthesized loop controls for self-loop bounds and snapping', () => {    const map = createEmptyMap('self loop')
     map.nodes = [{ id: 'n', label: 'N', x: 0, y: 0, width: 40, height: 40 }]
     map.edges = [
-      { id: 'loop', from: 'n', to: 'n', route: { type: 'straight', points: [] } },
+      { id: 'loop', from: nodeEndpoint('n'), to: nodeEndpoint('n'), route: { type: 'straight', points: [] } },
     ]
     const ref = geometryRefs(map).find(
       (item): item is Extract<GeometryRef, { kind: 'edge-route' }> =>
@@ -225,6 +320,36 @@ describe('geometry adapters', () => {
     expect(targets.some((target) => target.kind === 'corner')).toBe(false)
   })
 
+  it('uses rendered loop geometry for self-loop bezier branch points', () => {
+    const map = createEmptyMap('self loop t')
+    const node = { id: 'n', label: 'N', x: 0, y: 0, width: 40, height: 40 }
+    map.nodes = [node]
+    const edge = {
+      id: 'loop',
+      from: nodeEndpoint('n'),
+      to: nodeEndpoint('n'),
+      route: {
+        type: 'bezier' as const,
+        points: [
+          { x: 0, y: 0 },
+          { x: 0, y: 0 },
+        ],
+      },
+    }
+    map.edges = [edge]
+    const loop = selfLoopRoute(node)
+    const expected = bezierPoint(
+      loop.start,
+      loop.controls[0],
+      loop.controls[1],
+      loop.end,
+      0.5,
+    )
+    const loopFrame = edgeRenderEndpoints(map, edge)
+    if (!loopFrame) throw new Error('frame missing')
+    expect(edgeBezierPoint(loopFrame, edge, 0.5)).toEqual(expected)
+  })
+
   it('rotates line routes and edge route points through the adapter', () => {
     const map = createEmptyMap('rotate routes')
     map.nodes = [
@@ -234,16 +359,16 @@ describe('geometry adapters', () => {
     map.lines = [
       {
         id: 'l',
-        from: { x: 0, y: 0 },
-        to: { x: 200, y: 0 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 200, y: 0 }),
         route: { type: 'polyline', points: [{ x: 100, y: 60 }] },
       },
     ]
     map.edges = [
       {
         id: 'e',
-        from: 'a',
-        to: 'b',
+        from: nodeEndpoint('a'),
+        to: nodeEndpoint('b'),
         route: { type: 'polyline', points: [{ x: 100, y: 60 }] },
       },
     ]
@@ -259,8 +384,9 @@ describe('geometry adapters', () => {
     if (!lineRef || !edgeRef) return
     adapterFor(lineRef).rotate?.(lineRef, 90, { x: 0, y: 0 })
     adapterFor(edgeRef).rotate?.(edgeRef, 90, { x: 0, y: 0 })
-    expect(map.lines[0].to.x).toBeCloseTo(0, 6)
-    expect(map.lines[0].to.y).toBeCloseTo(200, 6)
+    if (map.lines[0].to.kind !== 'free') throw new Error('expected free endpoint')
+    expect(map.lines[0].to.point.x).toBeCloseTo(0, 6)
+    expect(map.lines[0].to.point.y).toBeCloseTo(200, 6)
     expect(map.lines[0].route.points[0].x).toBeCloseTo(-60, 6)
     expect(map.lines[0].route.points[0].y).toBeCloseTo(100, 6)
     expect(map.edges[0].route.points[0].x).toBeCloseTo(-60, 6)
@@ -323,8 +449,8 @@ describe('geometry adapters', () => {
     map.lines = [
       {
         id: 'l',
-        from: { x: 0, y: 0 },
-        to: { x: 100, y: 0 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 100, y: 0 }),
         route: { type: 'straight', points: [] },
         textStyle: { fontSize: 12, offset: { x: 4, y: 2 } },
         labels: [{ text: 'a', fontSize: 12, offset: { x: 1, y: 2 } }],

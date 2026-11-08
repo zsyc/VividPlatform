@@ -197,6 +197,23 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 | P57 | 产品决策落地：组变换纳入两端都选中的内部连线；组缩放只改几何，标签偏移随变换但字号/线宽/箭头不变；面节点 `x/y` 改为面内拓扑代表点，顶点编辑后仅在跑出面外时重算 | `core/selection-transform.ts`、`core/geometry-adapters.ts`、`core/geometry.ts` 的 `polygonRepresentativePoint`、`App.createAreaNode` | `selection-transform.test.ts`、`geometry.test.ts`、`geometry-adapters.test.ts`；凹面代表点在面内 |
 | P58 | 审计 bug 修复：面节点分支端点走真实边界、自环走适配器边界、line/area 模式首点优先落点、拖拽取消恢复快照、线条端点拖动排除自身路径 | `App.nodeAttachmentPoint` / `cancelDrag`、`MapCanvas` 的取点与 `resolveSnap`、`core/geometry-adapters.ts` 自环端点 | 单元与 headless 回归；面内起笔、取消拖拽、端点拖动不吸自身 |
 | P59 | 复检收口：组变换/单对象/控制点手柄全部限制在 select 模式；文字与测量覆盖层在 line/area 模式下让位取点；自环渲染、bounds、prefilter、吸附、旋转中心共用 `selfLoopRoute`，且合成控制点不作为可吸附角点 | `MapCanvas` 的 `selectedGroupResize` / `lineControlHandles` / `onTextDown` / `onMeasurement*Down`、`core/geometry-adapters.ts` | `geometry-adapters.test.ts` 自环 bounds/吸附；headless 文字与测量标签落点回归 |
+| P60 | 路径操作入口分流：连线的「插点 / 分支」只在连接模式出现，编辑状态不再显示；裸线条仍在选择/线条编辑页保留。连接预览吸附到目标节点真实边界；连接模式左键拖动改为平移画布，原地单击仍取消起点 | `MapCanvas.updateInsertPointPreview` / `branchAnchor` / `connectPreview` / `onBackgroundDown` / `completeDrag`、`App` 的 `selectEdgeForPath` | headless：编辑模式无连线操作条、连接模式有操作条；预览吸附、左键平移回归 |
+| P61 | 贝塞尔连线分支：新增 `MapEdgeJunction.t`（0–1 曲线参数），分支点固定在曲线上；插点入口对贝塞尔隐藏。IO、拓扑排序、分支起点同步都按 t 解析 | `types/map.ts`、`core/geometry-adapters.ts` 的 `edgeBezierPoint` / `nearestBezierT` / `edgeJunctionPoint`、`core/topology.ts`、`core/io.ts`、`App.branchAtPath` / `startBranch` / `createLine` / `junctionPoint` | `geometry-adapters.test.ts`、`io.test.ts`、`topology.test.ts`；headless：贝塞尔曲线分支写入 t 并生成分支线 |
+| P62 | 新建节点默认属性前置：编辑模式未选中时右侧直接显示完整节点字段（编号/名称/区域/形状/尺寸/颜色/边框/字号），修改后应用到下一次空白新建；创建后清空文字内容、保留视觉默认值 | `App.newNodeDraft` / `creatingNode` / `addNodeAt` 及各默认字段处理器、`InspectorPanel.creating` / `draftNode` | headless：未选中显示默认属性、设置形状/尺寸后新建节点生效 |
+| P63 | 底图导出无损：四角未调整时直接使用原文件字节；照片校正输出 PNG；zip 以 STORE 写入底图，避免二次压缩 | `PhotoRegisterDialog.defaultPoints` / `isFullFrame` / `onApply`、`core/archive.ts` | `archive.test.ts` 原始字节一致；headless：原图导入→导出 zip 字节与源文件相同 |
+| P64 | 新建默认属性跟随当前工具：几何显示完整节点字段，线条显示路线/文字/装饰/线型/颜色/粗细/透明度，面显示编号/名称/区域/颜色/透明度/边框；新建时分别套用对应草稿。进入线条/面工具会清空旧选择，确保默认面板可见 | `App.newNodeDraft` / `newLineDraft` / `newAreaDraft` / `creatingKind` / `createLine` / `createAreaNode`、`InspectorPanel.creatingKind` | headless：线条默认颜色/粗细、面默认透明度应用到新对象 |
+| P65 | 选中连线/线条时不再用强调色覆盖实际描边；选中态由外侧虚线轮廓表达，颜色修改立即显示 | `MapCanvas` 的 `.edge-line` / `.line-body` 样式、`selectedPathOutlines` | headless：选中状态改色后 computed stroke 立即等于新颜色 |
+| P66 | 新建默认值持久化：几何/线条/面除文字外的属性全部写入 `bgme.new-object-defaults.v1`，刷新后恢复；节点记形状/尺寸/边数/颜色/透明度/边框，面记颜色/透明度/边框，线条记路线/圆角/装饰/线型/颜色/粗细/透明度。编辑已有对象时也会把这些非文字属性回写到对应草稿。文字内容与文字样式不持久化 | `core/storage.ts` 的 `loadStoredNewDefaults` / `saveStoredNewDefaults`、`App.persistNewDefaults` / `rememberNodeDefaultsFrom` / `rememberLineDefaultsFrom` 及各默认字段处理器 | `storage.test.ts` 往返与非法值丢弃；headless：编辑已有节点/线条/面后新建对象沿用属性，刷新后默认值保留、文字清空 |
+| P67 | 节点/面选中态不再覆盖实际填充与描边：隐藏边框、填充色、边框色在选中/悬停时仍按对象属性显示，选中提示只由外接选择环承担 | `MapCanvas` 的 `.node .node-body` 样式、`node-selection-ring` / `area-selection-ring` | headless：新建隐藏边框节点选中时 computed stroke 为 none；新面选中时 fill/stroke 等于默认值 |
+| P68 | 节点/面新增边框粗细 `strokeWidth`（地图坐标，0–24，默认 2）：Inspector 可编辑，渲染按缩放换算为屏幕描边；默认值持久化并支持编辑已有对象后新建沿用 | `types/map.ts`、`core/io.ts`、`core/storage.ts`、`MapCanvas.nodeStyle`、`App.setNodeStrokeWidth` / `rememberNodeDefaultsFrom`、`InspectorPanel` 边框区 | `io.test.ts`、`storage.test.ts`；headless：节点/面边框粗细应用、连续新建沿用 |
+| P69 | 多选几何体统一编辑文字：显示编号 / 备注 / 区域三项及字号；文字全部相同显示共同值，有差异显示「（多样）」并留空，全空留空；字号相同显示共同值，不同显示「多样」；输入后统一写入所有选中几何体，清空也统一清空，复位文字位置也统一作用于全部对象，整次操作记为一步撤销 | `InspectorPanel.multiNodeText` / `multiNodeTextSize` / `updateMultiNodeText` / `setMultiTextSize` / `resetMultiTextPosition`、`App.resetNodeTextPositions` + 既有 field-focus/blur 分组 | headless：多选共同值/多样占位、统一填写、字号统一修改、复位整体撤销、统一清空 |
+| P70 | 连线默认属性：连接模式未选起点时显示连线默认面板，记住路线类型/圆角/颜色/粗细/线型/透明度/方向/端点装饰/箭头；编辑已有连线也会回写，新建连线套用并刷新后保留 | `App.newEdgeDraft` / `rememberEdgeDefaultsFrom` / `connectNode` / `setConnectDirected`、`InspectorPanel` 连线新建分支、`core/storage.ts` | `storage.test.ts`；headless：默认值创建、编辑已有连线后新建沿用、刷新保留 |
+| P71 | 连线分支继承主连线样式：新建分支时复制颜色、粗细、线型、透明度、起止装饰、箭头样式/大小；MapEdge 与 MapLine 类型不同，只复制共有视觉字段，不复制文字、拓扑和方向；分支自身路线由用户绘制 | `App.branchStyleDefaults` / `createLine` | headless：红色/7 粗细/虚线/半透明/箭头的连线创建分支后样式一致，分支无文字 |
+| P72 | 分支起点可拖动：裸线条分支拖动起点时同步移动源线条拐点；连线分支拖动起点时移动源路线点（贝塞尔则重算 t），Junction / 分支起点一起跟随，不再留下孤立拐点 | `App.moveLineEndpoint`、`syncBranchesForSource` / `syncEdgeJunctionBranches`、`nearestBezierT` | headless：线条/连线分支拖动后源拐点与分支起点一致 |
+| P73 | 复检收口：多选连线/线条改路线仍作用于全部选中对象；边框粗细空值/非法输入忽略；改已有线条/连线圆角只回写默认圆角，不覆盖默认路线类型 | `InspectorPanel.setRoute` / `reset-route` 模板 / `setStrokeWidth`、`App.rememberLineCornerRadius` / `rememberEdgeCornerRadius` | `multi-edge-route.js`、`corner-default.js`、`edge-defaults.js`；headless 回归 |
+| P74 | 连接模式从既有分支继续连线：点击分支线时使用其绑定的目标节点作为起点；空白处右键单击（未拖成框选、无绘制草稿）回到几何编辑模式 | `MapCanvas.onLineDown` / `completeDrag` 的 `enter-edit`、`App.connectFromLine` / `enterGeometryEdit` | headless：从分支末端节点继续连线；line 模式空白右键切回几何模式 |
+| P75 | 分支界面与 Junction：属性栏区分「连线分支 / 线条分支 / 独立线条」并显示来源、连接点、目标；Junction 作为吸附类型，裸线条/连线可吸附；同位置再建分支复用已有 Junction；现有 Junction 标记放大并按来源线条颜色取反 | `InspectorPanel.selectedLineBranch`、`core/snap.ts` 的 `junctionSnapTargets` / `SnapKind`、`App.branchAtPath` 复用、`MapCanvas.topologyJunctions` | `snap.test.ts`；headless：分支/独立线条标识、Junction 反色放大、同一 Junction 挂多条分支 |
+| P76 | Junction 可直接作为分支起点：连接模式下点击 Junction 标记开始画分支；分支完成或取消后回到发起时的模式（连接模式发起则回连接模式），不再停留在线条编辑模式 | `MapCanvas.onJunctionDown` / `topologyJunctions` 的 interactive、`App.startBranchAtJunction` / `startBranchAtLinePoint` / `branchReturnMode` / `restoreBranchReturnMode` | headless：点 Junction 建分支并复用、完成/取消后连接模式保持与不残留线条 |
 
 手工回归步骤：
 
@@ -221,3 +238,48 @@ S1 的已知阶段性缺陷（契约允许）：area 渲染在 nodes 分组内�
 | V5-06 | 分支完成时必须绑定有效节点或 Junction：未绑定时不写文档，保留绘制草稿并提示；Junction 只在分支落地时创建，取消绘制不会留下空 Junction | `App.createLine` / `findBranchTarget` / `abortBranchDraft` | headless：未吸附时线条数不变 |
 | V5-07 | 删除路线点、删除连线、删除目标节点/连线时级联删除分支线条和记录，不留悬空引用；插入路线点时同步平移 `pointIdx` | `App.removeEdgeJunctionAt` / `deleteEdge` / `deleteNodes` / `deleteSelection` / `insertPathPoint` | headless：删除目标节点后 junction 与分支线条一起消失 |
 | V5-08 | Profile 版本升到 2，拓扑快照增加 `directed` 与 Junction 目标；旧 Profile 不做兼容 | `types/candidate.ts`、`core/profile.ts`、`types/topology.ts` | `profile.test.ts` |
+
+## 11. schema v6（分域拓扑）
+
+v5 的全部条款作废，以下为当前契约。
+
+| 编号 | 契约 | 实现位置 | 验证 |
+|---|---|---|---|
+| V6-01 | `schemaVersion` 升到 6；只接受 6，v5 文件直接拒绝，旧本地 key 不覆盖不删除 | `types/map.ts`、`core/io.ts`、`core/storage.ts` | `io.test.ts`、`storage.test.ts`、`document.test.ts` |
+| V6-02 | `MapEdge.from/to` 是 `MapEdgeEndpoint`：`{kind:'node',nodeId}` 或 `{kind:'edge-junction',edgeId,junctionId}` | `types/map.ts`、`core/io.ts` | `io.test.ts` |
+| V6-03 | `MapLine.from/to` 是 `MapLineEndpoint`：`free` / `node`（视觉锚定） / `line-junction`；线条不参与游戏拓扑 | `types/map.ts`、`core/topology.ts` | `topology.test.ts` |
+| V6-04 | 两域严格隔离：连线端点不得引用线条连接点，线条端点不得引用连线连接点；`MapNode` 是唯一共享锚点 | `core/io.ts`、`core/validation.ts` | `io.test.ts`（两个方向的跨域引用都被拒绝） |
+| V6-05 | 删除 `MapEdgeBranch` 与 `junctions[].branches`；连线分支 = 引用同一 Junction 的独立 `MapEdge`；多条连线可共享一个 Junction | `types/map.ts`、`App.finishLine` | `topology.test.ts`（共享 Junction 的 `edgeIds`） |
+| V6-06 | 拓扑只从 `MapNode` + `MapEdge` 派生，按 Junction 拆段；线条与线条连接点一律不进图 | `core/topology.ts` | `topology.test.ts` |
+| V6-07 | Junction 坐标只由 owner 路线解析；端点解析、owner 路线与 Junction 定位形成独立依赖图，成环即拒绝（拓扑环允许） | `core/anchor-dependencies.ts`、`core/io.ts`、`core/validation.ts` | `anchor-dependencies.test.ts` |
+| V6-08 | 方向 = `directed` + 端点顺序；箭头等装饰不参与连接身份；反转时 `pointIdx → n-1-i`、`t → 1-t` | `core/document.ts` | `document.test.ts` |
+| V6-09 | 删除：引用已消失 Junction 的连线级联删除；删单条引用不删共享 Junction；删线条 Junction 时依赖线条端点退回自由坐标 | `core/document.ts`、`App.pruneDependents` | `document.test.ts` |
+| V6-10 | Profile 版本升到 3；`topology` 只作快照，导入时从 map 重派生并比对，不一致拒绝 | `core/profile.ts`、`types/candidate.ts` | `profile.test.ts` |
+| V6-11 | 线条端点可持久化锚定 `MapNode`：节点移动时跟随，但不产生拓扑连通，也不消除孤立节点告警 | `core/geometry-adapters.ts`、`App.moveLineEndpoint` | `topology.test.ts`、`document.test.ts` |
+| V6-12 | 两域锚点能力一致：折线/正交用 `pointIdx`，贝塞尔用曲线参数 `t`；贝塞尔线条同样可建连接点并可拖动调整 `t` | `core/geometry-adapters.nearestLineBezierT`、`App.branchAtPath`、`App.moveLineEndpoint` | `geometry-adapters.test.ts` |
+| V6-13 | 选择模式下可直接拖动连线/线条的 Junction：折线/正交移动对应路线点，贝塞尔修改 `t`；一次拖动一步撤销 | `MapCanvas` 的 `junction-drag-*`、`App.moveJunctionAnchor` | 手动：拖折线连接点、拖贝塞尔连接点、撤销 |
+| V6-14 | 选择模式下空白处右键单击取消选择；右键拖动仍是框选 | `MapCanvas.completeDrag` 的 marquee 分支 | 手动：选中对象后空白右键单击 |
+| V6-15 | 新线条起点落在另一条线条上时，交点自动物化为源线条的 Junction；附近已有 Junction 复用，不重复建 | `core/anchors.materializeLineJunction`、`App.createLine` | `anchors.test.ts`（插入路线点 / 复用 / 贝塞尔 t） |
+| V6-16 | 连接模式下从节点连线，落点在另一条连线上时投影并物化 Junction，再建立连通 | `core/anchors.materializeEdgeJunction`、`App.connectAtPoint`、`MapCanvas.onEdgeDown` | `anchors.test.ts`、手动：节点→连线中段 |
+| V6-17 | 界面不再区分「分支」：连线分支显示为连线，线条分支显示为线条，按钮与提示同步 | `InspectorPanel`、`App` toast / 草稿按钮 | 手动：Inspector 标题与草稿按钮文案 |
+| V6-18 | 锚点命中测试按真实路径：贝塞尔用曲线采样，不用控制多边形 | `core/anchors.ts` `bezierVertices` | `anchors.test.ts`「anchors a bezier line by curve parameter」 |
+| V6-19 | 界面不暴露内部 ID：Junction 用所属路线的节点名描述，序号显示为「第 N 个」 | `InspectorPanel.describeEdgeEndpoint` / `junctionOrdinal` / `selectedEdgeTitle` | 手动：选中连线分支，标题为「A — B → C」，来源与连接点均无 ID |
+| V6-20 | 分支连线的方向与来源连线一致（`directed` 与箭头同进同出），不存在「无向但有箭头」的状态 | `App.createLine` 分支分支 | 手动：从有向/无向连线各建一条分支，检查属性栏与箭头一致 |
+| V6-21 | 连接模式全程参与吸附：悬停时预览吸附到节点/连线；落点优先吸附节点，其次落在连线上并物化 Junction；线条（跨域）不吸附 | `MapCanvas.applyPointerMove` / `completeDrag` connect 分支、`App.connectAtPoint` | 手动：节点→节点、节点→连线（不精确命中）、节点→空白三种落点；`anchors.test.ts` 覆盖连线落点物化 |
+| V6-22 | 连线标题只用「—」；Junction 端点用括号包裹所属连线，标题内不得出现表示方向的箭头 | `InspectorPanel.selectedEdgeTitle` | 手动：节点→连线中段，标题为 `19 —（20 — 18）` |
+
+## 12. schema v7（吸附定位、多段路线与绘制辅助）
+
+v7 是不兼容的干净数据模型；不迁移 v6 JSON、自动存档或 Profile。旧数据必须保留原文且不得被新格式覆盖。
+
+| 编号 | 契约 | 实现位置 | 验证 |
+|---|---|---|---|
+| V7-01 | 连接模式下连线仅显示「分支」；编辑模式下连线显示「插点 / 分支」；编辑模式发起分支后切到连接模式，完成或取消均停留连接模式 | `MapCanvas` 路径操作入口、`App` 分支模式状态 | 手动：两种模式检查操作项；发起分支后分别完成/取消 |
+| V7-02 | 贝塞尔连线插点通过保形分割增加锚点；曲线几何、已有分支锚点与拓扑保持不变 | `core/geometry.ts` 贝塞尔分割、`App.insertPathPoint`、Junction 参数重映射 | `geometry.test.ts` / `topology.test.ts`：分割前后采样几何与分支坐标一致 |
+| V7-03 | 线条端点/拐点吸附只辅助定位，落下后保存为普通坐标；移动节点或路径不带动线条，避免视觉吸附被误读为功能连接。显式线条分支仍按既有 Line Junction 关系工作 | `App.moveLineEndpoint`、线条创建吸附 | `anchors.test.ts` / `geometry-adapters.test.ts`；手动：端点/拐点吸附后移动目标，线条坐标保持不变；拓扑不变 |
+| V7-04 | 画布左键拖拽始终平移；新建线条右侧只提供多段线/贝塞尔，编辑线条只提供直线/正交/贝塞尔。贝塞尔首点后直接点击放置第二点；每个后续锚点落下后，悬浮控制柄调整刚建立段的曲率，再次点击确认后进入下一锚点；各段独立，不自动平滑连接处 | `InspectorPanel` 路线选项、`App` 绘制草稿状态、`MapCanvas` 指针/预览 | 手动：空白处/已有几何上左键拖动画布；分别检查新建与编辑路线选项；贝塞尔首点→第二点→调柄→确认→下一点、拐角、取消、撤销/重做 |
+| V7-05 | 线条绘制期间，最近的水平/垂直几何对齐显示连接实际匹配特征点的短辅助线并吸附；参考节点顶点/中心、线条/连线端点与拐点、当前草稿点；Ctrl 仅取消吸附而保留成对提示 | `core/alignment.ts`、`MapCanvas` 草稿预览 | `alignment.test.ts`：轴向独立选取、匹配特征点配对、阈值、排除当前路径；手动：辅助线只连接参与匹配的两个点，缩放/Ctrl/草稿自参考 |
+| V7-06 | 拖动节点时，仅节点顶点与中心作为移动侧特征；其他节点仅顶点与中心作为目标，路径端点/拐点也可作目标；水平/垂直辅助线按屏幕像素阈值吸附，Ctrl 仅取消吸附 | `core/alignment.ts`、`MapCanvas` node drag、`App.moveNode` | `alignment.test.ts`：circle/ellipse 四极点、polygon 顶点、中心、路径特征；手动：多形状拖动、缩放、Ctrl |
+| V7-07 | 编辑多段贝塞尔时，每段只显示一个曲线外侧控制点；拖动只改变该段曲率，不联动相邻段；两段连接处不自动平滑。底层 cubic 路线格式保持不变 | `core/geometry.ts` 单控制点↔cubic 控制点适配、`MapCanvas` 线条/连线控制柄、`App.moveLineControlPoint` / `moveControlPoint` | `geometry.test.ts`：cubic/单控制点映射与单段更新；`validation.test.ts`「accepts valid multi-segment cubic routes」；手动：多段曲线每段仅一个外侧柄，独立调整两段并确认接点不自动联动 |
+| V7-08 | 新建连线的路线选项仅直线/正交/贝塞尔；编辑时同样优先提供这三种。已有多段线连线必须保留并明确显示当前类型，不自动转换；只有用户选另一类型时才转换。连线仍按起点/终点节点创建并立即建立拓扑，不改成线条式自由绘制 | `App` 新建连线默认类型、`InspectorPanel` edge route options、`App.connectNode` | `validation.test.ts` / `document.test.ts`；手动：检查新建选项；完成节点连接即建立拓扑；打开旧多段线连线确认类型可见、路径不变，显式切换后才转换；检查分支创建 |
+| V7-09 | 多段贝塞尔每个内部锚点（route point 索引 2、5、8…）显示为方形且可拖动；拖动锚点时该锚点及两侧相邻 cubic 控制点同量平移，只影响邻接段，不联动控制手柄方向、不自动平滑。线条与连线都支持 | `core/geometry.ts` 内锚点平移 helper、`MapCanvas` 贝塞尔锚点 overlay、`App` 锚点拖动事务 | `geometry.test.ts`：只移动锚点与相邻两控制点，其他段不变；手动：线条/连线多段 Bézier 中间方形锚点可见可拖，分支连接点、撤销/重做、导入导出保持正确 |

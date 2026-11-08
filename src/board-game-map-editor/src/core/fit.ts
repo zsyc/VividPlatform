@@ -51,7 +51,6 @@ export function mapContentBounds(
   background: BackgroundImage | null,
 ): Bounds | null {
   const bounds = emptyBounds()
-  const nodeById = new Map(map.nodes.map((node) => [node.id, node]))
   let hasContent = false
 
   for (const node of map.nodes) {
@@ -63,10 +62,7 @@ export function mapContentBounds(
   }
 
   for (const edge of map.edges) {
-    const from = nodeById.get(edge.from)
-    const to = nodeById.get(edge.to)
-    if (!from || !to) continue
-    const ref = { kind: 'edge-route' as const, edge, from, to }
+    const ref = { kind: 'edge-route' as const, edge, map }
     const next = adapterFor(ref).bounds(ref)
     if (!next) continue
     includeBounds(bounds, next)
@@ -74,7 +70,7 @@ export function mapContentBounds(
   }
 
   for (const line of map.lines) {
-    const ref = { kind: 'line-route' as const, line }
+    const ref = { kind: 'line-route' as const, line, map }
     const next = adapterFor(ref).bounds(ref)
     if (!next) continue
     includeBounds(bounds, next)

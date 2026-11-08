@@ -9,6 +9,7 @@ import {
   snapLabel,
   snapPoint,
 } from './snap'
+import { freeEndpoint, nodeEndpoint } from './endpoints'
 
 function node(id: string, patch: Partial<MapNode> = {}): MapNode {
   return { id, label: id, x: 0, y: 0, width: 40, height: 40, ...patch }
@@ -19,7 +20,12 @@ function mapOf(patch: Partial<BoardMap>): BoardMap {
 }
 
 function edge(id: string, from: string, to: string): MapEdge {
-  return { id, from, to, route: { type: 'straight', points: [] } }
+  return {
+    id,
+    from: nodeEndpoint(from),
+    to: nodeEndpoint(to),
+    route: { type: 'straight', points: [] },
+  }
 }
 
 describe('closestPointOnSegment', () => {
@@ -46,7 +52,7 @@ describe('nodeVertices', () => {
     expect(nodeVertices(node('a', { shape: 'triangle' }))).toHaveLength(3)
   })
 
-  it('has no vertices for circle/ellipse', () => {
+  it('has no regular snap vertices for circle/ellipse', () => {
     expect(nodeVertices(node('a', { shape: 'circle' }))).toEqual([])
     expect(nodeVertices(node('a', { shape: 'ellipse' }))).toEqual([])
   })
@@ -166,8 +172,8 @@ describe('snapPoint on paths', () => {
   it('snaps to a polyline segment', () => {
     const line: MapLine = {
       id: 'l1',
-      from: { x: 0, y: 0 },
-      to: { x: 100, y: 0 },
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 100, y: 0 }),
       route: { type: 'polyline', points: [{ x: 50, y: 40 }] },
     }
     const result = snapPoint(
@@ -185,8 +191,8 @@ describe('snapPoint on paths', () => {
   it('snaps to a bezier curve', () => {
     const line: MapLine = {
       id: 'l1',
-      from: { x: 0, y: 0 },
-      to: { x: 100, y: 0 },
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 100, y: 0 }),
       route: {
         type: 'bezier',
         points: [
@@ -236,17 +242,62 @@ describe('snapPoint boundaries', () => {
       'vertex',
       'center',
       'endpoint',
+      'junction',
       'corner',
       'outline',
       'edge',
     ])
   })
 
+  it('snaps to an existing edge junction with higher priority than the path', () => {
+    const map = mapOf({
+      nodes: [node('a', { x: 0, y: 0 }), node('b', { x: 200, y: 0 })],
+      edges: [
+        {
+          id: 'e',
+          from: nodeEndpoint('a'),
+          to: nodeEndpoint('b'),
+          route: { type: 'polyline', points: [{ x: 100, y: 0 }] },
+          junctions: [
+            {
+              id: 'j',
+              pointIdx: 0,
+            },
+          ],
+        },
+      ],
+    })
+    const result = snapPoint(map, { x: 108, y: 2 }, { radius: 20 })
+    expect(result?.kind).toBe('junction')
+    expect(result?.point).toEqual({ x: 100, y: 0 })
+    expect(result?.targetId).toBe('edge:e:j')
+  })
+
+  it('can exclude a junction from snapping', () => {
+    const map = mapOf({
+      nodes: [node('a', { x: 0, y: 0 }), node('b', { x: 200, y: 0 })],
+      edges: [
+        {
+          id: 'e',
+          from: nodeEndpoint('a'),
+          to: nodeEndpoint('b'),
+          route: { type: 'polyline', points: [{ x: 100, y: 0 }] },
+          junctions: [{ id: 'j', pointIdx: 0 }],
+        },
+      ],
+    })
+    const result = snapPoint(map, { x: 108, y: 2 }, {
+      radius: 20,
+      excludeJunctionIds: new Set(['edge:e:j']),
+    })
+    expect(result?.kind).not.toBe('junction')
+  })
+
   it('snaps to every polyline corner of an independent line', () => {
     const line: MapLine = {
       id: 'l1',
-      from: { x: 0, y: 0 },
-      to: { x: 100, y: 0 },
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 100, y: 0 }),
       route: {
         type: 'polyline',
         points: [
@@ -279,8 +330,8 @@ describe('snapPoint boundaries', () => {
       edges: [
         {
           id: 'e1',
-          from: 'a',
-          to: 'b',
+          from: nodeEndpoint('a'),
+          to: nodeEndpoint('b'),
           route: { type: 'polyline', points: [{ x: 100, y: 80 }] },
         },
       ],
@@ -293,8 +344,8 @@ describe('snapPoint boundaries', () => {
   it('does not treat bezier handles as corners (they are off the curve)', () => {
     const line: MapLine = {
       id: 'l1',
-      from: { x: 0, y: 0 },
-      to: { x: 100, y: 0 },
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 100, y: 0 }),
       route: {
         type: 'bezier',
         points: [
@@ -315,8 +366,8 @@ describe('snapPoint boundaries', () => {
   it('prefers an endpoint over a nearby corner', () => {
     const line: MapLine = {
       id: 'l1',
-      from: { x: 0, y: 0 },
-      to: { x: 100, y: 0 },
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 100, y: 0 }),
       route: { type: 'polyline', points: [{ x: 4, y: 3 }] },
     }
     const result = snapPoint(
@@ -330,8 +381,8 @@ describe('snapPoint boundaries', () => {
   it('snaps to a line endpoint and labels it 端点', () => {
     const line: MapLine = {
       id: 'l1',
-      from: { x: 0, y: 0 },
-      to: { x: 100, y: 0 },
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 100, y: 0 }),
       route: { type: 'straight', points: [] },
     }
     const result = snapPoint(
@@ -348,8 +399,8 @@ describe('snapPoint boundaries', () => {
   it('prefers a line endpoint over the line body', () => {
     const line: MapLine = {
       id: 'l1',
-      from: { x: 0, y: 0 },
-      to: { x: 100, y: 0 },
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 100, y: 0 }),
       route: { type: 'straight', points: [] },
     }
     const result = snapPoint(
