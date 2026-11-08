@@ -7,7 +7,6 @@ import {
   type SourceFingerprint,
 } from '../types/candidate'
 import type {
-  TopologyConnection,
   TopologyEdge,
   TopologyJunction,
   TopologyNode,
@@ -17,7 +16,7 @@ import { parseMapJson, serializeMap } from './io'
 import { nowIso } from './document'
 import { buildTopology } from './topology'
 
-export const PROFILE_VERSION = 2 as const
+export const PROFILE_VERSION = 4 as const
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -100,7 +99,6 @@ function deriveTopology(map: BoardMap): TopologySnapshot {
   const graph = buildTopology(map)
   return {
     junctions: graph.junctions,
-    connections: graph.connections,
     nodes: graph.nodes,
     edges: graph.edges,
   }
@@ -110,57 +108,22 @@ function isJunction(value: unknown): value is TopologyJunction {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
+    typeof value.edgeId === 'string' &&
+    typeof value.junctionId === 'string' &&
     isFinitePoint(value.point) &&
-    isRecord(value.source) &&
-    (value.source.target === 'line' || value.source.target === 'edge') &&
-    typeof value.source.id === 'string' &&
-    typeof value.source.index === 'number' &&
-    Array.isArray(value.branchIds) &&
-    value.branchIds.every((id) => typeof id === 'string')
+    Array.isArray(value.edgeIds) &&
+    value.edgeIds.every((id) => typeof id === 'string')
   )
-}
-
-function isConnection(value: unknown): value is TopologyConnection {
-  if (
-    !isRecord(value) ||
-    typeof value.branchId !== 'string' ||
-    typeof value.junctionId !== 'string' ||
-    !isRecord(value.target)
-  ) {
-    return false
-  }
-  const target = value.target
-  if (target.type === 'unbound') return true
-  if (target.type === 'node') return typeof target.id === 'string'
-  if (target.type === 'line-end') {
-    return (
-      typeof target.id === 'string' &&
-      (target.end === 'from' || target.end === 'to')
-    )
-  }
-  if (target.type === 'line-point') {
-    return (
-      typeof target.id === 'string' &&
-      typeof target.index === 'number' &&
-      Number.isInteger(target.index) &&
-      target.index >= 0
-    )
-  }
-  if (target.type === 'junction') {
-    return typeof target.id === 'string' && typeof target.edgeId === 'string'
-  }
-  return false
 }
 
 function isEdge(value: unknown): value is TopologyEdge {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
+    typeof value.edgeId === 'string' &&
     typeof value.from === 'string' &&
     typeof value.to === 'string' &&
-    (value.kind === 'line' ||
-      value.kind === 'edge' ||
-      value.kind === 'branch') &&
+    value.kind === 'edge' &&
     typeof value.directed === 'boolean'
   )
 }
@@ -169,10 +132,8 @@ function isNode(value: unknown): value is TopologyNode {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
-    (value.type === 'node' ||
-      value.type === 'junction' ||
-      value.type === 'line-end' ||
-      value.type === 'unbound') &&
+    (value.type === 'node' || value.type === 'junction') &&
+    isRecord(value.ref) &&
     typeof value.x === 'number' &&
     Number.isFinite(value.x) &&
     typeof value.y === 'number' &&
@@ -181,26 +142,68 @@ function isNode(value: unknown): value is TopologyNode {
   )
 }
 
-function parseTopology(value: unknown, map: BoardMap): TopologySnapshot {
+/**
+ * 快照只作为校验依据：始终从 map 重新派生。
+ * 两者不一致说明文件被手改或损坏，直接拒绝，不静默采信快照。
+ */
+function parseTopology(
+  value: unknown,
+  map: BoardMap,
+): { ok: true; snapshot: TopologySnapshot } | { ok: false; error: string } {
+  const derived = deriveTopology(map)
+  if (value === undefined) return { ok: true, snapshot: derived }
   if (
     !isRecord(value) ||
     !Array.isArray(value.junctions) ||
-    !Array.isArray(value.connections) ||
     !Array.isArray(value.nodes) ||
     !Array.isArray(value.edges) ||
     !value.junctions.every(isJunction) ||
-    !value.connections.every(isConnection) ||
     !value.nodes.every(isNode) ||
     !value.edges.every(isEdge)
   ) {
-    return deriveTopology(map)
+    return { ok: false, error: 'Profile 的 topology 快照结构无效。' }
   }
-  return {
+  const stored: TopologySnapshot = {
     junctions: value.junctions,
-    connections: value.connections,
     nodes: value.nodes,
     edges: value.edges,
   }
+  if (canonicalTopology(stored) !== canonicalTopology(derived)) {
+    return {
+      ok: false,
+      error: 'Profile 的 topology 快照与 map 派生结果不一致（文件可能被修改）。',
+    }
+  }
+  return { ok: true, snapshot: derived }
+}
+
+/** 键顺序、数组顺序都不影响比较：先规范化再序列化。 */
+function canonicalTopology(snapshot: TopologySnapshot): string {
+  const sortById = <T extends { id: string }>(items: T[]): T[] =>
+    [...items].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return stableStringify({
+    junctions: sortById(snapshot.junctions).map((junction) => ({
+      ...junction,
+      edgeIds: [...junction.edgeIds].sort(),
+    })),
+    nodes: sortById(snapshot.nodes),
+    edges: sortById(snapshot.edges),
+  })
+}
+
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableStringify(item)).join(',')}]`
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return `{${entries
+      .map(([key, item]) => `${JSON.stringify(key)}:${stableStringify(item)}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value)
 }
 
 export function createProfile(
@@ -254,6 +257,8 @@ export function parseProfileJson(text: string): ParseProfileResult {
   }
   const mapResult = parseMapJson(JSON.stringify(raw.map))
   if (!mapResult.ok) return { ok: false, errors: mapResult.errors }
+  const topology = parseTopology(raw.topology, mapResult.map)
+  if (!topology.ok) return { ok: false, errors: [topology.error] }
   return {
     ok: true,
     profile: {
@@ -269,7 +274,7 @@ export function parseProfileJson(text: string): ParseProfileResult {
       registration: parseRegistration(raw.registration),
       sourceFingerprint: parseFingerprint(raw.sourceFingerprint),
       classAliases: parseAliases(raw.classAliases),
-      topology: parseTopology(raw.topology, mapResult.map),
+      topology: topology.snapshot,
       map: mapResult.map,
     },
   }

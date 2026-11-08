@@ -104,7 +104,8 @@ export async function exportZip(
   zip.file(MAP_FILE, mapJson)
   zip.file(fileName, blob)
   zip.file(BACKGROUND_META_FILE, JSON.stringify(backgroundMetaOf(background, fileName), null, 2))
-  return zip.generateAsync({ type: 'blob' })
+  // 底图已经是压缩格式：zip 只做容器，绝不再二次压缩原始字节。
+  return zip.generateAsync({ type: 'blob', compression: 'STORE' })
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

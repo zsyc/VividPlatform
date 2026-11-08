@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createEmptyMap } from './document'
 import { parseMapJson, safeFilename, serializeMap } from './io'
 import type { BoardMap } from '../types/map'
+import { freeEndpoint, nodeEndpoint } from './endpoints'
 
 function sampleMap(): BoardMap {
   const map = createEmptyMap('港口地图')
@@ -15,14 +16,14 @@ function sampleMap(): BoardMap {
   map.edges = [
     {
       id: 'edge-1',
-      from: 'node-a',
-      to: 'node-b',
+      from: nodeEndpoint('node-a'),
+      to: nodeEndpoint('node-b'),
       route: { type: 'polyline', points: [{ x: 60, y: -10 }] },
     },
     {
       id: 'edge-2',
-      from: 'node-b',
-      to: 'node-c',
+      from: nodeEndpoint('node-b'),
+      to: nodeEndpoint('node-c'),
       route: {
         type: 'bezier',
         points: [
@@ -33,8 +34,8 @@ function sampleMap(): BoardMap {
     },
     {
       id: 'edge-3',
-      from: 'node-c',
-      to: 'node-a',
+      from: nodeEndpoint('node-c'),
+      to: nodeEndpoint('node-a'),
       route: { type: 'straight', points: [] },
     },
   ]
@@ -111,11 +112,35 @@ describe('invalid imports', () => {
 
   it('rejects dangling edge references', () => {
     const raw = JSON.parse(serializeMap(sampleMap()))
-    raw.edges[0].to = 'missing-node'
+    raw.edges[0].to = { kind: 'node', nodeId: 'missing-node' }
     const result = parseMapJson(JSON.stringify(raw))
     expect(result.ok).toBe(false)
     if (!result.ok) {
       expect(result.errors.join('\n')).toContain('不存在的节点')
+    }
+  })
+
+  it('rejects a line endpoint that references an edge junction', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.lines = (raw.lines ?? []).concat([
+      {
+        id: 'l9',
+        from: { kind: 'edge-junction', edgeId: 'edge-1', junctionId: 'j1' },
+        to: { kind: 'free', point: { x: 0, y: 0 } },
+        route: { type: 'straight', points: [] },
+      },
+    ])
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+  })
+
+  it('rejects unknown endpoint kinds', () => {
+    const raw = JSON.parse(serializeMap(sampleMap()))
+    raw.edges[0].from = { kind: 'line-junction', lineId: 'l1', junctionId: 'j' }
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.errors.join('\n')).toContain('未知字段')
     }
   })
 
@@ -190,8 +215,8 @@ describe('invalid imports', () => {
     map.lines = [
       {
         id: 'line-1',
-        from: { x: 10, y: 20 },
-        to: { x: 120, y: -30 },
+        from: freeEndpoint({ x: 10, y: 20 }),
+        to: freeEndpoint({ x: 120, y: -30 }),
         route: { type: 'polyline', points: [{ x: 60, y: -10 }], cornerRadius: 8 },
         startCap: 'dot',
         endCap: 'hollow-arrow',
@@ -214,8 +239,8 @@ describe('invalid imports', () => {
     raw.lines = [
       {
         id: 'l1',
-        from: { x: 0, y: 0 },
-        to: { x: 1, y: 1 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 1, y: 1 }),
         route: { type: 'straight', points: [] },
         dash: 'wavy',
       },
@@ -229,8 +254,8 @@ describe('invalid imports', () => {
     const raw = JSON.parse(serializeMap(sampleMap()))
     const base = {
       id: 'l1',
-      from: { x: 0, y: 0 },
-      to: { x: 1, y: 1 },
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 1, y: 1 }),
       route: { type: 'straight', points: [] },
     }
     raw.lines = [{ ...base, startCap: 'star' }]
@@ -478,8 +503,8 @@ describe('schema v3 migration and primitives', () => {
     map.lines = [
       {
         id: 'line-1',
-        from: { x: 0, y: 0 },
-        to: { x: 10, y: 10 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 10, y: 10 }),
         route: { type: 'straight', points: [] },
         role: 'wall',
         props: { thickness: 3 },
@@ -587,8 +612,8 @@ describe('text styles', () => {
     map.lines = [
       {
         id: 'line-poly',
-        from: { x: 0, y: 0 },
-        to: { x: 100, y: 0 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 100, y: 0 }),
         route: { type: 'polyline', points: [{ x: 50, y: 0 }] },
         labels: [
           { text: '甲', fontSize: 10, offset: { x: 1, y: 2 } },
@@ -597,8 +622,8 @@ describe('text styles', () => {
       },
       {
         id: 'line-straight',
-        from: { x: 0, y: 50 },
-        to: { x: 100, y: 50 },
+        from: freeEndpoint({ x: 0, y: 50 }),
+        to: freeEndpoint({ x: 100, y: 50 }),
         route: { type: 'straight', points: [] },
         label: '主路',
         textStyle: { fontSize: 14, offset: { x: -2, y: 3 } },
@@ -657,8 +682,8 @@ describe('text styles', () => {
       raw.lines = [
         {
           id: 'l1',
-          from: { x: 0, y: 0 },
-          to: { x: 10, y: 0 },
+          from: freeEndpoint({ x: 0, y: 0 }),
+          to: freeEndpoint({ x: 10, y: 0 }),
           route: { type: 'straight', points: [] },
           ...patch,
         },
@@ -666,10 +691,23 @@ describe('text styles', () => {
       expect(parseMapJson(JSON.stringify(raw)).ok).toBe(false)
     }
   })
+
+  it('round-trips node stroke width and rejects out-of-range values', () => {
+    const map = sampleMap()
+    map.nodes[0].strokeWidth = 4.5
+    map.nodes[0].showStroke = true
+    const parsed = parseMapJson(serializeMap(map))
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    expect(parsed.map.nodes[0].strokeWidth).toBe(4.5)
+
+    const raw = JSON.parse(serializeMap(map)) as Record<string, any>
+    raw.nodes[0].strokeWidth = 30
+    expect(parseMapJson(JSON.stringify(raw)).ok).toBe(false)
+  })
 })
 
-describe('schema v5 edge junctions', () => {
-  function junctionMap(): BoardMap {
+describe('schema v6 edge junctions', () => {  function junctionMap(): BoardMap {
     const map = sampleMap()
     map.edges[0] = {
       ...map.edges[0],
@@ -677,21 +715,14 @@ describe('schema v5 edge junctions', () => {
         {
           id: 'j1',
           pointIdx: 0,
-          branches: [
-            {
-              lineId: 'branch-c',
-              target: { type: 'node', id: 'node-c' },
-              direction: 'both',
-            },
-          ],
         },
       ],
     }
     map.lines = [
       {
         id: 'branch-c',
-        from: { x: 60, y: -10 },
-        to: { x: 200, y: 90 },
+        from: freeEndpoint({ x: 60, y: -10 }),
+        to: freeEndpoint({ x: 200, y: 90 }),
         route: { type: 'straight', points: [] },
       },
     ]
@@ -711,50 +742,122 @@ describe('schema v5 edge junctions', () => {
     expect(result.map.lines).toEqual(map.lines)
   })
 
-  it('rejects dangling branch references and bad anchors', () => {
+  it('round-trips bezier junction curve parameters', () => {
+    const raw = rawMap()
+    raw.edges[0].route = {
+      type: 'bezier',
+      points: [
+        { x: 60, y: -80 },
+        { x: 160, y: 80 },
+      ],
+    }
+    raw.edges[0].junctions[0].t = 0.35
+    const result = parseMapJson(JSON.stringify(raw))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.map.edges[0].junctions?.[0].t).toBe(0.35)
+    expect(JSON.parse(serializeMap(result.map)).edges[0].junctions[0].t).toBe(
+      0.35,
+    )
+  })
+
+  it('rejects out-of-range or non-bezier curve parameters', () => {
+    for (const patch of [
+      (raw: Record<string, any>) => {
+        raw.edges[0].route = {
+          type: 'bezier',
+          points: [
+            { x: 60, y: -80 },
+            { x: 160, y: 80 },
+          ],
+        }
+        raw.edges[0].junctions[0].t = 1.5
+      },
+      (raw: Record<string, any>) => {
+        raw.edges[0].junctions[0].t = 0.5
+      },
+      (raw: Record<string, any>) => {
+        raw.edges[0].route = {
+          type: 'bezier',
+          points: [
+            { x: 60, y: -80 },
+            { x: 160, y: 80 },
+          ],
+        }
+        delete raw.edges[0].junctions[0].t
+      },
+    ]) {
+      const raw = rawMap()
+      patch(raw)
+      expect(parseMapJson(JSON.stringify(raw)).ok).toBe(false)
+    }
+  })
+
+  it('rejects invalid bezier junction parameters', () => {
     const patches: Array<(raw: Record<string, any>) => void> = [
       (raw) => {
-        raw.edges[0].junctions[0].branches[0].lineId = 'ghost'
+        raw.edges[0].route = {
+          type: 'bezier',
+          points: [
+            { x: 60, y: -80 },
+            { x: 160, y: 80 },
+          ],
+        }
+        // 贝塞尔缺少 t
       },
+      (raw) => {
+        raw.edges[0].route = {
+          type: 'bezier',
+          points: [
+            { x: 60, y: -80 },
+            { x: 160, y: 80 },
+          ],
+        }
+        raw.edges[0].junctions[0].t = Number.NaN
+      },
+      (raw) => {
+        raw.edges[0].route = {
+          type: 'bezier',
+          points: [
+            { x: 60, y: -80 },
+            { x: 160, y: 80 },
+          ],
+        }
+        raw.edges[0].junctions[0].t = 1.5
+      },
+      (raw) => {
+        // 折线上不允许出现 t
+        raw.edges[0].junctions[0].t = 0.5
+      },
+    ]
+    for (const patch of patches) {
+      const raw = rawMap()
+      patch(raw)
+      expect(parseMapJson(JSON.stringify(raw)).ok).toBe(false)
+    }
+  })
+
+  it('rejects invalid junction anchors', () => {
+    const patches: Array<(raw: Record<string, any>) => void> = [
       (raw) => {
         raw.edges[0].junctions[0].pointIdx = 9
       },
       (raw) => {
-        raw.edges[0].junctions[0].branches[0].target.id = 'ghost'
-      },
-      (raw) => {
-        raw.edges[0].junctions[0].branches[0].target = {
-          type: 'junction',
-          id: 'missing',
-          edgeId: 'edge-1',
-        }
-      },
-      (raw) => {
-        raw.edges[0].junctions.push({
-          id: 'j2',
-          pointIdx: 0,
-          branches: [
-            {
-              lineId: 'branch-c',
-              target: { type: 'node', id: 'node-c' },
-              direction: 'both',
-            },
-          ],
-        })
-      },
-      (raw) => {
-        raw.edges[0].junctions[0].branches[0].direction = 'sideways'
-      },
-      (raw) => {
-        raw.edges[0].junctions[0].id = 'j1'
-        raw.edges[0].junctions.push({
-          id: 'j1',
-          pointIdx: 0,
-          branches: [],
-        })
+        raw.edges[0].junctions.push({ id: 'j1', pointIdx: 0 })
       },
       (raw) => {
         raw.edges[0].route = { type: 'straight', points: [] }
+      },
+      (raw) => {
+        // 同一锚点上有两个连接点无法区分。
+        raw.edges[0].junctions = [
+          { id: 'j1', pointIdx: 0 },
+          { id: 'j2', pointIdx: 0 },
+        ]
+      },
+      (raw) => {
+        // 端点引用本连线自己的连接点会形成循环依赖。
+        raw.edges[0].to = { kind: 'edge-junction', edgeId: 'edge-1', junctionId: 'j1' }
       },
     ]
     for (const patch of patches) {
@@ -764,3 +867,4 @@ describe('schema v5 edge junctions', () => {
     }
   })
 })
+

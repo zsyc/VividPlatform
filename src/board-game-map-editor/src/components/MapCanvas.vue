@@ -19,6 +19,7 @@ import type {
   MeasurementType,
   NodeTextKey,
   Point,
+  RouteType,
   Selection,
   Viewport,
 } from '../types/map'
@@ -33,9 +34,11 @@ import {
   MIN_ZOOM,
   clamp,
   distance,
+  defaultRoute,
+  bezierSegmentHandles,
+  cubicControlsFromBezierHandle,
   interiorAngleDeg,
   measurementDefaultLabel,
-  nodeBoundaryPoint,
   nodeHeight,
   nodeSides,
   nodeShape,
@@ -63,10 +66,16 @@ import { pinchViewport } from '../core/gesture'
 import type { BackgroundImage } from '../types/ui'
 import type { ExtractedCandidate } from '../types/candidate'
 import { snapLabel, snapPoint, type SnapKind } from '../core/snap'
+import { isSelfLoopEdge } from '../core/document'
+import { alignFeaturePoints, type AlignmentGuide } from '../core/alignment'
+import { nodeAlignmentPoints, routeCorners } from '../core/geometry-primitives'
 import {
   adapterFor,
   edgeRenderEndpoints,
   geometryRefForNode,
+  resolveEdgeRawEndpoints,
+  resolveLineJunctionPoint,
+  resolveLinePoints,
   selfLoopRoute,
 } from '../core/geometry-adapters'
 import { selectionBounds } from '../core/selection-transform'
@@ -113,10 +122,16 @@ const props = defineProps<{
   measurePending: Point[]
   /** 测量类型：决定跟随线旁边实时显示距离还是角度。 */
   measureType: MeasurementType
-  /** 线条模式：已确定的点序列（世界坐标）；双击结束后由上层清空。 */
+  /** 线条/面模式：已确定的点序列（世界坐标）；结束后由上层清空。 */
   lineDraft: Point[]
+  lineDraftHandles: (Point | null)[]
+  lineDraftRouteType: RouteType
   /** 吸附总开关：顶栏按钮与 Ctrl 临时抑制合成后的结果。 */
   snapOn: boolean
+  /** Ctrl 时保留辅助线但关闭对齐吸附。 */
+  ctrlHeld: boolean
+  alignmentOn: boolean
+  branchDrawing: boolean
 }>()
 
 const emit = defineEmits<{
@@ -154,10 +169,28 @@ const emit = defineEmits<{
   ]
   'cancel-connect': []
   'add-node': [x: number, y: number]
-  'add-line': [x: number, y: number]
+  'add-line': [x: number, y: number, handleX?: number, handleY?: number]
   'finish-line': []
   'close-line': []
   'connect-node': [id: string]
+  'connect-from-line': [id: string]
+  'connect-point': [x: number, y: number]
+  'start-branch-at-junction': [edgeId: string, junctionId: string]
+  'junction-drag-start': [
+    domain: 'edge' | 'line',
+    ownerId: string,
+    junctionId: string,
+  ]
+  'junction-drag-move': [
+    domain: 'edge' | 'line',
+    ownerId: string,
+    junctionId: string,
+    x: number,
+    y: number,
+  ]
+  'junction-drag-end': []
+  'start-branch-at-line-point': [lineId: string, junctionId: string]
+  'enter-edit': []
   'measure-point': [x: number, y: number]
   'select-background': []
   'background-resize-start': []
@@ -214,6 +247,9 @@ const emit = defineEmits<{
   'line-control-drag-start': [lineId: string, index: number]
   'line-control-drag-move': [lineId: string, index: number, x: number, y: number]
   'line-control-drag-end': []
+  'bezier-anchor-drag-start': [target: 'edge' | 'line', id: string, index: number]
+  'bezier-anchor-drag-move': [target: 'edge' | 'line', id: string, index: number, x: number, y: number]
+  'bezier-anchor-drag-end': []
   'area-point-start': [nodeId: string]
   'area-point-move': [nodeId: string, index: number, x: number, y: number]
   'area-point-end': []
@@ -262,6 +298,7 @@ interface SnapPreviewState {
 }
 
 const snapPreview = shallowRef<SnapPreviewState | null>(null)
+const alignmentGuides = shallowRef<AlignmentGuide[]>([])
 /** 测量模式下的指针位置（已吸附）：用于「跟随鼠标的测量线」。 */
 const measureCursor = shallowRef<Point | null>(null)
 
@@ -270,16 +307,28 @@ function snapRadiusWorld(): number {
 }
 
 /** 吸附总开关（顶栏按钮 + Ctrl 临时抑制）由上层统一给出。 */
+/** 线条分支自身所在的 Junction，拖动它的起点时不能吸附回自己。 */
+function junctionIdForLine(lineId: string): string | null {
+  const line = props.doc.lines.find((item) => item.id === lineId)
+  if (!line) return null
+  if (line.from.kind === 'line-junction') {
+    return `line:${line.from.lineId}:${line.from.junctionId}`
+  }
+  return null
+}
+
 function resolveSnap(
   world: Point,
   insideCenter = true,
   excludePathIds?: ReadonlySet<string>,
+  excludeJunctionIds?: ReadonlySet<string>,
 ) {
   if (!props.snapOn) return null
   return snapPoint(props.doc, world, {
     radius: snapRadiusWorld(),
     insideCenter,
     excludePathIds,
+    excludeJunctionIds,
   })
 }
 
@@ -367,20 +416,12 @@ function dashArrayFor(
   return null
 }
 
-function boundaryOfNode(node: MapNode, direction: Point): Point {
-  const ref = geometryRefForNode(node)
-  return (
-    adapterFor(ref).boundaryPoint?.(ref, direction) ??
-    nodeBoundaryPoint(node, direction)
-  )
-}
-
 const edgeViews = computed<EdgeView[]>(() => {
   const views: EdgeView[] = []
   for (const edge of props.doc.edges) {
-    const from = nodeMap.value.get(edge.from)
-    const to = nodeMap.value.get(edge.to)
-    if (!from || !to) continue
+    const frame = edgeRenderEndpoints(props.doc, edge)
+    const raw = resolveEdgeRawEndpoints(props.doc, edge)
+    if (!frame || !raw) continue
     const controls = edge.route.points
     let startWorld: Point
     let endWorld: Point
@@ -389,16 +430,16 @@ const edgeViews = computed<EdgeView[]>(() => {
     let routeControls = controls
     let d: string
 
-    if (edge.from === edge.to) {
+    if (frame.selfLoop && frame.fromNode) {
       // 自环：绕节点右侧画一个默认环；合成几何与适配层共用同一份。
-      const loop = selfLoopRoute(from)
+      const loop = selfLoopRoute(frame.fromNode)
       const startDirection = unitVector({ x: 1, y: -0.6 })
       startWorld = loop.start
       endWorld = loop.end
       routeControls = loop.controls
       startAngle =
         (Math.atan2(-startDirection.y, -startDirection.x) * 180) / Math.PI
-      endAngle = routeEndAngleDeg(from, routeControls, to, 'bezier')
+      endAngle = routeEndAngleDeg(loop.start, routeControls, loop.end, 'bezier')
       d = routePathD(
         worldToScreen(startWorld, props.viewport),
         routeControls.map((point) => worldToScreen(point, props.viewport)),
@@ -407,17 +448,19 @@ const edgeViews = computed<EdgeView[]>(() => {
       )
     } else {
       const startDirection = routeStartDirection(
-        from,
+        raw.from,
         controls,
-        to,
+        raw.to,
         edge.route.type,
       )
-      const endDirection = routeEndDirection(from, controls, to, edge.route.type)
-      const endpoints = edgeRenderEndpoints(edge, from, to)
-      startWorld = endpoints?.start ?? boundaryOfNode(from, startDirection)
-      endWorld =
-        endpoints?.end ??
-        boundaryOfNode(to, { x: -endDirection.x, y: -endDirection.y })
+      const endDirection = routeEndDirection(
+        raw.from,
+        controls,
+        raw.to,
+        edge.route.type,
+      )
+      startWorld = frame.start
+      endWorld = frame.end
       startAngle =
         (Math.atan2(-startDirection.y, -startDirection.x) * 180) / Math.PI
       endAngle = (Math.atan2(endDirection.y, endDirection.x) * 180) / Math.PI
@@ -469,6 +512,7 @@ interface PanDrag {
   start: Point
   /** pointerdown 时的世界坐标；左键原地松开时用来新建节点。 */
   world: Point
+  clickAction?: { kind: 'line-branch'; lineId: string; junctionId: string }
   viewport: Viewport
   moved: boolean
 }
@@ -477,6 +521,7 @@ interface NodeDrag {
   kind: 'node'
   pointerId: number
   nodeId: string
+  startNode: MapNode
   start: Point
   offset: Point
   started: boolean
@@ -509,10 +554,32 @@ interface MarqueeDrag {
   started: boolean
 }
 
+/** 拖动路线连接点：连线域与线条域各自更新自己的锚点。 */
+interface JunctionDrag {
+  kind: 'junction'
+  pointerId: number
+  domain: 'edge' | 'line'
+  ownerId: string
+  junctionId: string
+  start: Point
+  started: boolean
+}
+
 interface ControlDrag {
   kind: 'control'
   pointerId: number
   /** 控制点属于连线（edge）还是独立线条（line）。 */
+  target: 'edge' | 'line'
+  id: string
+  index: number
+  start: Point
+  offset: Point
+  started: boolean
+}
+
+interface BezierAnchorDrag {
+  kind: 'bezier-anchor'
+  pointerId: number
   target: 'edge' | 'line'
   id: string
   index: number
@@ -670,6 +737,9 @@ type DragState =
   | PanDrag
   | NodeDrag
   | ControlDrag
+  | BezierAnchorDrag
+  | JunctionDrag
+  | JunctionDrag
   | AreaPointDrag
   | ResizeDrag
   | MarqueeDrag
@@ -697,6 +767,8 @@ const insertPointPreview = ref<{
   id: string
   screen: Point
   world: Point
+  /** 贝塞尔曲线不能在控制点上插角点，只保留分支操作。 */
+  insertable: boolean
 } | null>(null)
 
 /** 当前按下的触摸指针（只登记 touch，鼠标/笔不参与双指手势）。 */
@@ -719,15 +791,19 @@ const nodeMap = computed(() => {
 })
 
 /** 节点设置了颜色/透明度/边框时才给内联样式，否则交给 CSS（保留选中高亮的填充变化）。 */
-function nodeStyle(node: MapNode): Record<string, string> | null {
+function nodeStyle(
+  node: MapNode,
+  scale: number,
+): Record<string, string> | null {
   const style: Record<string, string> = {}
   if (node.color) style.fill = node.color
   if (node.opacity !== undefined) style.opacity = String(node.opacity)
   if (node.showStroke === false) {
     style.stroke = 'none'
     style.strokeWidth = '0'
-  } else if (node.stroke) {
-    style.stroke = node.stroke
+  } else {
+    if (node.stroke) style.stroke = node.stroke
+    style.strokeWidth = `${Math.max(0, node.strokeWidth ?? 2) * scale}px`
   }
   return Object.keys(style).length > 0 ? style : null
 }
@@ -768,7 +844,7 @@ const nodeViews = computed(() =>
       sides,
       rotation: node.rotation ?? 0,
       pathD: shapePathD(shape, width, height, props.viewport.k, sides),
-      bodyStyle: nodeStyle(node),
+      bodyStyle: nodeStyle(node, props.viewport.k),
       areaPointViews: vertices.map((point, index) => ({
         index,
         point: worldToScreen(point, props.viewport),
@@ -816,10 +892,22 @@ const editActive = computed(
     props.mode === 'area',
 )
 
+const lineDraftMode = computed(
+  () => props.mode === 'line' || props.mode === 'area' || props.branchDrawing,
+)
+const bezierHandlePending = computed(
+  () =>
+    props.mode === 'line' &&
+    !props.branchDrawing &&
+    props.lineDraftRouteType === 'bezier' &&
+    props.lineDraft.length >= 2 &&
+    props.lineDraftHandles.at(-1) === null,
+)
+
 /** 是否正在多点草稿中（线条或面）。 */
 const draftActive = computed(
   () =>
-    (props.mode === 'line' || props.mode === 'area') &&
+    lineDraftMode.value &&
     props.lineDraft.length > 0,
 )
 
@@ -827,13 +915,60 @@ const selectedEdgeView = computed(() =>
   edgeViews.value.find((view) => view.edge.id === selectedEdgeId.value),
 )
 
+function bezierHandleGuides(start: Point, controls: Point[], end: Point) {
+  if (controls.length < 2 || (controls.length - 2) % 3 !== 0) return []
+  const anchors = [start]
+  for (let index = 2; index < controls.length; index += 3) {
+    anchors.push(controls[index])
+  }
+  anchors.push(end)
+  return anchors.slice(0, -1).map((from, index) => ({
+    from: { x: (from.x + anchors[index + 1].x) / 2, y: (from.y + anchors[index + 1].y) / 2 },
+    to: bezierSegmentHandles(start, controls, end)[index],
+  }))
+}
+
+function bezierInteriorAnchors(routePoints: Point[]) {
+  return routePoints.flatMap((point, index) =>
+    index >= 2 && index % 3 === 2
+      ? [{ index, point: worldToScreen(point, props.viewport) }]
+      : [],
+  )
+}
+
 const showHandles = computed(() =>
   editActive.value &&
   props.mode === 'select' &&
   singleGeometrySelection.value &&
   selectedEdgeView.value &&
-  selectedEdgeView.value.edge.from !== selectedEdgeView.value.edge.to
-    ? selectedEdgeView.value
+  !isSelfLoopEdge(selectedEdgeView.value.edge)
+      ? {
+        ...selectedEdgeView.value,
+        anchors:
+          selectedEdgeView.value.edge.route.type === 'bezier'
+            ? bezierInteriorAnchors(selectedEdgeView.value.edge.route.points)
+            : [],
+        controlGuides:
+          selectedEdgeView.value.edge.route.type === 'bezier'
+            ? bezierHandleGuides(
+                selectedEdgeView.value.start,
+                selectedEdgeView.value.edge.route.points.map((point) =>
+                  worldToScreen(point, props.viewport),
+                ),
+                selectedEdgeView.value.end,
+              )
+            : [],
+        controls:
+          selectedEdgeView.value.edge.route.type === 'bezier'
+            ? bezierSegmentHandles(
+                selectedEdgeView.value.start,
+                selectedEdgeView.value.edge.route.points.map((point) =>
+                  worldToScreen(point, props.viewport),
+                ),
+                selectedEdgeView.value.end,
+              )
+            : selectedEdgeView.value.controls,
+      }
     : undefined,
 )
 
@@ -959,13 +1094,35 @@ const connectSource = computed(() => {
   }
 })
 
+/** 从节点中心沿 toward 方向求真实边界点（面节点走多边形边界）。 */
+function nodeBoundaryToward(node: MapNode, toward: Point): Point {
+  const ref = geometryRefForNode(node)
+  const adapter = adapterFor(ref)
+  return (
+    adapter.boundaryPoint?.(ref, {
+      x: toward.x - node.x,
+      y: toward.y - node.y,
+    }) ?? { x: node.x, y: node.y }
+  )
+}
+
 const connectPreview = computed(() => {
   if (props.mode !== 'connect' || !connectSource.value || !hoverWorld.value) {
     return null
   }
+  const source = connectSource.value.node
+  const hoverNode = hoveredNodeId.value
+    ? nodeMap.value.get(hoveredNodeId.value) ?? null
+    : null
+  const target = hoverNode && hoverNode.id !== source.id ? hoverNode : null
+  const targetWorld = target ?? hoverWorld.value
   return {
-    start: connectSource.value.screen,
-    end: worldToScreen(hoverWorld.value, props.viewport),
+    start: worldToScreen(nodeBoundaryToward(source, targetWorld), props.viewport),
+    end: worldToScreen(
+      target ? nodeBoundaryToward(target, source) : hoverWorld.value,
+      props.viewport,
+    ),
+    target: Boolean(target),
   }
 })
 
@@ -974,16 +1131,70 @@ const connectPreview = computed(() => {
  * 面模式额外显示闭合预览。
  */
 const lineDraftPreview = computed(() => {
-  const draftMode = props.mode === 'line' || props.mode === 'area'
+  const draftMode = lineDraftMode.value
   if (!draftMode || props.lineDraft.length === 0) return null
   const points = props.lineDraft.map((point) =>
     worldToScreen(point, props.viewport),
   )
+  const anchors = [...props.lineDraft]
+  const routeType = props.lineDraftRouteType
+  let d: string | null = null
+  const handles = [...props.lineDraftHandles]
+  if (routeType === 'bezier' && bezierHandlePending.value && hoverWorld.value) {
+    handles[handles.length - 1] = hoverWorld.value
+  }
+  if (hoverWorld.value && (!bezierHandlePending.value || routeType !== 'bezier')) {
+    anchors.push(hoverWorld.value)
+  }
+  const routePoints = [...anchors]
+  if (routeType === 'orthogonal' && routePoints.length === 2) {
+    routePoints.splice(1, 0, ...defaultRoute('orthogonal', routePoints[0], routePoints[1]).points)
+  }
+  const pathJoined = routePoints
+    .map((point) => worldToScreen(point, props.viewport))
+    .map((point) => `${point.x},${point.y}`)
+    .join(' ')
+  if (routeType === 'bezier' && anchors.length >= 2) {
+    const controls: Point[] = []
+    for (let index = 0; index < anchors.length - 1; index += 1) {
+      const start = anchors[index]
+      const end = anchors[index + 1]
+      const chord = { x: (end.x - start.x) / 3, y: (end.y - start.y) / 3 }
+      controls.push(
+        ...(handles[index]
+          ? cubicControlsFromBezierHandle(start, end, handles[index]!)
+          : [
+              { x: start.x + chord.x, y: start.y + chord.y },
+              { x: end.x - chord.x, y: end.y - chord.y },
+            ]),
+      )
+      if (index < anchors.length - 2) controls.push({ ...end })
+    }
+    d = routePathD(
+      worldToScreen(anchors[0], props.viewport),
+      controls.map((point) => worldToScreen(point, props.viewport)),
+      worldToScreen(anchors[anchors.length - 1], props.viewport),
+      'bezier',
+    )
+  }
   return {
     points,
     joined: points.map((point) => `${point.x},${point.y}`).join(' '),
+    pathJoined,
+    routeType,
+    d,
     cursor: hoverWorld.value
+      && !bezierHandlePending.value
       ? worldToScreen(hoverWorld.value, props.viewport)
+      : null,
+    handle: bezierHandlePending.value && hoverWorld.value
+      ? {
+          from: {
+            x: (points[points.length - 2].x + points[points.length - 1].x) / 2,
+            y: (points[points.length - 2].y + points[points.length - 1].y) / 2,
+          },
+          to: worldToScreen(hoverWorld.value, props.viewport),
+        }
       : null,
     last: points[points.length - 1],
     area: props.mode === 'area',
@@ -1052,11 +1263,13 @@ const lineRotationHandles = computed<
   }
   const line = props.doc.lines.find((item) => item.id === selectedLineId.value)
   if (!line) return null
-  const start = worldToScreen(line.from, props.viewport)
-  const end = worldToScreen(line.to, props.viewport)
+  const points = resolveLinePoints(props.doc, line)
+  if (!points) return null
+  const start = worldToScreen(points.from, props.viewport)
+  const end = worldToScreen(points.to, props.viewport)
   const center = {
-    x: (line.from.x + line.to.x) / 2,
-    y: (line.from.y + line.to.y) / 2,
+    x: (points.from.x + points.to.x) / 2,
+    y: (points.from.y + points.to.y) / 2,
   }
   const dx = end.x - start.x
   const dy = end.y - start.y
@@ -1314,21 +1527,23 @@ interface LineView {
 
 const lineViews = computed<LineView[]>(() =>
   props.doc.lines.map((line) => {
-    const start = worldToScreen(line.from, props.viewport)
-    const end = worldToScreen(line.to, props.viewport)
+    const points = resolveLinePoints(props.doc, line)
+    if (!points) return null
+    const start = worldToScreen(points.from, props.viewport)
+    const end = worldToScreen(points.to, props.viewport)
     const controls = line.route.points.map((point) =>
       worldToScreen(point, props.viewport),
     )
     const startDirection = routeStartDirection(
-      line.from,
+      points.from,
       line.route.points,
-      line.to,
+      points.to,
       line.route.type,
     )
     const endDirection = routeEndDirection(
-      line.from,
+      points.from,
       line.route.points,
-      line.to,
+      points.to,
       line.route.type,
     )
     const width = line.width ?? DEFAULT_LINE_WIDTH
@@ -1354,19 +1569,64 @@ const lineViews = computed<LineView[]>(() =>
       opacity: line.opacity ?? 1,
       dashArray: dashArrayFor(line.dash, width, props.viewport.k),
     }
-  }),
+  }).filter((view): view is LineView => view !== null),
 )
 
 const selectedLineId = computed(() =>
   props.selection.lines.length === 1 ? props.selection.lines[0] : null,
 )
 
-const topologyJunctions = computed(() =>
-  buildTopology(props.doc).junctions.map((junction) => ({
-    ...junction,
-    screen: worldToScreen(junction.point, props.viewport),
-  })),
+// 模式或选择一变，旧的路径操作条必须立刻消失（不能等下一次 pointermove）。
+watch(
+  [() => props.mode, selectedEdgeId, selectedLineId],
+  () => {
+    insertPointPreview.value = null
+  },
 )
+
+/** 线条域的连接点：只画标记，不进入游戏拓扑。 */
+const lineJunctions = computed(() =>
+  props.doc.lines.flatMap((line) =>
+    (line.junctions ?? []).flatMap((junction) => {
+      const point = resolveLineJunctionPoint(props.doc, line, junction)
+      if (!point) return []
+      const width = (line.width ?? DEFAULT_LINE_WIDTH) * props.viewport.k
+      return [
+        {
+          id: `${line.id}:${junction.id}`,
+          lineId: line.id,
+          junctionId: junction.id,
+          screen: worldToScreen(point, props.viewport),
+          color: invertedJunctionColor(line.color ?? '#475569'),
+          radius: Math.max(7, width / 2 + 5),
+        },
+      ]
+    }),
+  ),
+)
+
+const topologyJunctions = computed(() =>
+  buildTopology(props.doc).junctions.map((junction) => {
+    const edge = props.doc.edges.find((item) => item.id === junction.edgeId)
+    const sourceColor = edge?.color ?? '#64748b'
+    const sourceWidth = (edge?.width ?? DEFAULT_LINE_WIDTH) * props.viewport.k
+    return {
+      ...junction,
+      screen: worldToScreen(junction.point, props.viewport),
+      color: invertedJunctionColor(sourceColor),
+      radius: Math.max(8, sourceWidth / 2 + 6),
+      edgeId: junction.edgeId,
+      junctionId: junction.junctionId,
+    }
+  }),
+)
+
+/** Junction 标记取来源线条颜色的 RGB 反色，保证和线路本体明显区分。 */
+function invertedJunctionColor(color: string): string {
+  if (!/^#[0-9a-f]{6}$/i.test(color)) return '#0f766e'
+  const value = Number.parseInt(color.slice(1), 16)
+  return `#${(0xffffff ^ value).toString(16).padStart(6, '0')}`
+}
 
 /** 文字视图：位置/字号都已换算到屏幕坐标（字号按地图坐标随缩放）。 */
 interface TextViewItem {
@@ -1439,7 +1699,7 @@ const nodeTextView = computed<TextViewItem[]>(() => {
 const lineTextView = computed<TextViewItem[]>(() => {
   const items: TextViewItem[] = []
   for (const line of props.doc.lines) {
-    const placements = lineTextPlacements(line)
+    const placements = lineTextPlacements(props.doc, line)
     if (placements.length === 0) continue
     const colors = textColors(line.color)
     const selected = selectedLineSet.value.has(line.id)
@@ -1566,6 +1826,8 @@ const lineControlHandles = computed<{
   start: Point
   end: Point
   controls: Point[]
+  controlGuides: { from: Point; to: Point }[]
+  anchors: { index: number; point: Point }[]
 } | null>(() => {
   if (
     !editActive.value ||
@@ -1581,13 +1843,45 @@ const lineControlHandles = computed<{
     line: view.line,
     start: view.start,
     end: view.end,
-    controls: view.controls,
+    anchors:
+      view.line.route.type === 'bezier'
+        ? bezierInteriorAnchors(view.line.route.points)
+        : [],
+    controlGuides:
+      view.line.route.type === 'bezier'
+        ? bezierHandleGuides(
+            view.start,
+            view.line.route.points.map((point) =>
+              worldToScreen(point, props.viewport),
+            ),
+            view.end,
+          )
+        : [],
+    controls:
+      view.line.route.type === 'bezier'
+        ? bezierSegmentHandles(
+            view.start,
+            view.line.route.points.map((point) =>
+              worldToScreen(point, props.viewport),
+            ),
+            view.end,
+          )
+        : view.controls,
   }
 })
 
 const branchAnchor = computed(() => {
   const point = props.selectedRoutePoint
   if (!point || props.lineDraft.length > 0) return null
+  // 连线：插点 / 分支只在连接模式提供；裸线条：留在编辑页。
+  if (point.target === 'edge' && props.mode !== 'connect') return null
+  if (
+    point.target === 'line' &&
+    props.mode !== 'select' &&
+    !(props.mode === 'line' && props.lineDraft.length === 0)
+  ) {
+    return null
+  }
   const view =
     point.target === 'line'
       ? lineControlHandles.value
@@ -1609,9 +1903,10 @@ const branchAnchor = computed(() => {
 
 const cursorClass = computed(() => {
   if (drag.value?.kind === 'pan') return 'cursor-panning'
+  if (props.branchDrawing) return 'cursor-line'
   if (props.mode === 'connect') return 'cursor-connect'
   if (props.mode === 'measure') return 'cursor-measure'
-  if (props.mode === 'line' || props.mode === 'area') return 'cursor-line'
+  if (props.mode === 'line' || props.mode === 'area' || props.branchDrawing) return 'cursor-line'
   return 'cursor-select'
 })
 
@@ -1655,14 +1950,24 @@ function release(pointerId: number): void {
   }
 }
 
-function startPan(event: PointerEvent): void {
+function startPan(
+  event: PointerEvent,
+  clickAction?: PanDrag['clickAction'],
+): void {
+  const secondBezierClick =
+    props.mode === 'line' &&
+    !props.branchDrawing &&
+    props.lineDraftRouteType === 'bezier' &&
+    !bezierHandlePending.value &&
+    event.detail === 2
   drag.value = {
     kind: 'pan',
     pointerId: event.pointerId,
     button: event.button,
-    place: isPlacementPress(event),
+    place: isPlacementPress(event) && !secondBezierClick,
     start: clientToScreen(event),
     world: clientToWorld(event),
+    ...(clickAction ? { clickAction } : {}),
     viewport: { ...props.viewport },
     moved: false,
   }
@@ -1687,11 +1992,44 @@ function startNodeDrag(event: PointerEvent, node: MapNode): void {
     kind: 'node',
     pointerId: event.pointerId,
     nodeId: node.id,
+    startNode: { ...node, points: node.points?.map((point) => ({ ...point })) },
     start: clientToScreen(event),
     offset: { x: start.x - node.x, y: start.y - node.y },
     started: false,
   }
   capture(event.pointerId)
+}
+
+function nodeAlignmentTargets(excludeNodeId: string): Point[] {
+  const points: Point[] = []
+  for (const node of props.doc.nodes) {
+    if (node.id !== excludeNodeId) points.push(...nodeAlignmentPoints(node))
+  }
+  for (const edge of props.doc.edges) {
+    const frame = edgeRenderEndpoints(props.doc, edge)
+    if (!frame) continue
+    points.push(frame.start, frame.end, ...routeCorners(edge.route))
+  }
+  for (const line of props.doc.lines) {
+    const frame = resolveLinePoints(props.doc, line)
+    if (!frame) continue
+    points.push(frame.from, frame.to, ...routeCorners(line.route))
+  }
+  return points
+}
+
+function pathAlignmentTargets(): Point[] {
+  const points: Point[] = []
+  for (const node of props.doc.nodes) points.push(...nodeAlignmentPoints(node))
+  for (const edge of props.doc.edges) {
+    const frame = edgeRenderEndpoints(props.doc, edge)
+    if (frame) points.push(frame.start, frame.end, ...routeCorners(edge.route))
+  }
+  for (const line of props.doc.lines) {
+    const frame = resolveLinePoints(props.doc, line)
+    if (frame) points.push(frame.from, frame.to, ...routeCorners(line.route))
+  }
+  return points
 }
 
 function startControlDrag(
@@ -1780,6 +2118,10 @@ function onCandidateDown(event: PointerEvent, id: string): void {
   if (event.button !== 0) return
   event.preventDefault()
   event.stopPropagation()
+  if (lineDraftMode.value) {
+    startPan(event)
+    return
+  }
   emit(
     'select-candidate',
     id,
@@ -1825,17 +2167,8 @@ function pointerInActionZone(clientX: number, clientY: number): boolean {
 }
 
 function updateInsertPointPreview(clientX: number, clientY: number): void {
-  // 选择 / 连接 / 尚未落点的线条模式都允许路径操作；测量与拖拽中不显示。
-  const pathActionsAllowed =
-    props.mode === 'select' ||
-    props.mode === 'connect' ||
-    (props.mode === 'line' && props.lineDraft.length === 0)
-  if (!pathActionsAllowed || drag.value || props.backgroundEditable) {
-    insertPointPreview.value = null
-    return
-  }
-  // Keep the action bar still while the pointer moves toward its buttons.
-  if (pointerInActionZone(clientX, clientY)) return
+  // 连线：连接模式仅「分支」，编辑状态提供「插点 / 分支」；裸线条继续保留原入口。
+  // 测量、拖拽中、底图编辑态都不显示。
   const lineId = selectedLineId.value
   const edgeId = selectedEdgeId.value
   if (!lineId && !edgeId) {
@@ -1843,6 +2176,18 @@ function updateInsertPointPreview(clientX: number, clientY: number): void {
     return
   }
   const target = lineId ? 'line' : 'edge'
+  const pathActionsAllowed =
+    props.mode === 'connect' ||
+    (target === 'edge' && props.mode === 'select') ||
+    (target === 'line' &&
+      (props.mode === 'select' ||
+        (props.mode === 'line' && props.lineDraft.length === 0)))
+  if (!pathActionsAllowed || drag.value || props.backgroundEditable) {
+    insertPointPreview.value = null
+    return
+  }
+  // Keep the action bar still while the pointer moves toward its buttons.
+  if (pointerInActionZone(clientX, clientY)) return
   const id = lineId ?? edgeId
   if (!id) return
   const path = svgRef.value?.querySelector<SVGPathElement>(
@@ -1860,9 +2205,8 @@ function updateInsertPointPreview(clientX: number, clientY: number): void {
     insertPointPreview.value = null
     return
   }
-  const handles = lineId
-    ? lineControlHandles.value
-    : showHandles.value
+  const handles =
+    target === 'line' ? lineControlHandles.value : showHandles.value
   const nearbyHandle =
     handles &&
     [
@@ -1878,11 +2222,20 @@ function updateInsertPointPreview(clientX: number, clientY: number): void {
     insertPointPreview.value = null
     return
   }
+  const edge = target === 'edge'
+    ? props.doc.edges.find((item) => item.id === id)
+    : undefined
+  // 自环的画布几何是合成的，路线点不对应可见路径；不提供插点/分支，避免写出错位连接点。
+  if (edge && isSelfLoopEdge(edge)) {
+    insertPointPreview.value = null
+    return
+  }
   insertPointPreview.value = {
     target,
     id,
     screen: closest.screen,
     world: screenToWorld(closest.screen, props.viewport),
+    insertable: props.mode !== 'connect',
   }
 }
 
@@ -1892,6 +2245,10 @@ function onInsertPointDown(event: PointerEvent): void {
   if (!preview) return
   event.preventDefault()
   event.stopPropagation()
+  if (lineDraftMode.value) {
+    startPan(event)
+    return
+  }
   emit(
     'insert-path-point',
     preview.target,
@@ -1900,6 +2257,65 @@ function onInsertPointDown(event: PointerEvent): void {
     roundCoord(preview.world.y),
   )
   insertPointPreview.value = null
+}
+
+function onLineJunctionDown(
+  event: PointerEvent,
+  junction: { lineId: string; junctionId: string },
+): void {
+  if (event.button !== 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (props.mode === 'line') {
+    startPan(event, {
+      kind: 'line-branch',
+      lineId: junction.lineId,
+      junctionId: junction.junctionId,
+    })
+    return
+  }
+  if (props.mode !== 'select' || !editActive.value) return
+  drag.value = {
+    kind: 'junction',
+    pointerId: event.pointerId,
+    domain: 'line',
+    ownerId: junction.lineId,
+    junctionId: junction.junctionId,
+    start: clientToScreen(event),
+    started: false,
+  }
+  capture(event.pointerId)
+}
+
+function onJunctionDown(
+  event: PointerEvent,
+  junction: {
+    edgeId: string
+    junctionId: string
+  },
+): void {
+  if (event.button !== 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (props.mode === 'connect') {
+    emit('start-branch-at-junction', junction.edgeId, junction.junctionId)
+    return
+  }
+  if (lineDraftMode.value) {
+    startPan(event)
+    return
+  }
+  if (props.mode !== 'select' || !editActive.value) return
+  drag.value = {
+    kind: 'junction',
+    pointerId: event.pointerId,
+    domain: 'edge',
+    ownerId: junction.edgeId,
+    junctionId: junction.junctionId,
+    start: clientToScreen(event),
+    started: false,
+  }
+  capture(event.pointerId)
 }
 
 function onBranchAtPath(event: PointerEvent): void {
@@ -1961,7 +2377,8 @@ function onBackgroundDown(event: PointerEvent): void {
     return
   }
   if (props.mode === 'connect') {
-    emit('cancel-connect')
+    // 与编辑状态一致：左键拖动平移画布；原地松开仍取消当前连接起点。
+    startPan(event)
     return
   }
   // 自适应（几何/线条模式一致）：左键点空白原地松开 = 新建；拖动 = 平移。
@@ -1996,11 +2413,10 @@ function onTextDown(
 ): void {
   if (event.button !== 0) return
   // 线条 / 面模式下，文字层不能吞掉取点：与几何点击一致，优先落一个点。
-  if (props.mode === 'line' || props.mode === 'area') {
+  if (lineDraftMode.value) {
     event.stopPropagation()
     event.preventDefault()
-    const point = snapPointFor(clientToWorld(event))
-    emit('add-line', roundCoord(point.x), roundCoord(point.y))
+    startPan(event)
     return
   }
   if (target === 'node' && !selectedNodeSet.value.has(id)) return
@@ -2028,10 +2444,8 @@ function onNodeDown(event: PointerEvent, node: MapNode): void {
   event.preventDefault()
 
   // 线条 / 面模式：点已有几何也作为取点，草稿为空时同样成立。
-  if (props.mode === 'line' || props.mode === 'area') {
-    // 与测量完全一致的吸附：几何顶点 / 中心 / 轮廓 / 端点和路径。
-    const point = snapPointFor(clientToWorld(event))
-    emit('add-line', roundCoord(point.x), roundCoord(point.y))
+  if (lineDraftMode.value) {
+    startPan(event)
     return
   }
 
@@ -2062,16 +2476,20 @@ function onEdgeDown(event: PointerEvent, edge: MapEdge): void {
   if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
-  if (props.mode === 'line' || props.mode === 'area') {
-    // 与测量完全一致的吸附：几何顶点 / 中心 / 轮廓 / 端点和路径。
-    const point = snapPointFor(clientToWorld(event))
-    emit('add-line', roundCoord(point.x), roundCoord(point.y))
+  if (lineDraftMode.value) {
+    startPan(event)
     return
   }
   // 测量模式下点在连线上也要能落点，否则命中层会把事件吞掉。
   if (props.mode === 'measure') {
     const point = snapPointFor(clientToWorld(event))
     emit('measure-point', roundCoord(point.x), roundCoord(point.y))
+    return
+  }
+  if (props.mode === 'connect' && props.connectStartId) {
+    // 起点已选：点在连线上＝吸附到该位置并建立连接点后连通。
+    const world = snapPointFor(clientToWorld(event))
+    emit('connect-point', roundCoord(world.x), roundCoord(world.y))
     return
   }
   if (!editActive.value) {
@@ -2086,10 +2504,8 @@ function onLineDown(event: PointerEvent, line: MapLine): void {
   if (!isPlacementPress(event)) return
   event.stopPropagation()
   event.preventDefault()
-  if (props.mode === 'line' || props.mode === 'area') {
-    // 与测量完全一致的吸附：几何顶点 / 中心 / 轮廓 / 端点和路径。
-    const point = snapPointFor(clientToWorld(event))
-    emit('add-line', roundCoord(point.x), roundCoord(point.y))
+  if (lineDraftMode.value) {
+    startPan(event)
     return
   }
   // 测量模式下点在线条（本体）上也要能落点。
@@ -2098,18 +2514,24 @@ function onLineDown(event: PointerEvent, line: MapLine): void {
     emit('measure-point', roundCoord(point.x), roundCoord(point.y))
     return
   }
+  if (props.mode === 'connect') {
+    emit('connect-from-line', line.id)
+    return
+  }
   if (!editActive.value) return
   // 若线条已在选择中（多选/混选），保留选择以便整体拖动；否则单选它。
   if (!selectedLineSet.value.has(line.id)) {
     emit('select-line', line.id)
   }
   const startWorld = clientToWorld(event)
+  const points = resolveLinePoints(props.doc, line)
+  if (!points) return
   drag.value = {
     kind: 'line-move',
     pointerId: event.pointerId,
     lineId: line.id,
     start: clientToScreen(event),
-    offset: { x: startWorld.x - line.from.x, y: startWorld.y - line.from.y },
+    offset: { x: startWorld.x - points.from.x, y: startWorld.y - points.from.y },
     started: false,
   }
   capture(event.pointerId)
@@ -2123,7 +2545,9 @@ function onLineEndpointDown(
   if (event.button !== 0) return
   event.stopPropagation()
   event.preventDefault()
-  const point = line[end]
+  const points = resolveLinePoints(props.doc, line)
+  if (!points) return
+  const point = end === 'from' ? points.from : points.to
   const start = clientToWorld(event)
   drag.value = {
     kind: 'line-endpoint',
@@ -2142,15 +2566,17 @@ function onLineWidthDown(event: PointerEvent, line: MapLine): void {
   event.stopPropagation()
   event.preventDefault()
   const startWorld = clientToWorld(event)
-  const signed = signedDistanceToLine(startWorld, line.from, line.to)
+  const points = resolveLinePoints(props.doc, line)
+  if (!points) return
+  const signed = signedDistanceToLine(startWorld, points.from, points.to)
   const startWidth = line.width ?? 3
   drag.value = {
     kind: 'line-width',
     pointerId: event.pointerId,
     lineId: line.id,
     start: clientToScreen(event),
-    from: { ...line.from },
-    to: { ...line.to },
+    from: { ...points.from },
+    to: { ...points.to },
     side: signed >= 0 ? 1 : -1,
     excess: Math.abs(signed) - startWidth / 2,
     started: false,
@@ -2166,9 +2592,8 @@ function onMeasurementLabelDown(
   event.stopPropagation()
   event.preventDefault()
   // 线条 / 面模式下，测量层不能吞掉取点。
-  if (props.mode === 'line' || props.mode === 'area') {
-    const placement = snapPointFor(clientToWorld(event))
-    emit('add-line', roundCoord(placement.x), roundCoord(placement.y))
+  if (lineDraftMode.value) {
+    startPan(event)
     return
   }
   if (props.mode === 'measure') {
@@ -2199,9 +2624,8 @@ function onMeasurementDown(
   event.stopPropagation()
   event.preventDefault()
   // 线条 / 面模式下，测量层不能吞掉取点。
-  if (props.mode === 'line' || props.mode === 'area') {
-    const placement = snapPointFor(clientToWorld(event))
-    emit('add-line', roundCoord(placement.x), roundCoord(placement.y))
+  if (lineDraftMode.value) {
+    startPan(event)
     return
   }
   if (props.mode === 'measure') {
@@ -2295,7 +2719,14 @@ function onRotateDown(
 
 /** 底图拖动本体：只有开关打开且处于几何模式时才能拖。 */
 function onBackgroundMoveDown(event: PointerEvent): void {
-  if (!backgroundEditing.value || !props.background) return
+  if (!backgroundEditing.value || !props.background) {
+    if (lineDraftMode.value && isPlacementPress(event)) {
+      event.stopPropagation()
+      event.preventDefault()
+      startPan(event)
+    }
+    return
+  }
   if (event.button !== 0) return
   event.stopPropagation()
   event.preventDefault()
@@ -2370,7 +2801,11 @@ function onControlDown(
   if (event.button !== 0) return
   event.stopPropagation()
   event.preventDefault()
-  const point = edge.route.points[index]
+  const point = edge.route.type === 'bezier'
+    ? showHandles.value?.controls[index]
+      ? screenToWorld(showHandles.value.controls[index], props.viewport)
+      : undefined
+    : edge.route.points[index]
   if (!point) return
   if (edge.route.type === 'polyline' || edge.route.type === 'orthogonal') {
     emit('select-control', 'edge', edge.id, index)
@@ -2386,12 +2821,44 @@ function onLineControlDown(
   if (event.button !== 0) return
   event.stopPropagation()
   event.preventDefault()
-  const point = line.route.points[index]
+  const point = line.route.type === 'bezier'
+    ? lineControlHandles.value?.controls[index]
+      ? screenToWorld(lineControlHandles.value.controls[index], props.viewport)
+      : undefined
+    : line.route.points[index]
   if (!point) return
   if (line.route.type === 'polyline' || line.route.type === 'orthogonal') {
     emit('select-control', 'line', line.id, index)
   }
   startControlDrag(event, 'line', line.id, index, point)
+}
+
+function onBezierAnchorDown(
+  event: PointerEvent,
+  target: 'edge' | 'line',
+  id: string,
+  index: number,
+  screenPoint: Point,
+): void {
+  if (event.button !== 0) return
+  event.stopPropagation()
+  event.preventDefault()
+  const pointerWorld = clientToWorld(event)
+  const anchorWorld = screenToWorld(screenPoint, props.viewport)
+  drag.value = {
+    kind: 'bezier-anchor',
+    pointerId: event.pointerId,
+    target,
+    id,
+    index,
+    start: clientToScreen(event),
+    offset: {
+      x: pointerWorld.x - anchorWorld.x,
+      y: pointerWorld.y - anchorWorld.y,
+    },
+    started: false,
+  }
+  capture(event.pointerId)
 }
 
 interface PointerSnapshot {
@@ -2437,16 +2904,34 @@ function applyPointerMove(move: PointerSnapshot): void {
   // 否则每次移动都会更新响应式状态，让整块画布白重渲染一次。
   const world = screenToWorld(screen, props.viewport)
   if (props.mode === 'connect' && props.connectStartId) {
+    // 连接模式也要吸附：优先节点 / 连线，线条不同域不参与。
+    const candidate = resolveSnap(world)
+    publishSnap(candidate)
+    hoverWorld.value =
+      candidate && candidate.target !== 'line' ? candidate.point : world
+  } else if (lineDraftMode.value && bezierHandlePending.value) {
+    // Tangent adjustment is hover-only, so every left drag can pan the canvas.
+    publishSnap(null)
     hoverWorld.value = world
-  } else if (props.mode === 'line' || props.mode === 'area') {
+    alignmentGuides.value = []
+  } else if (lineDraftMode.value) {
     // 线条与测量共用同一套吸附：预览线终点也落在吸附点上，做到所见即所得。
     const candidate = resolveSnap(world)
     publishSnap(candidate)
     if (props.lineDraft.length > 0) {
-      hoverWorld.value = candidate ? candidate.point : world
+      const aligned = alignFeaturePoints(
+        candidate?.point ?? world,
+        [{ x: 0, y: 0 }],
+        [...pathAlignmentTargets(), ...props.lineDraft],
+        8 / Math.max(props.viewport.k, 0.01),
+        props.alignmentOn && !props.ctrlHeld,
+      )
+      alignmentGuides.value = props.alignmentOn ? aligned.guides : []
+      hoverWorld.value = aligned.point
     } else if (hoverWorld.value !== null) {
       // 草稿结束后清掉旧指针位置，避免下一条线首帧预览到上一条线的位置。
       hoverWorld.value = null
+      alignmentGuides.value = []
     }
   } else if (props.mode === 'measure') {
     updateMeasureSnap(world)
@@ -2454,6 +2939,26 @@ function applyPointerMove(move: PointerSnapshot): void {
 
   const current = drag.value
   if (!current || current.pointerId !== move.pointerId) return
+
+  if (current.kind === 'junction') {
+    if (!current.started) {
+      if (distance(screen, current.start) <= 2) return
+      current.started = true
+      emit('junction-drag-start', current.domain, current.ownerId, current.junctionId)
+    }
+    {
+      const world = screenToWorld(screen, props.viewport)
+      emit(
+        'junction-drag-move',
+        current.domain,
+        current.ownerId,
+        current.junctionId,
+        roundCoord(world.x),
+        roundCoord(world.y),
+      )
+    }
+    return
+  }
 
   if (current.kind === 'marquee') {
     current.currentScreen = screen
@@ -2464,6 +2969,8 @@ function applyPointerMove(move: PointerSnapshot): void {
   if (current.kind === 'pan') {
     if (distance(screen, current.start) > 2) current.moved = true
     if (!current.moved) return
+    alignmentGuides.value = []
+    snapPreview.value = null
     emit('update:viewport', {
       x: current.viewport.x + (screen.x - current.start.x),
       y: current.viewport.y + (screen.y - current.start.y),
@@ -2479,11 +2986,27 @@ function applyPointerMove(move: PointerSnapshot): void {
       emit('node-drag-start', current.nodeId)
     }
     const world = screenToWorld(screen, props.viewport)
+    const proposed = {
+      x: roundCoord(world.x - current.offset.x),
+      y: roundCoord(world.y - current.offset.y),
+    }
+    const movingFeatures = nodeAlignmentPoints(current.startNode).map((point) => ({
+      x: point.x - current.startNode.x,
+      y: point.y - current.startNode.y,
+    }))
+    const alignment = alignFeaturePoints(
+      proposed,
+      movingFeatures,
+      nodeAlignmentTargets(current.nodeId),
+      8 / Math.max(props.viewport.k, 0.01),
+      props.alignmentOn && !props.ctrlHeld,
+    )
+    alignmentGuides.value = alignment.guides
     emit(
       'node-drag-move',
       current.nodeId,
-      roundCoord(world.x - current.offset.x),
-      roundCoord(world.y - current.offset.y),
+      alignment.point.x,
+      alignment.point.y,
     )
     return
   }
@@ -2548,10 +3071,12 @@ function applyPointerMove(move: PointerSnapshot): void {
     }
     const world = screenToWorld(screen, props.viewport)
     // 线条端点拖动与测量端点拖动同源：同一套吸附、同一套「内部不强制取中心」。
+    const ownJunction = junctionIdForLine(current.lineId)
     const candidate = resolveSnap(
       world,
       false,
       new Set([current.lineId]),
+      ownJunction ? new Set([ownJunction]) : undefined,
     )
     publishSnap(candidate)
     const target = candidate
@@ -2759,6 +3284,23 @@ function applyPointerMove(move: PointerSnapshot): void {
     return
   }
 
+  if (current.kind === 'bezier-anchor') {
+    if (!current.started) {
+      if (distance(screen, current.start) <= 2) return
+      current.started = true
+      emit('bezier-anchor-drag-start', current.target, current.id, current.index)
+    }
+    emit(
+      'bezier-anchor-drag-move',
+      current.target,
+      current.id,
+      current.index,
+      roundCoord(world.x - current.offset.x),
+      roundCoord(world.y - current.offset.y),
+    )
+    return
+  }
+
   if (current.kind !== 'control') return
 
   if (!current.started) {
@@ -2796,6 +3338,7 @@ function finishDrag(event: PointerEvent, cancelled: boolean): void {
   // 把最后一帧还没提交的位移补上，避免松手时丢掉末尾几个像素。
   flushPointerMove()
   drag.value = null
+  alignmentGuides.value = []
   // 拖拽结束后吸附标记没有意义，立刻收起。
   snapPreview.value = null
   release(event.pointerId)
@@ -2810,8 +3353,38 @@ function completeDrag(current: DragState, cancelled: boolean): void {
   }
   if (current.kind === 'pan') {
     if (!cancelled && !current.moved) {
+      if (current.clickAction?.kind === 'line-branch') {
+        emit(
+          'start-branch-at-line-point',
+          current.clickAction.lineId,
+          current.clickAction.junctionId,
+        )
+        return
+      }
+      // 连接模式：优先吸附到节点；否则按吸附点（可能是连线上的位置）提交。
+      if (current.place && props.mode === 'connect' && !props.branchDrawing) {
+        if (!props.connectStartId) {
+          emit('cancel-connect')
+          return
+        }
+        const candidate = resolveSnap(current.world)
+        if (candidate?.target === 'node') {
+          emit('connect-node', candidate.targetId)
+          return
+        }
+        const point =
+          candidate && candidate.target !== 'line'
+            ? candidate.point
+            : current.world
+        emit('connect-point', roundCoord(point.x), roundCoord(point.y))
+        return
+      }
       // 线条 / 面模式：空白单击永远作为“一个点”，不因当前有选中而变成取消选中。
-      if (current.place && (props.mode === 'line' || props.mode === 'area')) {
+      if (current.place && lineDraftMode.value) {
+        if (bezierHandlePending.value) {
+          emit('add-line', roundCoord(current.world.x), roundCoord(current.world.y))
+          return
+        }
         const point = snapPointFor(current.world)
         emit('add-line', roundCoord(point.x), roundCoord(point.y))
         return
@@ -2835,6 +3408,12 @@ function completeDrag(current: DragState, cancelled: boolean): void {
     return
   }
   if (current.kind === 'marquee') {
+    if (!cancelled && !current.started) {
+      // 空白处右键单击（没有拖动成框选）：回到几何编辑模式，并取消当前选择。
+      emit('enter-edit')
+      if (!isSelectionEmpty(props.selection)) emit('clear-selection')
+      return
+    }
     if (!cancelled && current.started) {
       const a = screenToWorld(current.startScreen, props.viewport)
       const b = screenToWorld(current.currentScreen, props.viewport)
@@ -2948,6 +3527,14 @@ function completeDrag(current: DragState, cancelled: boolean): void {
     }
     return
   }
+  if (current.kind === 'bezier-anchor') {
+    if (current.started) emit('bezier-anchor-drag-end')
+    return
+  }
+  if (current.kind === 'junction') {
+    if (current.started) emit('junction-drag-end')
+    return
+  }
 }
 
 function onPointerUp(event: PointerEvent): void {
@@ -2958,10 +3545,12 @@ function onPointerCancel(event: PointerEvent): void {
   finishDrag(event, true)
 }
 
-/** 双击结束多段线 / 面；按下时的点已由 -down 处理，这里只负责收尾。 */
+/** 双击闭合多段线 / 面；贝塞尔双击被保留为逐步确认手势。 */
 function onDoubleClick(event: MouseEvent): void {
   if (!draftActive.value) return
   event.preventDefault()
+  // Bézier uses successive clicks to confirm tangent handles; right-click finishes it.
+  if (props.mode === 'line' && props.lineDraftRouteType === 'bezier') return
   if (props.mode === 'area') {
     emit('finish-line')
     return
@@ -3179,6 +3768,32 @@ defineExpose({ fitView, zoomBy })
         @pointerdown.stop="onBackgroundDown"
       />
 
+      <g v-if="alignmentGuides.length" class="alignment-guides">
+        <g
+          v-for="guide in alignmentGuides"
+          :key="`${guide.axis}-${guide.from.x}-${guide.from.y}-${guide.to.x}-${guide.to.y}`"
+        >
+          <line
+            :x1="worldToScreen(guide.from, viewport).x"
+            :y1="worldToScreen(guide.from, viewport).y"
+            :x2="worldToScreen(guide.to, viewport).x"
+            :y2="worldToScreen(guide.to, viewport).y"
+          />
+          <circle
+            class="alignment-guide-point"
+            :cx="worldToScreen(guide.from, viewport).x"
+            :cy="worldToScreen(guide.from, viewport).y"
+            r="2.5"
+          />
+          <circle
+            class="alignment-guide-point"
+            :cx="worldToScreen(guide.to, viewport).x"
+            :cy="worldToScreen(guide.to, viewport).y"
+            r="2.5"
+          />
+        </g>
+      </g>
+
       <g
         v-if="background"
         class="bg-layer"
@@ -3277,9 +3892,7 @@ defineExpose({ fitView, zoomBy })
             :y="view.startCapPoint.y"
             :angle="view.startAngle"
             :size="view.capSize"
-            :color="
-              selectedEdgeSet.has(view.edge.id) ? 'var(--accent)' : view.color
-            "
+            :color="view.color"
             :arrow-style="view.edge.arrowStyle ?? 'triangle'"
             :stroke-width="view.width * viewport.k"
           />
@@ -3292,9 +3905,7 @@ defineExpose({ fitView, zoomBy })
             :y="view.endCapPoint.y"
             :angle="view.endAngle"
             :size="view.capSize"
-            :color="
-              selectedEdgeSet.has(view.edge.id) ? 'var(--accent)' : view.color
-            "
+            :color="view.color"
             :arrow-style="view.edge.arrowStyle ?? 'triangle'"
             :stroke-width="view.width * viewport.k"
           />
@@ -3331,9 +3942,7 @@ defineExpose({ fitView, zoomBy })
             :y="view.start.y"
             :angle="view.startAngle"
             :size="view.capSize"
-            :color="
-              selectedLineSet.has(view.line.id) ? 'var(--accent)' : view.color
-            "
+            :color="view.color"
             :arrow-style="view.line.arrowStyle ?? 'triangle'"
             :stroke-width="view.width"
           />
@@ -3343,9 +3952,7 @@ defineExpose({ fitView, zoomBy })
             :y="view.end.y"
             :angle="view.endAngle"
             :size="view.capSize"
-            :color="
-              selectedLineSet.has(view.line.id) ? 'var(--accent)' : view.color
-            "
+            :color="view.color"
             :arrow-style="view.line.arrowStyle ?? 'triangle'"
             :stroke-width="view.width"
           />
@@ -3374,18 +3981,59 @@ defineExpose({ fitView, zoomBy })
         </text>
       </g>
 
+      <g v-if="lineJunctions.length" class="junction-layer line-junction-layer">
+        <g
+          v-for="junction in lineJunctions"
+          :key="junction.id"
+          class="junction-marker"
+          :class="{
+            interactive: mode === 'line',
+            draggable: mode === 'select' && editActive,
+          }"
+          :transform="`translate(${junction.screen.x} ${junction.screen.y})`"
+          @pointerdown.stop.prevent="onLineJunctionDown($event, junction)"
+        >
+          <title>线条连接点</title>
+          <circle class="junction-hit" :r="junction.radius + 6" />
+          <circle
+            class="junction-ring"
+            :r="junction.radius"
+            :style="{ stroke: junction.color }"
+          />
+          <circle
+            class="junction-core"
+            :r="Math.max(2.5, junction.radius * 0.32)"
+            :style="{ fill: junction.color }"
+          />
+        </g>
+      </g>
+
       <g v-if="topologyJunctions.length" class="junction-layer">
         <g
           v-for="junction in topologyJunctions"
           :key="junction.id"
           class="junction-marker"
+          :class="{
+            interactive: mode === 'connect',
+            draggable: mode === 'select' && editActive,
+          }"
           :transform="`translate(${junction.screen.x} ${junction.screen.y})`"
+          @pointerdown.stop.prevent="onJunctionDown($event, junction)"
         >
           <title>
-            拓扑连接点 · {{ junction.branchIds.length }} 条分支
+            拓扑连接点 · {{ junction.edgeIds.length }} 条连线
           </title>
-          <circle class="junction-ring" r="6" />
-          <circle class="junction-core" r="2.5" />
+          <circle class="junction-hit" :r="junction.radius + 6" />
+          <circle
+            class="junction-ring"
+            :r="junction.radius"
+            :style="{ stroke: junction.color }"
+          />
+          <circle
+            class="junction-core"
+            :r="Math.max(2.5, junction.radius * 0.32)"
+            :style="{ fill: junction.color }"
+          />
         </g>
       </g>
 
@@ -3650,22 +4298,25 @@ defineExpose({ fitView, zoomBy })
       <g v-if="lineControlHandles" class="handles">
         <template v-if="lineControlHandles.line.route.type === 'bezier'">
           <line
-            v-if="lineControlHandles.controls[0]"
+            v-for="(guide, index) in lineControlHandles.controlGuides"
+            :key="`line-guide-${lineControlHandles.line.id}-${index}`"
             class="control-guide"
-            :x1="lineControlHandles.start.x"
-            :y1="lineControlHandles.start.y"
-            :x2="lineControlHandles.controls[0].x"
-            :y2="lineControlHandles.controls[0].y"
-          />
-          <line
-            v-if="lineControlHandles.controls[1]"
-            class="control-guide"
-            :x1="lineControlHandles.end.x"
-            :y1="lineControlHandles.end.y"
-            :x2="lineControlHandles.controls[1].x"
-            :y2="lineControlHandles.controls[1].y"
+            :x1="guide.from.x"
+            :y1="guide.from.y"
+            :x2="guide.to.x"
+            :y2="guide.to.y"
           />
         </template>
+        <g
+          v-for="anchor in lineControlHandles.anchors"
+          :key="`line-anchor-${lineControlHandles.line.id}-${anchor.index}`"
+          class="bezier-anchor-handle"
+          @pointerdown="onBezierAnchorDown($event, 'line', lineControlHandles.line.id, anchor.index, anchor.point)"
+        >
+          <title>拖动贝塞尔中间锚点（相邻控制点随动）</title>
+          <circle class="bezier-anchor-hit" :cx="anchor.point.x" :cy="anchor.point.y" r="11" />
+          <rect class="bezier-anchor-dot" :x="anchor.point.x - 5" :y="anchor.point.y - 5" width="10" height="10" rx="1.5" />
+        </g>
         <g
           v-for="(point, index) in lineControlHandles.controls"
           :key="`${lineControlHandles.line.id}-${index}`"
@@ -3847,22 +4498,25 @@ defineExpose({ fitView, zoomBy })
       <g v-if="showHandles" class="handles">
         <template v-if="showHandles.edge.route.type === 'bezier'">
           <line
-            v-if="showHandles.controls[0]"
+            v-for="(guide, index) in showHandles.controlGuides"
+            :key="`edge-guide-${showHandles.edge.id}-${index}`"
             class="control-guide"
-            :x1="showHandles.start.x"
-            :y1="showHandles.start.y"
-            :x2="showHandles.controls[0].x"
-            :y2="showHandles.controls[0].y"
-          />
-          <line
-            v-if="showHandles.controls[1]"
-            class="control-guide"
-            :x1="showHandles.end.x"
-            :y1="showHandles.end.y"
-            :x2="showHandles.controls[1].x"
-            :y2="showHandles.controls[1].y"
+            :x1="guide.from.x"
+            :y1="guide.from.y"
+            :x2="guide.to.x"
+            :y2="guide.to.y"
           />
         </template>
+        <g
+          v-for="anchor in showHandles.anchors"
+          :key="`edge-anchor-${showHandles.edge.id}-${anchor.index}`"
+          class="bezier-anchor-handle"
+          @pointerdown="onBezierAnchorDown($event, 'edge', showHandles.edge.id, anchor.index, anchor.point)"
+        >
+          <title>拖动贝塞尔中间锚点（相邻控制点随动）</title>
+          <circle class="bezier-anchor-hit" :cx="anchor.point.x" :cy="anchor.point.y" r="11" />
+          <rect class="bezier-anchor-dot" :x="anchor.point.x - 5" :y="anchor.point.y - 5" width="10" height="10" rx="1.5" />
+        </g>
         <g
           v-for="(point, index) in showHandles.controls"
           :key="`${showHandles.edge.id}-${index}`"
@@ -3907,8 +4561,16 @@ defineExpose({ fitView, zoomBy })
         class="path-insert-marker"
         :transform="`translate(${insertPointPreview.screen.x} ${insertPointPreview.screen.y - 34})`"
       >
-        <rect class="path-action-bg" x="-60" y="-13" width="120" height="26" rx="13" />
+        <rect
+          class="path-action-bg"
+          :x="insertPointPreview.insertable ? -60 : -30"
+          y="-13"
+          :width="insertPointPreview.insertable ? 120 : 60"
+          height="26"
+          rx="13"
+        />
         <g
+          v-if="insertPointPreview.insertable"
           class="path-insert-action"
           @pointerdown.stop.prevent="onInsertPointDown"
         >
@@ -3918,6 +4580,7 @@ defineExpose({ fitView, zoomBy })
         </g>
         <g
           class="path-branch-action"
+          :transform="insertPointPreview.insertable ? undefined : 'translate(-30 0)'"
           @pointerdown.stop.prevent="onBranchAtPath"
         >
           <title>从此处创建分支</title>
@@ -3944,7 +4607,7 @@ defineExpose({ fitView, zoomBy })
         <path class="branch-start-icon" d="M -4 4 L 0 0 L 4 -4 M 0 0 L 0 6" />
       </g>
 
-      <g v-if="connectPreview" class="connect-preview">
+      <g v-if="connectPreview" class="connect-preview" :class="{ snap: connectPreview.target }">
         <line
           :x1="connectPreview.start.x"
           :y1="connectPreview.start.y"
@@ -3961,9 +4624,14 @@ defineExpose({ fitView, zoomBy })
           :points="lineDraftPreview.joined"
         />
         <polyline
-          v-if="lineDraftPreview.points.length > 1"
+          v-if="lineDraftPreview.points.length > 1 && lineDraftPreview.routeType !== 'bezier'"
           class="line-draft-path"
-          :points="lineDraftPreview.joined"
+          :points="lineDraftPreview.pathJoined"
+        />
+        <path
+          v-if="lineDraftPreview.d"
+          class="line-draft-path"
+          :d="lineDraftPreview.d"
         />
         <line
           v-if="lineDraftPreview.area && lineDraftPreview.points.length >= 3"
@@ -3972,6 +4640,21 @@ defineExpose({ fitView, zoomBy })
           :y1="lineDraftPreview.last.y"
           :x2="lineDraftPreview.closeTo.x"
           :y2="lineDraftPreview.closeTo.y"
+        />
+        <line
+          v-if="lineDraftPreview.handle"
+          class="line-draft-handle"
+          :x1="lineDraftPreview.handle.from.x"
+          :y1="lineDraftPreview.handle.from.y"
+          :x2="lineDraftPreview.handle.to.x"
+          :y2="lineDraftPreview.handle.to.y"
+        />
+        <circle
+          v-if="lineDraftPreview.handle"
+          class="line-draft-handle-point"
+          :cx="lineDraftPreview.handle.to.x"
+          :cy="lineDraftPreview.handle.to.y"
+          r="3.5"
         />
         <line
           v-if="lineDraftPreview.cursor"
@@ -4249,11 +4932,6 @@ defineExpose({ fitView, zoomBy })
   transition: stroke 120ms ease, stroke-width 120ms ease;
 }
 
-.edge-line.selected {
-  stroke: var(--accent) !important;
-  stroke-width: 3.5;
-}
-
 .line-hit {
   fill: none;
   stroke: transparent;
@@ -4267,10 +4945,6 @@ defineExpose({ fitView, zoomBy })
   stroke-linecap: round;
   stroke-linejoin: round;
   pointer-events: none;
-}
-
-.line.selected .line-body {
-  stroke: var(--accent) !important;
 }
 
 .line-cap {
@@ -4401,20 +5075,11 @@ defineExpose({ fitView, zoomBy })
   stroke: #475569;
   stroke-width: 2;
   filter: drop-shadow(0 3px 5px rgba(15, 23, 42, 0.12));
-  transition: fill 120ms ease, stroke 120ms ease;
+  transition: fill 120ms ease, stroke 120ms ease, filter 120ms ease;
 }
 
 .node.hovered .node-body {
-  stroke: var(--accent);
-}
-
-.node.selected .node-body {
-  stroke: var(--accent);
-  stroke-width: 2.5;
-}
-
-.node:not(.area-node).selected .node-body {
-  fill: #eef2ff;
+  filter: drop-shadow(0 0 4px rgba(79, 70, 229, 0.65));
 }
 
 .area-selection-ring {
@@ -4477,14 +5142,28 @@ defineExpose({ fitView, zoomBy })
 .junction-layer {
   pointer-events: none;
 }
+.junction-marker.interactive {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+.junction-marker.draggable {
+  pointer-events: auto;
+  cursor: move;
+}
+.junction-hit {
+  fill: transparent;
+  pointer-events: none;
+}
+.junction-marker.interactive .junction-hit,
+.junction-marker.draggable .junction-hit {
+  pointer-events: all;
+}
 .junction-ring {
   fill: none;
-  stroke: #0f766e;
-  stroke-width: 1.5;
-  opacity: 0.8;
+  stroke-width: 2;
 }
 .junction-core {
-  fill: #0f766e;
+  stroke: none;
 }
 
 .branch-start-marker {
@@ -4542,6 +5221,22 @@ defineExpose({ fitView, zoomBy })
 .map-text.selected {
   pointer-events: auto;
   cursor: move;
+}
+
+.alignment-guides line {
+  stroke: #f43f5e;
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.alignment-guides .alignment-guide-point {
+  fill: #f43f5e;
+  stroke: #fff;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
 }
 
 .control-guide {
@@ -4616,9 +5311,17 @@ defineExpose({ fitView, zoomBy })
   pointer-events: none;
 }
 
+.connect-preview.snap line {
+  stroke: #16a34a;
+}
+
 .connect-preview circle {
   fill: var(--warning);
   pointer-events: none;
+}
+
+.connect-preview.snap circle {
+  fill: #16a34a;
 }
 
 .line-draft {
@@ -4629,6 +5332,36 @@ defineExpose({ fitView, zoomBy })
   stroke: var(--accent);
   stroke-width: 1.5;
   stroke-dasharray: 6 5;
+}
+
+.bezier-anchor-handle {
+  cursor: grab;
+}
+
+.bezier-anchor-hit {
+  fill: transparent;
+  pointer-events: all;
+  cursor: grab;
+}
+
+.bezier-anchor-dot {
+  fill: #fff;
+  stroke: #ea580c;
+  stroke-width: 2;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.25));
+}
+
+.line-draft-handle {
+  stroke: #ea580c;
+  stroke-width: 1.5;
+  stroke-dasharray: 3 3;
+}
+
+.line-draft-handle-point {
+  fill: #fff7ed;
+  stroke: #ea580c;
+  stroke-width: 1.5;
 }
 
 .line-draft-path {

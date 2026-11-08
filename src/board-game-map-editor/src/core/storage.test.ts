@@ -6,9 +6,11 @@ import {
   startupNotices,
   loadStoredDefaultNodeSize,
   loadStoredDefaultShape,
+  loadStoredNewDefaults,
   saveStoredBackground,
   saveStoredDefaultNodeSize,
   saveStoredDefaultShape,
+  saveStoredNewDefaults,
 } from './storage'
 import { createEmptyMap } from './document'
 import type { BackgroundImage } from '../types/ui'
@@ -80,6 +82,118 @@ describe('default node size memory', () => {
     expect(loadStoredDefaultNodeSize()).toBeNull()
     storage.setItem(NODE_SIZE_KEY, '{"width":40,"height":"big"}')
     expect(loadStoredDefaultNodeSize()).toBeNull()
+  })
+})
+
+describe('new object defaults memory', () => {
+  it('round-trips non-text defaults for node, area and line', () => {
+    expect(loadStoredNewDefaults()).toBeNull()
+    saveStoredNewDefaults({
+      node: {
+        shape: 'polygon',
+        width: 120,
+        height: 80,
+        sides: 6,
+        color: '#ff0000',
+        opacity: 0.7,
+        stroke: '#00ff00',
+        strokeWidth: 4,
+        showStroke: false,
+      },
+      area: {
+        color: '#ffffff',
+        opacity: 0.4,
+        stroke: '#112233',
+        strokeWidth: 3,
+        showStroke: true,
+      },
+      line: {
+        route: { type: 'polyline', points: [{ x: 1, y: 2 }], cornerRadius: 6 },
+        color: '#0000ff',
+        width: 7,
+        opacity: 0.5,
+        dash: 'dashed',
+        startCap: 'dot',
+        endCap: 'arrow',
+        arrowStyle: 'open',
+        arrowSize: 20,
+      },
+    })
+    expect(loadStoredNewDefaults()).toEqual({
+      node: {
+        shape: 'polygon',
+        width: 120,
+        height: 80,
+        sides: 6,
+        color: '#ff0000',
+        opacity: 0.7,
+        stroke: '#00ff00',
+        strokeWidth: 4,
+        showStroke: false,
+      },
+      area: {
+        color: '#ffffff',
+        opacity: 0.4,
+        stroke: '#112233',
+        strokeWidth: 3,
+        showStroke: true,
+      },
+      line: {
+        route: { type: 'polyline', points: [{ x: 1, y: 2 }], cornerRadius: 6 },
+        color: '#0000ff',
+        width: 7,
+        opacity: 0.5,
+        dash: 'dashed',
+        startCap: 'dot',
+        endCap: 'arrow',
+        arrowStyle: 'open',
+        arrowSize: 20,
+      },
+    })
+  })
+
+  it('round-trips connection defaults without control points', () => {
+    saveStoredNewDefaults({
+      edge: {
+        routeType: 'orthogonal',
+        cornerRadius: 8,
+        color: '#123456',
+        width: 6,
+        opacity: 0.65,
+        dash: 'dotted',
+        directed: true,
+        startCap: 'dot',
+        endCap: 'hollow-arrow',
+        arrowStyle: 'bar',
+        arrowSize: 22,
+      },
+    })
+    expect(loadStoredNewDefaults()).toEqual({
+      edge: {
+        routeType: 'orthogonal',
+        cornerRadius: 8,
+        color: '#123456',
+        width: 6,
+        opacity: 0.65,
+        dash: 'dotted',
+        directed: true,
+        startCap: 'dot',
+        endCap: 'hollow-arrow',
+        arrowStyle: 'bar',
+        arrowSize: 22,
+      },
+    })
+  })
+
+  it('drops invalid colors, sizes and route shapes', () => {    storage.setItem(
+      'bgme.new-object-defaults.v1',
+      JSON.stringify({
+        node: { shape: 'hexagon', width: -1, color: 'red', opacity: 2 },
+        area: { color: '#zzzzzz' },
+        line: { route: { type: 'bezier', points: [] }, width: 99 },
+      }),
+    )
+    expect(loadStoredNewDefaults()).toBeNull()
   })
 })
 
@@ -187,7 +301,7 @@ describe('background storage', () => {
 })
 
 describe('map storage keys', () => {
-  const MAP_KEY = 'bgme.map.v5'
+  const MAP_KEY = 'bgme.map.v7'
   const LEGACY_MAP_KEY = 'bgme.map.v4'
 
   function legacyDoc(title: string): string {
@@ -203,12 +317,12 @@ describe('map storage keys', () => {
     })
   }
 
-  it('writes v5 with schemaVersion 5 and reads it back', () => {
+  it('writes v7 with schemaVersion 7 and reads it back', () => {
     const map = createEmptyMap('新图')
     map.nodes = [{ id: 'a', label: '1', x: 1, y: 2 }]
     expect(saveStoredMap(map)).toBeNull()
 
-    expect(JSON.parse(storage.getItem(MAP_KEY) ?? '{}').schemaVersion).toBe(5)
+    expect(JSON.parse(storage.getItem(MAP_KEY) ?? '{}').schemaVersion).toBe(7)
     const loaded = loadStoredMap()
     expect(loaded.error).toBeUndefined()
     expect(loaded.map?.title).toBe('新图')

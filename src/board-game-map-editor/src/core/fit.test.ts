@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createEmptyMap } from './document'
 import { mapContentBounds } from './fit'
 import type { BackgroundImage } from '../types/ui'
+import { freeEndpoint, nodeEndpoint } from './endpoints'
 
 function background(): BackgroundImage {
   return {
@@ -24,16 +25,16 @@ describe('mapContentBounds', () => {
     map.edges = [
       {
         id: 'e1',
-        from: 'a',
-        to: 'b',
+        from: nodeEndpoint('a'),
+        to: nodeEndpoint('b'),
         route: { type: 'polyline', points: [{ x: 50, y: -40 }] },
       },
     ]
     map.lines = [
       {
         id: 'l1',
-        from: { x: 200, y: 200 },
-        to: { x: 240, y: 240 },
+        from: freeEndpoint({ x: 200, y: 200 }),
+        to: freeEndpoint({ x: 240, y: 240 }),
         route: { type: 'straight', points: [] },
       },
     ]

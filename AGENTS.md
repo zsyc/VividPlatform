@@ -75,7 +75,8 @@ on:
   分支 push 不匹配任何规则，也不会消耗 Actions 额度。
 - 到达一个**可验收的里程碑**（本地 `build-dist.sh` + `validate-site.sh` 都通过，
   功能自己跑得起来）之后，才合并回 `main`。
-- 合并用 `git merge --no-ff`，保留"这个分支是一个里程碑"的历史形状；合并后删除分支（本地 + 远端）。
+- 合并前先把开发分支相对 `main` 的改动 squash 成一个功能提交，再用 `git merge --no-ff` 合入，形成一个功能提交 + 一个合并提交；不要把开发分支上的全部小提交带进 `main`。
+- 原开发分支（本地 + 远端）合并后保留，由用户决定何时删除；只清理临时 squash 集成分支。
 - **Tag 只能在合并后的 `main` 上打。** `validate-tag` 会检查 commit 能否追溯到默认分支，
   未合并分支上的 commit 打 Tag 会直接被拒。
 - 一个分支 = 一个里程碑，不要长期挂着半成品分支。
@@ -227,8 +228,9 @@ DEPLOYMENTS_JSON_FILE=/tmp/deployments.json DRY_RUN=1 bash scripts/rollback-work
 
 ## 9. 协作规则（对本仓库的人类维护者）
 
-- **新功能一律走分支**：`feat/<slug>` → 里程碑 → `--no-ff` 合并回 `main` → 需要上线时再打 Tag。
+- **新功能一律走分支**：`feat/<slug>` → 里程碑 → squash 成一个功能提交，再 `--no-ff` 合并回 `main`（形成单独合并提交）→ 需要上线时再打 Tag。
   直接在 `main` 上开发新功能是错的（除非用户在当场明确要求）。
+- 合并后保留原开发分支（本地与远端），由用户决定删除；不要自行删除。Squash 集成用的临时分支在合并后可以清理。
 - **未经明确同意，不要 `git commit`、`git push`、不要打 Tag。**
   默认流程：改文件 → 本地跑 build+validate → 汇报「待提交文件清单 + 摘要」→ 停下等确认。
 - **用户说「提交」= 提交并推送**：`git commit` 后立即 `git push` 到当前分支的远端；
@@ -259,3 +261,26 @@ DEPLOYMENTS_JSON_FILE=/tmp/deployments.json DRY_RUN=1 bash scripts/rollback-work
 
 如果某个需求与上述任何一条冲突，**先停下来跟用户确认**，不要自行折中——这个平台的
 可靠性全部建立在"规则少、规则硬"上。
+
+---
+
+## 11. 需求与缺陷归档（强制流程）
+
+适用于 `src/board-game-map-editor`，其他子项目照此执行。
+
+**需求**：先登记，再实现。
+1. 在 `src/board-game-map-editor/docs/requirements-checklist.md` 增加一行（编号、契约、实现位置、验证方式）。
+2. 契约要写成可验收的行为，不写"优化体验""完善交互"这类无法判定的话。
+3. 实现后把"验证"补成具体的测试文件 + 用例名，或写明手动复现步骤。
+
+**缺陷**：先有失败路径，再修。
+1. 能写成自动化测试的，先补一条会失败的测试；UI 手势类至少给出可复现步骤。
+2. 修复后在 `src/board-game-map-editor/docs/regressions.md` 增加一行：症状、根因、修复位置、回归验证。
+3. 若修复改变了契约，同步更新 requirements-checklist 对应行。
+
+**提交前自检**（缺一项就不算完成）：
+- 本轮每一条需求/缺陷，需求表或回归表里都有对应行；
+- 每一行都能指到具体测试或用例，或写明手动步骤；
+- 新增核心逻辑（`core/`）必须有单测；纯交互手势允许只有手动步骤，但要在表里写清楚。
+
+不要把这条流程写进 README：README 面向使用者，AGENTS.md 面向代理与维护者。

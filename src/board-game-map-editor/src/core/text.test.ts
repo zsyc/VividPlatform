@@ -11,6 +11,8 @@ import {
   nodeTextPlacements,
   textOffset,
 } from './text'
+import { freeEndpoint } from './endpoints'
+import { SCHEMA_VERSION, type BoardMap } from '../types/map'
 
 function node(patch: Partial<MapNode> = {}): MapNode {
   return { id: 'n', label: '1', x: 100, y: 100, ...patch }
@@ -19,8 +21,8 @@ function node(patch: Partial<MapNode> = {}): MapNode {
 function line(patch: Partial<MapLine> = {}): MapLine {
   return {
     id: 'l',
-    from: { x: 0, y: 0 },
-    to: { x: 100, y: 0 },
+    from: freeEndpoint({ x: 0, y: 0 }),
+    to: freeEndpoint({ x: 100, y: 0 }),
     route: { type: 'straight', points: [] },
     ...patch,
   }
@@ -106,9 +108,26 @@ describe('nodeTextPlacements', () => {
   })
 })
 
+function mapWith(line: MapLine): BoardMap {
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    title: 't',
+    createdAt: '',
+    updatedAt: '',
+    nodes: [],
+    edges: [],
+    lines: [line],
+    measurements: [],
+  }
+}
+
+function placementsFor(line: MapLine) {
+  return lineTextPlacements(mapWith(line), line)
+}
+
 describe('lineTextPlacements', () => {
   it('places the whole-line label at the path midpoint', () => {
-    const placements = lineTextPlacements(line({ label: '主路' }))
+    const placements = placementsFor(line({ label: '主路' }))
     expect(placements).toHaveLength(1)
     expect(placements[0]).toMatchObject({
       key: 'line',
@@ -119,7 +138,7 @@ describe('lineTextPlacements', () => {
   })
 
   it('returns nothing for an empty label', () => {
-    expect(lineTextPlacements(line())).toEqual([])
+    expect(placementsFor(line())).toEqual([])
   })
 
   it('gives each polyline segment its own label', () => {
@@ -127,7 +146,7 @@ describe('lineTextPlacements', () => {
       route: { type: 'polyline', points: [{ x: 50, y: 0 }] },
       labels: [{ text: 'A' }, { text: 'B' }, { text: 'C' }],
     })
-    const placements = lineTextPlacements(polyline)
+    const placements = placementsFor(polyline)
     // 两个控制点 → 两段；多出来的第三条不渲染
     expect(placements.map((item) => item.key)).toEqual([0, 1])
     expect(placements[0].anchor).toEqual({ x: 25, y: 0 })
@@ -136,7 +155,7 @@ describe('lineTextPlacements', () => {
 
   it('ignores labels on non-polyline routes', () => {
     const straight = line({ labels: [{ text: '段' }] })
-    expect(lineTextPlacements(straight)).toEqual([])
+    expect(placementsFor(straight)).toEqual([])
   })
 
   it('applies per-label size and offset', () => {
@@ -144,7 +163,7 @@ describe('lineTextPlacements', () => {
       route: { type: 'polyline', points: [{ x: 50, y: 0 }] },
       labels: [{ text: 'A', fontSize: 30, offset: { x: 1, y: 2 } }],
     })
-    const placements = lineTextPlacements(polyline)
+    const placements = placementsFor(polyline)
     expect(placements[0].size).toBe(30)
     expect(placements[0].offset).toEqual({ x: 1, y: 2 })
   })

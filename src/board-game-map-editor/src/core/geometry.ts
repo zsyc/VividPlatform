@@ -427,6 +427,189 @@ export function bezierPoint(
   }
 }
 
+interface CubicSegment {
+  start: Point
+  control1: Point
+  control2: Point
+  end: Point
+}
+
+/** Route points encode each cubic as c1,c2,anchor; final anchor is the endpoint. */
+function bezierSegments(start: Point, controls: Point[], end: Point): CubicSegment[] {
+  if (controls.length < 2 || (controls.length - 2) % 3 !== 0) return []
+  const result: CubicSegment[] = []
+  let segmentStart = start
+  const count = (controls.length + 1) / 3
+  for (let index = 0; index < count; index += 1) {
+    const offset = index * 3
+    const segmentEnd = offset + 2 < controls.length ? controls[offset + 2] : end
+    result.push({
+      start: segmentStart,
+      control1: controls[offset],
+      control2: controls[offset + 1],
+      end: segmentEnd,
+    })
+    segmentStart = segmentEnd
+  }
+  return result
+}
+
+/** One quadratic-style exterior handle for each cubic segment. */
+export function bezierSegmentHandles(
+  start: Point,
+  controls: Point[],
+  end: Point,
+): Point[] {
+  return bezierSegments(start, controls, end).map((segment) => ({
+    x:
+      (3 * segment.control1.x + 3 * segment.control2.x - segment.start.x - segment.end.x) /
+      4,
+    y:
+      (3 * segment.control1.y + 3 * segment.control2.y - segment.start.y - segment.end.y) /
+      4,
+  }))
+}
+
+/** Convert one quadratic-style handle into the equivalent pair of cubic controls. */
+export function cubicControlsFromBezierHandle(
+  start: Point,
+  end: Point,
+  handle: Point,
+): [Point, Point] {
+  return [
+    {
+      x: start.x + (2 / 3) * (handle.x - start.x),
+      y: start.y + (2 / 3) * (handle.y - start.y),
+    },
+    {
+      x: end.x + (2 / 3) * (handle.x - end.x),
+      y: end.y + (2 / 3) * (handle.y - end.y),
+    },
+  ]
+}
+
+/** Move one segment's exterior handle while preserving any cubic shape offset. */
+export function moveBezierSegmentHandle(
+  start: Point,
+  controls: Point[],
+  end: Point,
+  segmentIndex: number,
+  handle: Point,
+): [Point, Point] | null {
+  const segments = bezierSegments(start, controls, end)
+  const segment = segments[segmentIndex]
+  if (!segment) return null
+  const [currentHandle] = bezierSegmentHandles(start, controls, end).slice(segmentIndex)
+  if (!currentHandle) return null
+  const dx = (handle.x - currentHandle.x) * (2 / 3)
+  const dy = (handle.y - currentHandle.y) * (2 / 3)
+  return [
+    { x: segment.control1.x + dx, y: segment.control1.y + dy },
+    { x: segment.control2.x + dx, y: segment.control2.y + dy },
+  ]
+}
+
+/** Move an interior cubic anchor and translate its two adjacent controls with it. */
+export function moveBezierAnchor(
+  controls: Point[],
+  anchorIndex: number,
+  anchor: Point,
+): Point[] | null {
+  if (
+    !Number.isInteger(anchorIndex) ||
+    anchorIndex < 2 ||
+    anchorIndex >= controls.length ||
+    anchorIndex % 3 !== 2 ||
+    anchorIndex + 1 >= controls.length
+  ) {
+    return null
+  }
+  const current = controls[anchorIndex]
+  const dx = anchor.x - current.x
+  const dy = anchor.y - current.y
+  const moved = controls.map((point) => ({ ...point }))
+  for (const index of [anchorIndex - 1, anchorIndex, anchorIndex + 1]) {
+    moved[index] = { x: controls[index].x + dx, y: controls[index].y + dy }
+  }
+  return moved
+}
+
+export function reverseBezierControls(controls: Point[]): Point[] {
+  if (controls.length < 2 || (controls.length - 2) % 3 !== 0) return [...controls].reverse()
+  const count = (controls.length + 1) / 3
+  const reversed: Point[] = []
+  for (let reverseIndex = 0; reverseIndex < count; reverseIndex += 1) {
+    const segmentIndex = count - 1 - reverseIndex
+    const offset = segmentIndex * 3
+    reversed.push({ ...controls[offset + 1] }, { ...controls[offset] })
+    if (reverseIndex < count - 1) {
+      const previousEnd = controls[offset - 1]
+      if (previousEnd) reversed.push({ ...previousEnd })
+    }
+  }
+  return reversed
+}
+
+/** Evaluate a chained cubic route with normalized global parameter [0,1]. */
+export function bezierRoutePoint(
+  start: Point,
+  controls: Point[],
+  end: Point,
+  t: number,
+): Point {
+  const segments = bezierSegments(start, controls, end)
+  if (segments.length === 0) return { ...start }
+  const scaled = clamp(t, 0, 1) * segments.length
+  const index = Math.min(segments.length - 1, Math.floor(scaled))
+  const localT = scaled >= segments.length ? 1 : scaled - index
+  const segment = segments[index]
+  return bezierPoint(segment.start, segment.control1, segment.control2, segment.end, localT)
+}
+
+/** Split a chained cubic at global t using De Casteljau; resulting route is shape-equivalent. */
+export function splitBezierControls(
+  start: Point,
+  controls: Point[],
+  end: Point,
+  t: number,
+): { controls: Point[]; point: Point } | null {
+  const segments = bezierSegments(start, controls, end)
+  if (segments.length === 0) return null
+  const scaled = clamp(t, 0, 1) * segments.length
+  const index = Math.min(segments.length - 1, Math.floor(scaled))
+  const localT = scaled >= segments.length ? 1 : scaled - index
+  const segment = segments[index]
+  const lerpPoint = (a: Point, b: Point): Point => ({
+    x: a.x + (b.x - a.x) * localT,
+    y: a.y + (b.y - a.y) * localT,
+  })
+  const p01 = lerpPoint(segment.start, segment.control1)
+  const p12 = lerpPoint(segment.control1, segment.control2)
+  const p23 = lerpPoint(segment.control2, segment.end)
+  const p012 = lerpPoint(p01, p12)
+  const p123 = lerpPoint(p12, p23)
+  const point = lerpPoint(p012, p123)
+  const left: CubicSegment = {
+    start: segment.start,
+    control1: p01,
+    control2: p012,
+    end: point,
+  }
+  const right: CubicSegment = {
+    start: point,
+    control1: p123,
+    control2: p23,
+    end: segment.end,
+  }
+  const all = [...segments.slice(0, index), left, right, ...segments.slice(index + 1)]
+  const next: Point[] = []
+  all.forEach((item, itemIndex) => {
+    next.push(item.control1, item.control2)
+    if (itemIndex < all.length - 1) next.push(item.end)
+  })
+  return { controls: next, point }
+}
+
 /**
  * 切换路线类型时尽量沿用当前形状：
  * 贝塞尔 ↔ 折线用采样点/控制点过渡，正交用自动肘形或现有路径点。
@@ -555,14 +738,17 @@ export function routeSamplePoints(
     return orthogonalPath(start, controls, end)
   }
   if (route.type === 'bezier') {
-    if (controls.length >= 2) {
+    const segments = bezierSegments(start, controls, end)
+    if (segments.length > 0) {
       const points: Point[] = []
       const steps = 32
-      for (let index = 0; index <= steps; index += 1) {
-        points.push(
-          bezierPoint(start, controls[0], controls[1], end, index / steps),
-        )
-      }
+      segments.forEach((segment, segmentIndex) => {
+        for (let index = segmentIndex === 0 ? 0 : 1; index <= steps; index += 1) {
+          points.push(bezierPoint(
+            segment.start, segment.control1, segment.control2, segment.end, index / steps,
+          ))
+        }
+      })
       return points
     }
     if (controls.length === 1) {
@@ -625,10 +811,11 @@ export function routePathD(
   if (type === 'polyline') {
     return roundedPathD([start, ...controls, end], cornerRadius)
   }
-  if (controls.length >= 2) {
-    return `${head} C ${fmt(controls[0].x)} ${fmt(controls[0].y)} ${fmt(
-      controls[1].x,
-    )} ${fmt(controls[1].y)} ${fmt(end.x)} ${fmt(end.y)}`
+  const segments = bezierSegments(start, controls, end)
+  if (segments.length > 0) {
+    return head + segments.map((segment) =>
+      ` C ${fmt(segment.control1.x)} ${fmt(segment.control1.y)} ${fmt(segment.control2.x)} ${fmt(segment.control2.y)} ${fmt(segment.end.x)} ${fmt(segment.end.y)}`,
+    ).join('')
   }
   return `${head} Q ${fmt(controls[0].x)} ${fmt(controls[0].y)} ${fmt(
     end.x,

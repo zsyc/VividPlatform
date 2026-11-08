@@ -192,7 +192,7 @@ sites/tool/board-game-map-editor/
   "createdAt": "2026-10-27T00:00:00.000Z",
   "updatedAt": "2026-10-27T00:00:00.000Z",
   "nodes": [
-    { "id": "node-a", "label": "1", "name": "起点", "region": "北境", "x": 100, "y": 80, "shape": "rect", "width": 60, "height": 40, "color": "#3b82f6", "opacity": 0.8, "stroke": "#0f172a", "showStroke": false, "rotation": 30 },
+    { "id": "node-a", "label": "1", "name": "起点", "region": "北境", "x": 100, "y": 80, "shape": "rect", "width": 60, "height": 40, "color": "#3b82f6", "opacity": 0.8, "stroke": "#0f172a", "strokeWidth": 2, "showStroke": false, "rotation": 30 },
     { "id": "node-b", "label": "2", "x": 320, "y": 180, "shape": "polygon", "width": 50, "height": 50, "sides": 6 }
   ],
   "edges": [
@@ -259,7 +259,7 @@ sites/tool/board-game-map-editor/
 - 节点坐标 `x` / `y` 是**地图坐标**，不是屏幕像素；缩放和平移不修改它们。
 - `shape` 取 `circle`（缺省）、`rect`、`ellipse`、`triangle` 或 `polygon`；`width` / `height` 是形状外接矩形（地图坐标），缺省 50（新节点会记住上一次手动调整的尺寸）；`polygon` 的 `sides` 是 3–12 的边数，缺省 5。
 - `color` 是 `#rrggbb` 填充色（缺省白色）；`opacity` 是 0–1 的不透明度（缺省 1）。深色填充会自动切换成白色文字保证可读。
-- `stroke` 是 `#rrggbb` 边框（描边）颜色（缺省深灰）；`showStroke` 是布尔值，`false` 时不显示边框（缺省 true）。
+- `stroke` 是 `#rrggbb` 边框（描边）颜色（缺省深灰）；`strokeWidth` 是 0–24 的边框粗细（地图坐标，缺省 2）；`showStroke` 是布尔值，`false` 时不显示边框（缺省 true）。
 - `rotation` 是绕节点中心的旋转角（度，缺省 0）。独立线条的旋转直接体现在 `from`/`to` 坐标上（不额外存字段）。
 - 连接是**无向**的：`from` / `to` 的书写顺序不表示方向；`directed: true` 时有向，`from→to` 画箭头，且 A→B 与 B→A 是两条不同的连接。连接的 `color` 是描边色。
 - 连线与独立线条共享线路字段：`route`（`straight` / `polyline` / `bezier` / `orthogonal` + `points` + 可选 `cornerRadius`）、`width`（1–24 地图单位）、`dash`（`solid` / `dashed` / `dotted`）、`opacity`（0–1）、`startCap` / `endCap`、`arrowStyle`（`triangle` / `open` / `bar`）、`arrowSize`。
@@ -280,7 +280,7 @@ sites/tool/board-game-map-editor/
 - 节点形状无效（不在 circle / rect / ellipse / triangle / polygon 内）
 - 节点宽 / 高不是大于 0 的数值，或多边形边数不是 3–12 的整数
 - 节点填充色不是 `#rrggbb` 形式，或不透明度不在 0–1
-- 节点边框色不是 `#rrggbb` 形式，或 `showStroke` 不是布尔值
+- 节点边框色不是 `#rrggbb` 形式，`strokeWidth` 不在 0–24，或 `showStroke` 不是布尔值
 - 连接描边色不是 `#rrggbb` 形式，或 `directed` 不是布尔值
 - 线路字段非法：线型、端点装饰、箭头样式、粗细、透明度、圆角半径
 - 线条端点坐标不是有效数值，或路线控制点数量不符合规则

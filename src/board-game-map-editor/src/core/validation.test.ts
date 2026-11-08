@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { createEmptyMap } from './document'
 import { validateMap } from './validation'
 import type { BoardMap, MapEdge, MapNode } from '../types/map'
+import { freeEndpoint, nodeEndpoint } from './endpoints'
+import { validateRouteGeometry } from './geometry-adapters'
 
 function makeMap(nodes: MapNode[], edges: MapEdge[] = []): BoardMap {
   const map = createEmptyMap('测试地图')
@@ -20,8 +22,26 @@ function edge(
   to: string,
   route: MapEdge['route'] = { type: 'straight', points: [] },
 ): MapEdge {
-  return { id, from, to, route }
+  return { id, from: nodeEndpoint(from), to: nodeEndpoint(to), route }
 }
+
+describe('validateMap line junctions', () => {
+  it('reports a line anchored to a missing line junction', () => {
+    const map = makeMap([node('a', '1')])
+    map.lines = [
+      {
+        id: 'l1',
+        from: { kind: 'line-junction', lineId: 'ghost', junctionId: 'j1' },
+        to: freeEndpoint({ x: 10, y: 0 }),
+        route: { type: 'straight', points: [] },
+      },
+    ]
+    const result = validateMap(map)
+    expect(result.errors.map((issue) => issue.code)).toContain(
+      'missing-junction-owner',
+    )
+  })
+})
 
 describe('validateMap', () => {
   it('passes a clean two-node map', () => {
@@ -177,7 +197,7 @@ describe('validateMap', () => {
       makeMap(
         [node('a', '1'), node('b', '2')],
         [
-          { id: 'e1', from: 'a', to: 'b', route: { type: 'straight', points: [] }, color: 'red' },
+          { id: 'e1', from: nodeEndpoint('a'), to: nodeEndpoint('b'), route: { type: 'straight', points: [] }, color: 'red' },
         ],
       ),
     )
@@ -188,7 +208,7 @@ describe('validateMap', () => {
       makeMap(
         [node('a', '1'), node('b', '2')],
         [
-          { id: 'e1', from: 'a', to: 'b', route: { type: 'straight', points: [] }, directed: 'yes' as never },
+          { id: 'e1', from: nodeEndpoint('a'), to: nodeEndpoint('b'), route: { type: 'straight', points: [] }, directed: 'yes' as never },
         ],
       ),
     )
@@ -202,8 +222,8 @@ describe('validateMap', () => {
       makeMap(
         [node('a', '1'), node('b', '2')],
         [
-          { id: 'e1', from: 'a', to: 'b', route: { type: 'straight', points: [] }, directed: true },
-          { id: 'e2', from: 'b', to: 'a', route: { type: 'straight', points: [] }, directed: true },
+          { id: 'e1', from: nodeEndpoint('a'), to: nodeEndpoint('b'), route: { type: 'straight', points: [] }, directed: true },
+          { id: 'e2', from: nodeEndpoint('b'), to: nodeEndpoint('a'), route: { type: 'straight', points: [] }, directed: true },
         ],
       ),
     )
@@ -228,9 +248,9 @@ describe('validateMap', () => {
     const map = createEmptyMap('线条地图')
     const route = { type: 'straight' as const, points: [] }
     map.lines = [
-      { id: 'l1', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, route, startCap: 'star' as never },
-      { id: 'l2', from: { x: 0, y: 0 }, to: { x: Number.NaN, y: 1 }, route },
-      { id: 'l3', from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, route, color: 'blue', width: -1 },
+      { id: 'l1', from: freeEndpoint({ x: 0, y: 0 }), to: freeEndpoint({ x: 1, y: 1 }), route, startCap: 'star' as never },
+      { id: 'l2', from: freeEndpoint({ x: 0, y: 0 }), to: freeEndpoint({ x: Number.NaN, y: 1 }), route },
+      { id: 'l3', from: freeEndpoint({ x: 0, y: 0 }), to: freeEndpoint({ x: 1, y: 1 }), route, color: 'blue', width: -1 },
     ]
     const result = validateMap(map)
     expect(
@@ -252,8 +272,8 @@ describe('validateMap', () => {
     map.lines = [
       {
         id: 'l1',
-        from: { x: 0, y: 0 },
-        to: { x: 10, y: 10 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 10, y: 10 }),
         route: { type: 'polyline', points: [{ x: 5, y: 0 }], cornerRadius: 4 },
         startCap: 'dot',
         endCap: 'arrow',
@@ -273,8 +293,8 @@ describe('validateMap', () => {
     map.lines = [
       {
         id: 'l1',
-        from: { x: 0, y: 0 },
-        to: { x: 0, y: 0 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 0, y: 0 }),
         route: {
           type: 'polyline',
           points: [
@@ -295,8 +315,8 @@ describe('validateMap', () => {
     map.lines = [
       {
         id: 'l1',
-        from: { x: 0, y: 0 },
-        to: { x: 10, y: 10 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 10, y: 10 }),
         route: { type: 'straight', points: [] },
         dash: 'wavy' as never,
       },
@@ -312,14 +332,14 @@ describe('validateMap', () => {
     map.lines = [
       {
         id: 'l1',
-        from: { x: 0, y: 0 },
-        to: { x: 10, y: 10 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 10, y: 10 }),
         route: { type: 'bezier', points: [{ x: 5, y: 5 }] },
       },
       {
         id: 'l2',
-        from: { x: 0, y: 0 },
-        to: { x: 10, y: 10 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 10, y: 10 }),
         route: { type: 'polyline', points: [] },
       },
     ]
@@ -330,6 +350,17 @@ describe('validateMap', () => {
     expect(
       result.errors.some((item) => item.code === 'polyline-without-points'),
     ).toBe(true)
+  })
+
+  it('accepts valid multi-segment cubic routes', () => {
+    const route = {
+      type: 'bezier' as const,
+      points: [
+        { x: 2, y: 0 }, { x: 8, y: 0 }, { x: 10, y: 5 },
+        { x: 12, y: 10 }, { x: 18, y: 10 },
+      ],
+    }
+    expect(validateRouteGeometry(route)).toEqual([])
   })
 
   it('validates measurements', () => {
@@ -632,8 +663,8 @@ describe('text semantics', () => {
     map.lines = [
       {
         id: 'l1',
-        from: { x: 0, y: 0 },
-        to: { x: 10, y: 0 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 10, y: 0 }),
         route: { type: 'straight', points: [] },
         label: 42 as unknown as string,
       },
@@ -644,8 +675,8 @@ describe('text semantics', () => {
     segmentMap.lines = [
       {
         id: 'l1',
-        from: { x: 0, y: 0 },
-        to: { x: 10, y: 0 },
+        from: freeEndpoint({ x: 0, y: 0 }),
+        to: freeEndpoint({ x: 10, y: 0 }),
         route: { type: 'straight', points: [] },
         labels: [{ text: 1 } as unknown as { text: string }],
       },

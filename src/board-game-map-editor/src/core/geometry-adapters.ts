@@ -1,6 +1,7 @@
 import type {
   BoardMap,
   MapEdge,
+  MapEdgeJunction,
   MapLine,
   MapNode,
   Point,
@@ -9,6 +10,8 @@ import type {
 import { ROUTE_TYPES } from '../types/map'
 import {
   MAX_CORNER_RADIUS,
+  bezierPoint,
+  bezierRoutePoint,
   isSimplePolygon,
   nodeBoundaryPoint,
   nodeExtent,
@@ -40,14 +43,14 @@ export type GeometryKind = 'spot-node' | 'area-node' | 'edge-route' | 'line-rout
 export type GeometryRef =
   | { kind: 'spot-node'; node: MapNode }
   | { kind: 'area-node'; node: MapNode }
-  | { kind: 'edge-route'; edge: MapEdge; from: MapNode; to: MapNode }
-  | { kind: 'line-route'; line: MapLine }
+  | { kind: 'edge-route'; edge: MapEdge; map: BoardMap }
+  | { kind: 'line-route'; line: MapLine; map: BoardMap }
 
 export interface GeometrySnapTarget {
   kind: SnapKind
   point: Point
   targetId: string
-  target: 'node' | 'edge' | 'line'
+  target: 'node' | 'edge' | 'line' | 'junction'
   /**
    * 中心候选的优先级策略：
    * - always：节点内始终吸中心（普通点节点的既有语义）；
@@ -117,36 +120,165 @@ function nodeBoundaryFor(node: MapNode, direction: Point): Point {
   )
 }
 
-/** 连线被裁剪后的两个端点（与画布渲染保持一致）。 */
-export function edgeRenderEndpoints(
-  edge: MapEdge,
-  from: MapNode,
-  to: MapNode,
-): { start: Point; end: Point } | null {
-  if (edge.from === edge.to) {
-    const startDirection = unitDirection({ x: 1, y: -0.6 })
-    const endDirection = unitDirection({ x: 1, y: 0.6 })
-    return {
-      start: nodeBoundaryFor(from, startDirection),
-      end: nodeBoundaryFor(from, endDirection),
-    }
-  }
-  const startDirection = routeStartDirection(
-    from,
-    edge.route.points,
-    to,
-    edge.route.type,
-  )
-  const endDirection = routeEndDirection(from, edge.route.points, to, edge.route.type)
-  return {
-    start: nodeBoundaryFor(from, startDirection),
-    end: nodeBoundaryFor(to, { x: -endDirection.x, y: -endDirection.y }),
-  }
-}
-
 function unitDirection(point: Point): Point {
   const length = Math.hypot(point.x, point.y) || 1
   return { x: point.x / length, y: point.y / length }
+}
+
+/** 解析后的连线端点几何；Junction 端点不做边界裁剪。 */
+export interface EdgeFrame {
+  /** 渲染起点（节点端点已裁到形状边界）。 */
+  start: Point
+  /** 渲染终点（节点端点已裁到形状边界）。 */
+  end: Point
+  selfLoop: boolean
+  fromNode?: MapNode
+  toNode?: MapNode
+}
+
+const EDGE_KEY = (id: string) => `edge\u0000${id}`
+const LINE_KEY = (id: string) => `line\u0000${id}`
+
+/** 线条端点坐标：自由坐标 / 节点中心 / 同域 Junction。 */
+export function resolveLineEndpointPoint(
+  map: BoardMap,
+  endpoint: MapLine['from'],
+  seen: Set<string> = new Set(),
+): Point | null {
+  if (endpoint.kind === 'free') return { ...endpoint.point }
+  if (endpoint.kind === 'node') {
+    const node = map.nodes.find((item) => item.id === endpoint.nodeId)
+    return node ? { x: node.x, y: node.y } : null
+  }
+  const owner = map.lines.find((item) => item.id === endpoint.lineId)
+  if (!owner) return null
+  const junction = (owner.junctions ?? []).find(
+    (item) => item.id === endpoint.junctionId,
+  )
+  if (!junction) return null
+  return resolveLineJunctionPoint(map, owner, junction, seen)
+}
+
+/** 线条两个端点的坐标。 */
+export function resolveLinePoints(
+  map: BoardMap,
+  line: MapLine,
+  seen: Set<string> = new Set(),
+): { from: Point; to: Point } | null {
+  const key = LINE_KEY(line.id)
+  if (seen.has(key)) return null
+  seen.add(key)
+  const from = resolveLineEndpointPoint(map, line.from, seen)
+  const to = resolveLineEndpointPoint(map, line.to, seen)
+  seen.delete(key)
+  if (!from || !to) return null
+  return { from, to }
+}
+
+/** 线条路线锚点坐标（贝塞尔按 t 取样，否则取路线点）。 */
+export function resolveLineJunctionPoint(
+  map: BoardMap,
+  line: MapLine,
+  junction: Pick<MapEdgeJunction, 'pointIdx' | 't'>,
+  seen: Set<string> = new Set(),
+): Point | null {
+  const points = resolveLinePoints(map, line, seen)
+  if (!points) return null
+  if (junction.t !== undefined && line.route.type === 'bezier') {
+    return bezierOnRoute(
+      line.route,
+      points.from,
+      points.to,
+      junction.t,
+    )
+  }
+  const point = line.route.points[junction.pointIdx]
+  return point ? { x: point.x, y: point.y } : null
+}
+
+function bezierOnRoute(
+  route: RouteShape,
+  start: Point,
+  end: Point,
+  t: number,
+): Point | null {
+  if (route.type !== 'bezier' || route.points.length < 2) return null
+  const clamped = Math.min(1, Math.max(0, t))
+  return bezierRoutePoint(start, route.points, end, clamped)
+}
+
+/** 连线两个端点的原始坐标（未做节点边界裁剪）。 */
+export function resolveEdgeRawEndpoints(
+  map: BoardMap,
+  edge: MapEdge,
+  seen: Set<string> = new Set(),
+): { from: Point; to: Point; fromNode?: MapNode; toNode?: MapNode } | null {
+  const key = EDGE_KEY(edge.id)
+  if (seen.has(key)) return null
+  seen.add(key)
+  const from = resolveEdgeEndpointPoint(map, edge.from, seen)
+  const to = resolveEdgeEndpointPoint(map, edge.to, seen)
+  seen.delete(key)
+  if (!from || !to) return null
+  const fromEndpoint = edge.from
+  const toEndpoint = edge.to
+  return {
+    from,
+    to,
+    fromNode:
+      fromEndpoint.kind === 'node'
+        ? map.nodes.find((node) => node.id === fromEndpoint.nodeId)
+        : undefined,
+    toNode:
+      toEndpoint.kind === 'node'
+        ? map.nodes.find((node) => node.id === toEndpoint.nodeId)
+        : undefined,
+  }
+}
+
+/** 单个连线端点坐标：节点取中心，连线 Junction 递归解析。 */
+export function resolveEdgeEndpointPoint(
+  map: BoardMap,
+  endpoint: MapEdge['from'],
+  seen: Set<string> = new Set(),
+): Point | null {
+  if (endpoint.kind === 'node') {
+    const node = map.nodes.find((item) => item.id === endpoint.nodeId)
+    return node ? { x: node.x, y: node.y } : null
+  }
+  const owner = map.edges.find((item) => item.id === endpoint.edgeId)
+  if (!owner) return null
+  const junction = (owner.junctions ?? []).find(
+    (item) => item.id === endpoint.junctionId,
+  )
+  if (!junction) return null
+  const frame = edgeRenderEndpoints(map, owner, seen)
+  if (!frame) return null
+  return junctionPointFrom(owner, junction, frame)
+}
+
+/** 连线路线锚点坐标：贝塞尔按 t 在渲染端点上取样，否则取路线点。 */
+export function edgeJunctionPoint(
+  map: BoardMap,
+  edge: MapEdge,
+  junction: Pick<MapEdgeJunction, 'pointIdx' | 't'>,
+  seen: Set<string> = new Set(),
+): Point | null {
+  const frame = edgeRenderEndpoints(map, edge, seen)
+  if (!frame) return null
+  return junctionPointFrom(edge, junction, frame)
+}
+
+function junctionPointFrom(
+  edge: MapEdge,
+  junction: Pick<MapEdgeJunction, 'pointIdx' | 't'>,
+  frame: EdgeFrame,
+): Point | null {
+  if (junction.t !== undefined && edge.route.type === 'bezier') {
+    return edgeBezierPoint(frame, edge, junction.t)
+  }
+  const point = edge.route.points[junction.pointIdx]
+  return point ? { x: point.x, y: point.y } : null
 }
 
 /**
@@ -181,18 +313,154 @@ export function selfLoopRoute(node: MapNode): {
   }
 }
 
-/** 连线旋转中心：裁剪端点 + 路线控制点的包围盒中心。 */
-export function edgeRotationCenter(
+/** 连线渲染端点：只有节点端点做形状边界裁剪，Junction 端点精确落点。 */
+export function edgeRenderEndpoints(
+  map: BoardMap,
   edge: MapEdge,
-  from: MapNode,
-  to: MapNode,
+  seen: Set<string> = new Set(),
+): EdgeFrame | null {
+  const raw = resolveEdgeRawEndpoints(map, edge, seen)
+  if (!raw) return null
+  const selfLoop =
+    edge.from.kind === 'node' &&
+    edge.to.kind === 'node' &&
+    edge.from.nodeId === edge.to.nodeId
+  if (selfLoop && raw.fromNode) {
+    const loop = selfLoopRoute(raw.fromNode)
+    return {
+      start: loop.start,
+      end: loop.end,
+      selfLoop: true,
+      fromNode: raw.fromNode,
+      toNode: raw.toNode,
+    }
+  }
+  const startDirection = routeStartDirection(
+    raw.from,
+    edge.route.points,
+    raw.to,
+    edge.route.type,
+  )
+  const endDirection = routeEndDirection(
+    raw.from,
+    edge.route.points,
+    raw.to,
+    edge.route.type,
+  )
+  return {
+    start: raw.fromNode ? nodeBoundaryFor(raw.fromNode, startDirection) : raw.from,
+    end: raw.toNode
+      ? nodeBoundaryFor(raw.toNode, { x: -endDirection.x, y: -endDirection.y })
+      : raw.to,
+    selfLoop: false,
+    fromNode: raw.fromNode,
+    toNode: raw.toNode,
+  }
+}
+
+/**
+ * 贝塞尔连线在参数 t 处的点；非贝塞尔或控制点不足时返回 null。
+ * 分支点的位置由 t 决定，因此拖动控制点/节点后仍能贴合曲线。
+ */
+export function edgeBezierPoint(
+  frame: EdgeFrame,
+  edge: MapEdge,
+  t: number,
 ): Point | null {
-  const endpoints = edgeRenderEndpoints(edge, from, to)
-  if (!endpoints) return null
+  if (
+    edge.route.type !== 'bezier' ||
+    edge.route.points.length < 2 ||
+    !Number.isFinite(t)
+  ) {
+    return null
+  }
+  const clamped = Math.min(1, Math.max(0, t))
+  // 自环实际渲染的是 selfLoopRoute 的合成控制点；用用户控制点会算到看不见的曲线上。
+  if (frame.selfLoop && frame.fromNode) {
+    const loop = selfLoopRoute(frame.fromNode)
+    return bezierPoint(
+      loop.start,
+      loop.controls[0],
+      loop.controls[1],
+      loop.end,
+      clamped,
+    )
+  }
+  return bezierRoutePoint(frame.start, edge.route.points, frame.end, clamped)
+}
+
+/** 在采样器上找离 point 最近的参数 t（连线与线条共用同一套逼近）。 */
+function nearestT(
+  sampleAt: (t: number) => Point | null,
+  point: Point,
+): number {
+  let bestT = 0
+  let bestDistance = Number.POSITIVE_INFINITY
+  const steps = 64
+  for (let index = 0; index <= steps; index += 1) {
+    const t = index / steps
+    const candidate = sampleAt(t)
+    if (!candidate) continue
+    const distance = Math.hypot(candidate.x - point.x, candidate.y - point.y)
+    if (distance < bestDistance) {
+      bestDistance = distance
+      bestT = t
+    }
+  }
+  // 在最近采样点附近再细化，避免分支落点偏离曲线。
+  const span = 1 / steps
+  for (let index = 1; index < 16; index += 1) {
+    const t = Math.min(1, Math.max(0, bestT - span + (span * 2 * index) / 16))
+    const candidate = sampleAt(t)
+    if (!candidate) continue
+    const distance = Math.hypot(candidate.x - point.x, candidate.y - point.y)
+    if (distance < bestDistance) {
+      bestDistance = distance
+      bestT = t
+    }
+  }
+  return bestT
+}
+
+/** 找到贝塞尔连线上离 point 最近的参数 t。 */
+export function nearestBezierT(
+  map: BoardMap,
+  edge: MapEdge,
+  point: Point,
+): number | null {
+  if (edge.route.type !== 'bezier' || edge.route.points.length < 2) {
+    return null
+  }
+  const frame = edgeRenderEndpoints(map, edge)
+  if (!frame) return null
+  return nearestT((t) => edgeBezierPoint(frame, edge, t), point)
+}
+
+/** 找到贝塞尔线条上离 point 最近的参数 t（与连线同一套语义）。 */
+export function nearestLineBezierT(
+  map: BoardMap,
+  line: MapLine,
+  point: Point,
+): number | null {
+  if (line.route.type !== 'bezier' || line.route.points.length < 2) {
+    return null
+  }
+  const points = resolveLinePoints(map, line)
+  if (!points) return null
+  return nearestT(
+    (t) => bezierOnRoute(line.route, points.from, points.to, t),
+    point,
+  )
+}
+
+/** 连线旋转中心：裁剪端点 + 路线控制点的包围盒中心。 */
+export function edgeRotationCenter(map: BoardMap, edge: MapEdge): Point | null {
+  const frame = edgeRenderEndpoints(map, edge)
+  if (!frame) return null
   const points =
-    edge.from === edge.to
-      ? selfLoopRoute(from).polyline
-      : [endpoints.start, ...edge.route.points, endpoints.end]
+    frame.selfLoop && frame.fromNode
+      ? selfLoopRoute(frame.fromNode).polyline
+      : [frame.start, ...edge.route.points, frame.end]
   const xs = points.map((point) => point.x)
   const ys = points.map((point) => point.y)
   return {
@@ -200,6 +468,7 @@ export function edgeRotationCenter(
     y: (Math.min(...ys) + Math.max(...ys)) / 2,
   }
 }
+
 
 /** area 几何有效性。message 是相对 subject 的后缀。 */
 export function validateAreaGeometry(node: MapNode): GeometryIssue[] {
@@ -291,11 +560,14 @@ export function validateRouteGeometry(route: RouteShape): GeometryIssue[] {
       message: '是折线，但没有控制点；请改用直线或至少添加 1 个控制点。',
     })
   }
-  if (route.type === 'bezier' && route.points.length !== 2) {
+  if (
+    route.type === 'bezier' &&
+    (route.points.length < 2 || (route.points.length - 2) % 3 !== 0)
+  ) {
     issues.push({
       severity: 'error',
       code: 'bezier-point-count',
-      message: `的贝塞尔曲线需要 2 个控制点（当前 ${route.points.length} 个）。`,
+      message: `的贝塞尔路线需按 c1、c2、锚点编码完整曲线段（至少 2 个控制点，后续每段增加 3 点；当前 ${route.points.length} 个）。`,
     })
   }
   if (route.cornerRadius !== undefined) {
@@ -598,37 +870,34 @@ function rotateOffset(point: Point, deltaDegrees: number): Point {
 const edgeRouteAdapter: GeometryAdapter<'edge-route'> = {
   kind: 'edge-route',
   bounds(ref) {
-    if (ref.edge.from === ref.edge.to) {
-      return pointsBounds(selfLoopRoute(ref.from).polyline)
-    }
-    const endpoints = edgeRenderEndpoints(ref.edge, ref.from, ref.to)
-    if (!endpoints) return null
-    const polyline = routePolyline(
-      endpoints.start,
-      ref.edge.route.points,
-      endpoints.end,
-      ref.edge.route,
-    )
+    const frame = edgeRenderEndpoints(ref.map, ref.edge)
+    if (!frame) return null
+    const polyline = frame.selfLoop && frame.fromNode
+      ? selfLoopRoute(frame.fromNode).polyline
+      : routePolyline(
+          frame.start,
+          ref.edge.route.points,
+          frame.end,
+          ref.edge.route,
+        )
     return pointsBounds(polyline)
   },
   prefilterBounds(ref) {
-    if (ref.edge.from === ref.edge.to) {
-      const loop = selfLoopRoute(ref.from)
+    const frame = edgeRenderEndpoints(ref.map, ref.edge)
+    if (!frame) return null
+    if (frame.selfLoop && frame.fromNode) {
+      const loop = selfLoopRoute(frame.fromNode)
       return pointsBounds([loop.start, ...loop.controls, loop.end])
     }
-    const endpoints = edgeRenderEndpoints(ref.edge, ref.from, ref.to)
-    if (!endpoints) return null
-    return pointsBounds([
-      endpoints.start,
-      ...ref.edge.route.points,
-      endpoints.end,
-    ])
+    return pointsBounds([frame.start, ...ref.edge.route.points, frame.end])
   },
   snapTargets(ref, point) {
-    if (ref.edge.from === ref.edge.to) {
+    const frame = edgeRenderEndpoints(ref.map, ref.edge)
+    if (!frame) return []
+    if (frame.selfLoop && frame.fromNode) {
       // 自环没有用户可编辑的控制点：控制点是渲染合成出来的，不能作为 corner 候选，
       // 否则低缩放下会把指针吸到环外的隐形位置。只提供曲线上的最近点。
-      const loop = selfLoopRoute(ref.from)
+      const loop = selfLoopRoute(frame.fromNode)
       const nearest = nearestOnPolyline(point, loop.polyline)
       return nearest
         ? [
@@ -641,8 +910,6 @@ const edgeRouteAdapter: GeometryAdapter<'edge-route'> = {
           ]
         : []
     }
-    const endpoints = edgeRenderEndpoints(ref.edge, ref.from, ref.to)
-    if (!endpoints) return []
     const targets: GeometrySnapTarget[] = []
     for (const corner of routeCorners(ref.edge.route)) {
       targets.push({
@@ -653,9 +920,9 @@ const edgeRouteAdapter: GeometryAdapter<'edge-route'> = {
       })
     }
     const polyline = routePolyline(
-      endpoints.start,
+      frame.start,
       ref.edge.route.points,
-      endpoints.end,
+      frame.end,
       ref.edge.route,
     )
     const nearest = nearestOnPolyline(point, polyline)
@@ -694,29 +961,32 @@ const edgeRouteAdapter: GeometryAdapter<'edge-route'> = {
   },
 }
 
+/** 端点是否自由坐标（只有自由端点能随线条变换移动）。 */
+export function isFreeLineEndpoint(endpoint: MapLine['from']): boolean {
+  return endpoint.kind === 'free'
+}
+
 const lineRouteAdapter: GeometryAdapter<'line-route'> = {
   kind: 'line-route',
   bounds(ref) {
-    const polyline = routePolyline(
-      ref.line.from,
-      ref.line.route.points,
-      ref.line.to,
-      ref.line.route,
+    const points = resolveLinePoints(ref.map, ref.line)
+    if (!points) return null
+    return pointsBounds(
+      routePolyline(points.from, ref.line.route.points, points.to, ref.line.route),
     )
-    return pointsBounds(polyline)
   },
   prefilterBounds(ref) {
-    return pointsBounds([
-      ref.line.from,
-      ...ref.line.route.points,
-      ref.line.to,
-    ])
+    const points = resolveLinePoints(ref.map, ref.line)
+    if (!points) return null
+    return pointsBounds([points.from, ...ref.line.route.points, points.to])
   },
   snapTargets(ref, point) {
     const line = ref.line
+    const points = resolveLinePoints(ref.map, line)
+    if (!points) return []
     const targets: GeometrySnapTarget[] = [
-      { kind: 'endpoint', point: line.from, targetId: line.id, target: 'line' },
-      { kind: 'endpoint', point: line.to, targetId: line.id, target: 'line' },
+      { kind: 'endpoint', point: points.from, targetId: line.id, target: 'line' },
+      { kind: 'endpoint', point: points.to, targetId: line.id, target: 'line' },
     ]
     for (const corner of routeCorners(line.route)) {
       targets.push({
@@ -727,9 +997,9 @@ const lineRouteAdapter: GeometryAdapter<'line-route'> = {
       })
     }
     const polyline = routePolyline(
-      line.from,
+      points.from,
       line.route.points,
-      line.to,
+      points.to,
       line.route,
     )
     const nearest = nearestOnPolyline(point, polyline)
@@ -745,8 +1015,18 @@ const lineRouteAdapter: GeometryAdapter<'line-route'> = {
   },
   rotate(ref, deltaDegrees, center) {
     const line = ref.line
-    line.from = rotatePoint(line.from, center, deltaDegrees)
-    line.to = rotatePoint(line.to, center, deltaDegrees)
+    if (line.from.kind === 'free') {
+      line.from = {
+        kind: 'free',
+        point: rotatePoint(line.from.point, center, deltaDegrees),
+      }
+    }
+    if (line.to.kind === 'free') {
+      line.to = {
+        kind: 'free',
+        point: rotatePoint(line.to.point, center, deltaDegrees),
+      }
+    }
     line.route.points = line.route.points.map((point) =>
       rotatePoint(point, center, deltaDegrees),
     )
@@ -756,8 +1036,18 @@ const lineRouteAdapter: GeometryAdapter<'line-route'> = {
   },
   translate(ref, delta) {
     const line = ref.line
-    line.from = { x: line.from.x + delta.x, y: line.from.y + delta.y }
-    line.to = { x: line.to.x + delta.x, y: line.to.y + delta.y }
+    if (line.from.kind === 'free') {
+      line.from = {
+        kind: 'free',
+        point: { x: line.from.point.x + delta.x, y: line.from.point.y + delta.y },
+      }
+    }
+    if (line.to.kind === 'free') {
+      line.to = {
+        kind: 'free',
+        point: { x: line.to.point.x + delta.x, y: line.to.point.y + delta.y },
+      }
+    }
     line.route.points = line.route.points.map((point) => ({
       x: point.x + delta.x,
       y: point.y + delta.y,
@@ -769,8 +1059,12 @@ const lineRouteAdapter: GeometryAdapter<'line-route'> = {
       x: anchor.x + (point.x - anchor.x) * factor,
       y: anchor.y + (point.y - anchor.y) * factor,
     })
-    line.from = scalePoint(line.from)
-    line.to = scalePoint(line.to)
+    if (line.from.kind === 'free') {
+      line.from = { kind: 'free', point: scalePoint(line.from.point) }
+    }
+    if (line.to.kind === 'free') {
+      line.to = { kind: 'free', point: scalePoint(line.to.point) }
+    }
     line.route.points = line.route.points.map(scalePoint)
     transformLineTextOffsets(line, (offset) => scaleOffset(offset, factor))
   },
@@ -822,15 +1116,12 @@ export function geometryRefs(map: BoardMap): GeometryRef[] {
       }
     }
   }
-  const nodeById = new Map(map.nodes.map((node) => [node.id, node]))
   for (const edge of map.edges) {
-    const from = nodeById.get(edge.from)
-    const to = nodeById.get(edge.to)
-    if (!from || !to) continue
-    refs.push({ kind: 'edge-route', edge, from, to })
+    // 端点可能引用其它连线的 Junction：能否解析由 adapter 的 bounds 再判定。
+    refs.push({ kind: 'edge-route', edge, map })
   }
   for (const line of map.lines) {
-    refs.push({ kind: 'line-route', line })
+    refs.push({ kind: 'line-route', line, map })
   }
   return refs
 }

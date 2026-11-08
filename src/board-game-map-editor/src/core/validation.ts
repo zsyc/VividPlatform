@@ -1,4 +1,6 @@
 import { connectionIdentity, nodeLabel } from './document'
+import { detectAnchorCycles } from './anchor-dependencies'
+import { endpointKey } from './endpoints'
 import { isValidHexColor } from './color'
 import { FORBIDDEN_PROP_KEYS, ROLE_PATTERN } from './io'
 import {
@@ -554,32 +556,62 @@ export function validateMap(map: BoardMap): ValidationResult {
       edgeIds.add(edge.id)
     }
 
-    const from = nodeById.get(edge.from)
-    const to = nodeById.get(edge.to)
-    if (!from) {
+    const from = edge.from.kind === 'node' ? nodeById.get(edge.from.nodeId) : undefined
+    const to = edge.to.kind === 'node' ? nodeById.get(edge.to.nodeId) : undefined
+    if (edge.from.kind === 'node' && !from) {
       add(
         'error',
         'missing-endpoint',
-        `连接 ${edge.id} 引用了不存在的起点节点「${String(edge.from)}」。`,
+        `连接 ${edge.id} 引用了不存在的起点节点「${edge.from.nodeId}」。`,
         { edgeId: edge.id },
       )
     }
-    if (!to) {
+    if (edge.to.kind === 'node' && !to) {
       add(
         'error',
         'missing-endpoint',
-        `连接 ${edge.id} 引用了不存在的终点节点「${String(edge.to)}」。`,
+        `连接 ${edge.id} 引用了不存在的终点节点「${edge.to.nodeId}」。`,
         { edgeId: edge.id },
       )
     }
     if (from) connectedNodeIds.add(from.id)
     if (to) connectedNodeIds.add(to.id)
 
-    if (edge.from === edge.to && from) {
+    for (const endpoint of [edge.from, edge.to]) {
+      if (endpoint.kind !== 'edge-junction') continue
+      const owner = map.edges.find((item) => item.id === endpoint.edgeId)
+      if (!owner) {
+        add(
+          'error',
+          'missing-junction-owner',
+          `连接 ${edge.id} 引用了不存在的连线「${endpoint.edgeId}」。`,
+          { edgeId: edge.id },
+        )
+        continue
+      }
+      if (!(owner.junctions ?? []).some((item) => item.id === endpoint.junctionId)) {
+        add(
+          'error',
+          'missing-junction',
+          `连接 ${edge.id} 引用了连线「${owner.id}」上不存在的连接点「${endpoint.junctionId}」。`,
+          { edgeId: edge.id },
+        )
+      }
+      if (owner.id === edge.id) {
+        add(
+          'error',
+          'junction-self-reference',
+          `连接 ${edge.id} 的端点引用了自身路线上的连接点。`,
+          { edgeId: edge.id },
+        )
+      }
+    }
+
+    if (endpointKey(edge.from) === endpointKey(edge.to)) {
       add(
         'warning',
         'self-loop',
-        `连接「${nodeLabel(from)}」到自身的自环。`,
+        `连接 ${edge.id} 的两个端点相同（自环）。`,
         { edgeId: edge.id },
       )
     }
@@ -587,12 +619,10 @@ export function validateMap(map: BoardMap): ValidationResult {
     const key = connectionIdentity(edge)
     const previous = connectionKeys.get(key)
     if (previous) {
-      const fromName = nodeLabel(nodeById.get(edge.from))
-      const toName = nodeLabel(nodeById.get(edge.to))
       add(
         'warning',
         'duplicate-connection',
-        `「${fromName}」与「${toName}」之间存在重复连接。`,
+        `连接 ${edge.id} 与 ${previous.id} 连接了相同的两端。`,
         { edgeId: edge.id },
       )
     } else {
@@ -721,25 +751,64 @@ export function validateMap(map: BoardMap): ValidationResult {
       lineIds.add(line.id)
     }
 
-    if (
-      !line.from ||
-      !isFiniteNumber(line.from.x) ||
-      !isFiniteNumber(line.from.y)
-    ) {
-      add('error', 'invalid-line-point', `线条 ${line.id} 的起点不是有效坐标。`)
+    const checkLineEndpoint = (
+      endpoint: MapLine['from'],
+      label: string,
+    ): void => {
+      if (endpoint.kind === 'free') {
+        if (
+          !isFiniteNumber(endpoint.point.x) ||
+          !isFiniteNumber(endpoint.point.y)
+        ) {
+          add(
+            'error',
+            'invalid-line-point',
+            `线条 ${line.id} 的${label}不是有效坐标。`,
+          )
+        }
+        return
+      }
+      if (endpoint.kind === 'node') {
+        if (!nodeById.has(endpoint.nodeId)) {
+          add(
+            'error',
+            'missing-line-anchor',
+            `线条 ${line.id} 的${label}视觉锚定到不存在的节点「${endpoint.nodeId}」。`,
+          )
+        }
+        return
+      }
+      const owner = map.lines.find((item) => item.id === endpoint.lineId)
+      if (!owner) {
+        add(
+          'error',
+          'missing-junction-owner',
+          `线条 ${line.id} 的${label}引用了不存在的线条「${endpoint.lineId}」。`,
+        )
+        return
+      }
+      if (!(owner.junctions ?? []).some((item) => item.id === endpoint.junctionId)) {
+        add(
+          'error',
+          'missing-junction',
+          `线条 ${line.id} 的${label}引用了线条「${owner.id}」上不存在的连接点「${endpoint.junctionId}」。`,
+        )
+      }
+      if (owner.id === line.id) {
+        add(
+          'error',
+          'junction-self-reference',
+          `线条 ${line.id} 的${label}引用了自身路线上的连接点。`,
+        )
+      }
     }
-    if (!line.to || !isFiniteNumber(line.to.x) || !isFiniteNumber(line.to.y)) {
-      add('error', 'invalid-line-point', `线条 ${line.id} 的终点不是有效坐标。`)
-    }
+    checkLineEndpoint(line.from, '起点')
+    checkLineEndpoint(line.to, '终点')
     if (
-      line.from &&
-      line.to &&
-      isFiniteNumber(line.from.x) &&
-      isFiniteNumber(line.from.y) &&
-      isFiniteNumber(line.to.x) &&
-      isFiniteNumber(line.to.y) &&
-      line.from.x === line.to.x &&
-      line.from.y === line.to.y &&
+      line.from.kind === 'free' &&
+      line.to.kind === 'free' &&
+      line.from.point.x === line.to.point.x &&
+      line.from.point.y === line.to.point.y &&
       line.route.points.length === 0
     ) {
       add('warning', 'zero-length-line', `线条 ${line.id} 的两个端点重合。`)
@@ -850,7 +919,11 @@ export function validateMap(map: BoardMap): ValidationResult {
   }
 
   for (const issue of buildTopology(map).issues) {
-    add('warning', issue.code, issue.message, { lineId: issue.lineId })
+    add('error', issue.code, issue.message, { edgeId: issue.edgeId })
+  }
+
+  for (const problem of detectAnchorCycles(map)) {
+    add('error', 'anchor-dependency-cycle', problem)
   }
 
   return {

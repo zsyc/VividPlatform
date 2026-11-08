@@ -32,7 +32,6 @@ export function selectedGeometryRefs(
   const nodeIds = new Set(selection.nodes)
   const edgeIds = new Set(selection.edges)
   const lineIds = new Set(selection.lines)
-  const nodeById = new Map(map.nodes.map((node) => [node.id, node]))
   const refs: GeometryRef[] = []
 
   for (const node of map.nodes) {
@@ -40,13 +39,10 @@ export function selectedGeometryRefs(
   }
   for (const edge of map.edges) {
     if (!edgeIds.has(edge.id)) continue
-    const from = nodeById.get(edge.from)
-    const to = nodeById.get(edge.to)
-    if (!from || !to) continue
-    refs.push({ kind: 'edge-route', edge, from, to })
+    refs.push({ kind: 'edge-route', edge, map })
   }
   for (const line of map.lines) {
-    if (lineIds.has(line.id)) refs.push({ kind: 'line-route', line })
+    if (lineIds.has(line.id)) refs.push({ kind: 'line-route', line, map })
   }
   return refs
 }
@@ -54,6 +50,7 @@ export function selectedGeometryRefs(
 /**
  * 组变换的几何范围：显式选中的对象 + 两端节点都在选择内的内部连线。
  * 只选中一端节点的连线不纳入，避免把端点留在原地、只转控制点。
+ * Junction 端点不属于节点，因此不构成“内部连线”。
  */
 export function transformableGeometryRefs(
   map: BoardMap,
@@ -62,14 +59,14 @@ export function transformableGeometryRefs(
   const refs = selectedGeometryRefs(map, selection)
   const selectedNodes = new Set(selection.nodes)
   const includedEdges = new Set(selection.edges)
-  const nodeById = new Map(map.nodes.map((node) => [node.id, node]))
   for (const edge of map.edges) {
     if (includedEdges.has(edge.id)) continue
-    if (!selectedNodes.has(edge.from) || !selectedNodes.has(edge.to)) continue
-    const from = nodeById.get(edge.from)
-    const to = nodeById.get(edge.to)
-    if (!from || !to) continue
-    refs.push({ kind: 'edge-route', edge, from, to })
+    if (edge.from.kind !== 'node') continue
+    if (edge.to.kind !== 'node') continue
+    if (!selectedNodes.has(edge.from.nodeId) || !selectedNodes.has(edge.to.nodeId)) {
+      continue
+    }
+    refs.push({ kind: 'edge-route', edge, map })
     includedEdges.add(edge.id)
   }
   return refs
@@ -83,7 +80,11 @@ export function transformableEdgeIds(
   const ids = new Set(selection.edges)
   const selectedNodes = new Set(selection.nodes)
   for (const edge of map.edges) {
-    if (selectedNodes.has(edge.from) && selectedNodes.has(edge.to)) {
+    if (edge.from.kind !== 'node' || edge.to.kind !== 'node') continue
+    if (
+      selectedNodes.has(edge.from.nodeId) &&
+      selectedNodes.has(edge.to.nodeId)
+    ) {
       ids.add(edge.id)
     }
   }
@@ -183,8 +184,8 @@ export function restoreSelectionGeometry(
     if (!lineIds.has(line.id)) continue
     const base = sourceLines.get(line.id)
     if (!base) continue
-    line.from = { x: base.from.x, y: base.from.y }
-    line.to = { x: base.to.x, y: base.to.y }
+    line.from = cloneLineEndpoint(base.from)
+    line.to = cloneLineEndpoint(base.to)
     line.route.points = clonePoints(base.route.points) ?? []
     line.textStyle = cloneTextStyle(base.textStyle)
     line.labels = base.labels?.map((label) => ({
@@ -192,6 +193,14 @@ export function restoreSelectionGeometry(
       offset: label.offset ? { x: label.offset.x, y: label.offset.y } : undefined,
     }))
   }
+}
+
+/** 端点引用是不可变值：恢复快照时按值复制，避免共享同一个对象。 */
+function cloneLineEndpoint(endpoint: MapLine['from']): MapLine['from'] {
+  if (endpoint.kind === 'free') {
+    return { kind: 'free', point: { x: endpoint.point.x, y: endpoint.point.y } }
+  }
+  return { ...endpoint }
 }
 
 export function scaleSelection(

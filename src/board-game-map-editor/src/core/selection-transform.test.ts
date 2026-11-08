@@ -11,6 +11,7 @@ import {
   transformableEdgeIds,
   transformableGeometryRefs,
 } from './selection-transform'
+import { freeEndpoint, nodeEndpoint } from './endpoints'
 
 function selectionOf(lines: string[]): Selection {
   return { nodes: [], edges: [], lines, measurements: [] }
@@ -21,14 +22,14 @@ function mapWithLines() {
   map.lines = [
     {
       id: 'l1',
-      from: { x: 0, y: 0 },
-      to: { x: 200, y: 0 },
+      from: freeEndpoint({ x: 0, y: 0 }),
+      to: freeEndpoint({ x: 200, y: 0 }),
       route: { type: 'polyline', points: [{ x: 100, y: 60 }] },
     },
     {
       id: 'l2',
-      from: { x: 300, y: 0 },
-      to: { x: 500, y: 0 },
+      from: freeEndpoint({ x: 300, y: 0 }),
+      to: freeEndpoint({ x: 500, y: 0 }),
       route: { type: 'straight', points: [] },
     },
   ]
@@ -48,8 +49,8 @@ describe('selection transform', () => {
   it('scales lines around an anchor', () => {
     const map = mapWithLines()
     scaleSelection(map, selectionOf(['l1']), 2, { x: 0, y: 0 })
-    expect(map.lines[0].from).toEqual({ x: 0, y: 0 })
-    expect(map.lines[0].to).toEqual({ x: 400, y: 0 })
+    expect(map.lines[0].from).toEqual(freeEndpoint({ x: 0, y: 0 }))
+    expect(map.lines[0].to).toEqual(freeEndpoint({ x: 400, y: 0 }))
     expect(map.lines[0].route.points[0]).toEqual({ x: 200, y: 120 })
     expect(map.lines[1]).toEqual(mapWithLines().lines[1])
   })
@@ -57,10 +58,15 @@ describe('selection transform', () => {
   it('rotates lines around an anchor', () => {
     const map = mapWithLines()
     rotateSelection(map, selectionOf(['l1']), 90, { x: 0, y: 0 })
-    expect(map.lines[0].from.x).toBeCloseTo(0, 6)
-    expect(map.lines[0].from.y).toBeCloseTo(0, 6)
-    expect(map.lines[0].to.x).toBeCloseTo(0, 6)
-    expect(map.lines[0].to.y).toBeCloseTo(200, 6)
+    const from = map.lines[0].from
+    const to = map.lines[0].to
+    if (from.kind !== 'free' || to.kind !== 'free') {
+      throw new Error('expected free endpoints')
+    }
+    expect(from.point.x).toBeCloseTo(0, 6)
+    expect(from.point.y).toBeCloseTo(0, 6)
+    expect(to.point.x).toBeCloseTo(0, 6)
+    expect(to.point.y).toBeCloseTo(200, 6)
     expect(map.lines[0].route.points[0].x).toBeCloseTo(-60, 6)
     expect(map.lines[0].route.points[0].y).toBeCloseTo(100, 6)
   })
@@ -88,16 +94,16 @@ describe('selection transform', () => {
     map.edges = [
       {
         id: 'inner',
-        from: 'a',
-        to: 'b',
+        from: nodeEndpoint('a'),
+        to: nodeEndpoint('b'),
         route: { type: 'polyline', points: [{ x: 50, y: 20 }] },
       },
     ]
     map.lines = [
       {
         id: 'l',
-        from: { x: 0, y: 50 },
-        to: { x: 100, y: 50 },
+        from: freeEndpoint({ x: 0, y: 50 }),
+        to: freeEndpoint({ x: 100, y: 50 }),
         route: { type: 'straight', points: [] },
         textStyle: { fontSize: 12, offset: { x: 4, y: 2 } },
       },
@@ -132,14 +138,14 @@ describe('selection transform', () => {
     map.edges = [
       {
         id: 'inner',
-        from: 'a',
-        to: 'b',
+        from: nodeEndpoint('a'),
+        to: nodeEndpoint('b'),
         route: { type: 'polyline', points: [{ x: 50, y: 20 }] },
       },
       {
         id: 'partial',
-        from: 'b',
-        to: 'c',
+        from: nodeEndpoint('b'),
+        to: nodeEndpoint('c'),
         route: { type: 'polyline', points: [{ x: 150, y: 20 }] },
       },
     ]

@@ -75,6 +75,16 @@ const ready = computed(
   () => !!cvModule.value && !!sourceDataUrl.value && points.value.length === 4,
 )
 
+/**
+ * 全画幅时可以直接用原图字节，但仅限没有 Profile 世界坐标、
+ * 且不是重新校正已有配准照片的场景；否则会丢失配准信息。
+ */
+const canPassThroughOriginal = computed(
+  () =>
+    !props.canonicalSize &&
+    !(props.initialCorners && props.initialCorners.length === 4),
+)
+
 const worldSize = computed(() => {
   const canonical = props.canonicalSize
   if (canonical && canonical.width > 0 && canonical.height > 0) {
@@ -134,10 +144,10 @@ async function sha256Hex(buffer: ArrayBuffer): Promise<string | null> {
 
 function defaultPoints(width: number, height: number): Point[] {
   return [
-    { x: width * 0.01, y: height * 0.01 },
-    { x: width * 0.99, y: height * 0.01 },
-    { x: width * 0.99, y: height * 0.99 },
-    { x: width * 0.01, y: height * 0.99 },
+    { x: 0, y: 0 },
+    { x: width, y: 0 },
+    { x: width, y: height },
+    { x: 0, y: height },
   ]
 }
 
@@ -347,8 +357,35 @@ function onApplyRaw(): void {
   })
 }
 
+/** 四角是否仍贴着原图边缘：是的话完全不需要重采样。 */
+function isFullFrame(): boolean {
+  if (points.value.length !== 4) return false
+  const width = imageWidth.value
+  const height = imageHeight.value
+  if (!width || !height) return false
+  const expected = [
+    { x: 0, y: 0 },
+    { x: width, y: 0 },
+    { x: width, y: height },
+    { x: 0, y: height },
+  ]
+  return points.value.every((point, index) => {
+    const target = expected[index]
+    return (
+      Math.abs(point.x - target.x) <= 0.5 &&
+      Math.abs(point.y - target.y) <= 0.5
+    )
+  })
+}
+
 async function onApply(): Promise<void> {
-  if (!ready.value || busy.value) return
+  if (busy.value) return
+  // 没有调整四个角时直接使用原始文件字节，避免任何重编码/裁剪。
+  if (isFullFrame() && canPassThroughOriginal.value) {
+    onApplyRaw()
+    return
+  }
+  if (!ready.value) return
   busy.value = true
   errorText.value = ''
   try {
@@ -356,12 +393,13 @@ async function onApply(): Promise<void> {
     const image = await readImage(sourceDataUrl.value)
     const { width, height } = worldSize.value
     const warped = warp(cv, image, points.value, width, height, 1)
-    const dataUrl = warped.toDataURL('image/jpeg', 0.92)
+    // 校正结果必须无损：PNG 不会像 JPEG 那样在导出/zip 中再次损失细节。
+    const dataUrl = warped.toDataURL('image/png')
     emit('apply', {
       dataUrl,
       width,
       height,
-      name: `${sourceName.value.replace(/\.[^.]+$/, '')}-校正.jpg`,
+      name: `${sourceName.value.replace(/\.[^.]+$/, '')}-校正.png`,
       sourceDataUrl: sourceDataUrl.value,
       fingerprint: fingerprint.value ?? {
         name: sourceName.value,

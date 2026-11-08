@@ -7,6 +7,7 @@ import {
   serializeProfile,
 } from './profile'
 import type { BoardProfile, PhotoRegistration } from '../types/candidate'
+import { freeEndpoint, lineJunctionEndpoint, nodeEndpoint, visualNodeEndpoint } from './endpoints'
 
 function registration(): PhotoRegistration {
   return {
@@ -43,25 +44,19 @@ function profile(): BoardProfile {
   map.lines = [
     {
       id: 'line-1',
-      from: { x: 10, y: 20 },
-      to: { x: 200, y: 320 },
+      from: freeEndpoint({ x: 10, y: 20 }),
+      to: freeEndpoint({ x: 200, y: 320 }),
       route: { type: 'polyline', points: [{ x: 90, y: 120 }] },
+      junctions: [{ id: 'j1', pointIdx: 0 }],
       role: 'route',
       props: { classAlias: '航道' },
     },
     {
       id: 'branch-1',
-      from: { x: 90, y: 120 },
-      to: { x: 640.5, y: 812.25 },
+      from: lineJunctionEndpoint('line-1', 'j1'),
+      to: visualNodeEndpoint('node-1'),
       route: { type: 'straight', points: [] },
       role: 'branch',
-      props: {
-        branchFrom: 'line-1',
-        branchTarget: 'line',
-        branchIndex: 0,
-        branchToType: 'node',
-        branchToId: 'node-1',
-      },
     },
   ]
   return createProfile(
@@ -93,21 +88,17 @@ describe('profile JSON v2', () => {
       path: '航道',
     })
     expect(result.profile.topology).toEqual(source.topology)
-    expect(result.profile.topology.junctions).toHaveLength(1)
-    expect(result.profile.topology.connections).toEqual([
-      {
-        branchId: 'branch-1',
-        junctionId: 'line:line-1:0',
-        target: { type: 'node', id: 'node-1' },
-      },
-    ])
+    // 只有 MapEdge 进入游戏拓扑；线条与线条连接点保持视觉层。
+    expect(result.profile.topology.junctions).toHaveLength(0)
+    expect(result.profile.topology.edges).toHaveLength(0)
     expect(result.profile.map.nodes).toEqual(source.map.nodes)
     expect(result.profile.map.lines).toEqual(source.map.lines)
   })
 
   it('rejects an unknown profile version without touching map parsing', () => {
+    const map = profile().map
     const result = parseProfileJson(
-      JSON.stringify({ profileVersion: 3, map: { schemaVersion: 5 } }),
+      JSON.stringify({ profileVersion: 99, map }),
     )
     expect(result.ok).toBe(false)
     if (result.ok) return
@@ -174,65 +165,44 @@ describe('profile JSON v2', () => {
 })
 
 describe('profile topology with edge junctions', () => {
-  it('round-trips derived junction nodes and directed segments', () => {
-    const map = createEmptyMap('junction profile')
+  function profileWithEdgeJunction() {
+    const map = createEmptyMap('junction')
     map.nodes = [
       { id: 'a', label: 'A', x: 0, y: 0 },
-      { id: 'b', label: 'B', x: 400, y: 0 },
-      { id: 'c', label: 'C', x: 200, y: 200 },
+      { id: 'b', label: 'B', x: 200, y: 0 },
     ]
     map.edges = [
       {
         id: 'ab',
-        from: 'a',
-        to: 'b',
+        from: nodeEndpoint('a'),
+        to: nodeEndpoint('b'),
+        route: { type: 'polyline', points: [{ x: 100, y: 0 }] },
+        junctions: [{ id: 'j1', pointIdx: 0 }],
         directed: true,
-        route: { type: 'polyline', points: [{ x: 200, y: 0 }] },
-        junctions: [
-          {
-            id: 'j1',
-            pointIdx: 0,
-            branches: [
-              {
-                lineId: 'to-c',
-                target: { type: 'node', id: 'c' },
-                direction: 'both',
-              },
-            ],
-          },
-        ],
       },
     ]
-    map.lines = [
-      {
-        id: 'to-c',
-        from: { x: 200, y: 0 },
-        to: { x: 200, y: 200 },
-        route: { type: 'straight', points: [] },
-      },
-    ]
-    const source = createProfile(map, null, null, {})
+    return createProfile(map, null, null, {}, 'junction')
+  }
+
+  it('round-trips derived junction nodes and directed segments', () => {
+    const source = profileWithEdgeJunction()
     const result = parseProfileJson(serializeProfile(source))
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.profile.topology.junctions).toHaveLength(1)
-    expect(result.profile.topology.junctions[0]).toMatchObject({
-      id: 'edge:ab:j1',
-      point: { x: 200, y: 0 },
-      source: { target: 'edge', id: 'ab', index: 0 },
-      branchIds: ['to-c'],
-    })
-    expect(
-      result.profile.topology.edges.some(
-        (edge) => edge.kind === 'edge' && edge.directed,
-      ),
-    ).toBe(true)
-    expect(
-      result.profile.topology.edges.find((edge) => edge.id === 'branch:to-c'),
-    ).toMatchObject({
-      from: 'junction:edge:ab:j1',
-      to: 'node:c',
-      directed: false,
-    })
+    expect(result.profile.topology).toEqual(source.topology)
+    const junction = result.profile.topology.junctions[0]
+    expect(junction).toMatchObject({ edgeId: 'ab', junctionId: 'j1' })
+    expect(junction.edgeIds).toEqual(['ab'])
+    expect(result.profile.topology.edges.every((item) => item.kind === 'edge')).toBe(true)
+  })
+
+  it('rejects a topology snapshot that disagrees with the map', () => {
+    const source = JSON.parse(serializeProfile(profileWithEdgeJunction())) as Record<string, any>
+    source.topology.junctions[0].point = { x: 999, y: 999 }
+    const result = parseProfileJson(JSON.stringify(source))
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.errors.join('\n')).toContain('topology')
+    }
   })
 })

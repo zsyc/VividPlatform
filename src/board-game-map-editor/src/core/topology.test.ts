@@ -1,406 +1,167 @@
 import { describe, expect, it } from 'vitest'
+import type { BoardMap, MapEdge, MapLine, MapNode } from '../types/map'
 import { createEmptyMap } from './document'
 import { buildTopology } from './topology'
-import type { MapLine } from '../types/map'
+import {
+  edgeJunctionEndpoint,
+  freeEndpoint,
+  lineJunctionEndpoint,
+  nodeEndpoint,
+  visualNodeEndpoint,
+} from './endpoints'
 
-function branchLine(
-  id: string,
-  props: Record<string, string | number>,
-): MapLine {
-  return {
-    id,
-    from: { x: 320, y: 120 },
-    to: { x: 700, y: 300 },
-    route: { type: 'straight', points: [] },
-    role: 'branch',
-    props,
-  }
+function node(id: string, x: number, y: number): MapNode {
+  return { id, label: id, x, y }
 }
 
-function baseMap() {
-  const map = createEmptyMap('拓扑地图')
-  map.nodes = [{ id: 'n1', label: '1', x: 700, y: 300 }]
-  map.lines = [
-    {
-      id: 'main',
-      from: { x: 100, y: 120 },
-      to: { x: 620, y: 120 },
-      route: { type: 'polyline', points: [{ x: 320, y: 120 }] },
-    },
-  ]
-  return map
+function edge(
+  id: string,
+  from: MapEdge['from'],
+  to: MapEdge['to'],
+  patch: Partial<MapEdge> = {},
+): MapEdge {
+  return { id, from, to, route: { type: 'straight', points: [] }, ...patch }
+}
+
+function line(
+  id: string,
+  from: MapLine['from'],
+  to: MapLine['to'],
+  patch: Partial<MapLine> = {},
+): MapLine {
+  return { id, from, to, route: { type: 'straight', points: [] }, ...patch }
+}
+
+function mapOf(patch: Partial<BoardMap>): BoardMap {
+  return { ...createEmptyMap('t'), ...patch }
 }
 
 describe('buildTopology', () => {
-  it('derives a junction and a node connection from a branch', () => {
-    const map = baseMap()
-    map.lines.push(
-      branchLine('br', {
-        branchFrom: 'main',
-        branchTarget: 'line',
-        branchIndex: 0,
-        branchToType: 'node',
-        branchToId: 'n1',
-      }),
-    )
+  it('keeps every node as a vertex', () => {
+    const map = mapOf({ nodes: [node('a', 0, 0), node('b', 100, 0)] })
     const graph = buildTopology(map)
-    expect(graph.issues).toEqual([])
-    expect(graph.junctions).toHaveLength(1)
-    expect(graph.junctions[0]).toMatchObject({
-      id: 'line:main:0',
-      point: { x: 320, y: 120 },
-      branchIds: ['br'],
-    })
-    expect(graph.connections).toEqual([
-      {
-        branchId: 'br',
-        junctionId: 'line:main:0',
-        target: { type: 'node', id: 'n1' },
-      },
-    ])
-    expect(graph.nodes.map((node) => node.id)).toEqual(
-      expect.arrayContaining([
-        'node:n1',
-        'line:main:from',
-        'line:main:to',
-        'junction:line:main:0',
-      ]),
-    )
-    expect(graph.edges).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'line-edge:main:0',
-          from: 'line:main:from',
-          to: 'junction:line:main:0',
-          kind: 'line',
-        }),
-        expect.objectContaining({
-          id: 'line-edge:main:1',
-          from: 'junction:line:main:0',
-          to: 'line:main:to',
-          kind: 'line',
-        }),
-        expect.objectContaining({
-          id: 'branch:br',
-          from: 'junction:line:main:0',
-          to: 'node:n1',
-          kind: 'branch',
-        }),
-      ]),
-    )
+    expect(graph.nodes).toHaveLength(2)
+    expect(graph.edges).toHaveLength(0)
+    expect(graph.issues).toHaveLength(0)
   })
 
-  it('supports a line endpoint connection and unbound branches', () => {
-    const map = baseMap()
-    map.lines.push(
-      branchLine('br1', {
-        branchFrom: 'main',
-        branchTarget: 'line',
-        branchIndex: 0,
-        branchToType: 'line',
-        branchToId: 'main',
-        branchToEnd: 'to',
-      }),
-      branchLine('br2', {
-        branchFrom: 'main',
-        branchTarget: 'line',
-        branchIndex: 0,
-      }),
-    )
+  it('turns a node-to-node edge into one graph edge', () => {
+    const map = mapOf({
+      nodes: [node('a', 0, 0), node('b', 100, 0)],
+      edges: [edge('e1', nodeEndpoint('a'), nodeEndpoint('b'))],
+    })
+    const graph = buildTopology(map)
+    expect(graph.edges).toHaveLength(1)
+    expect(graph.edges[0]).toMatchObject({ edgeId: 'e1', kind: 'edge', directed: false })
+  })
+
+  it('keeps directed edges directed', () => {
+    const map = mapOf({
+      nodes: [node('a', 0, 0), node('b', 100, 0)],
+      edges: [edge('e1', nodeEndpoint('a'), nodeEndpoint('b'), { directed: true })],
+    })
+    expect(buildTopology(map).edges[0].directed).toBe(true)
+  })
+
+  it('splits an edge at its junction and exposes a junction vertex', () => {
+    const map = mapOf({
+      nodes: [node('a', 0, 0), node('b', 200, 0)],
+      edges: [
+        edge('e1', nodeEndpoint('a'), nodeEndpoint('b'), {
+          route: { type: 'polyline', points: [{ x: 100, y: 0 }] },
+          junctions: [{ id: 'j1', pointIdx: 0 }],
+        }),
+      ],
+    })
     const graph = buildTopology(map)
     expect(graph.junctions).toHaveLength(1)
-    expect(graph.junctions[0].branchIds).toEqual(['br1', 'br2'])
-    expect(graph.connections[0].target).toEqual({
-      type: 'line-end',
-      id: 'main',
-      end: 'to',
-    })
-    expect(graph.connections[1].target).toEqual({ type: 'unbound' })
+    expect(graph.junctions[0].point).toEqual({ x: 100, y: 0 })
+    expect(graph.nodes.filter((item) => item.type === 'junction')).toHaveLength(1)
+    expect(graph.edges).toHaveLength(2)
+    // 两段共用同一个 Junction 顶点
+    expect(graph.edges[0].to).toBe(graph.edges[1].from)
   })
 
-  it('reports missing sources and targets, and degrades targets to unbound', () => {
-    const map = baseMap()
-    map.lines.push(
-      branchLine('missing-source', {
-        branchFrom: 'main',
-        branchTarget: 'line',
-        branchIndex: 9,
-      }),
-      branchLine('missing-target', {
-        branchFrom: 'main',
-        branchTarget: 'line',
-        branchIndex: 0,
-        branchToType: 'node',
-        branchToId: 'ghost',
-      }),
-      {
-        id: 'no-meta',
-        from: { x: 0, y: 0 },
-        to: { x: 1, y: 1 },
-        route: { type: 'straight', points: [] },
-        role: 'branch',
-      },
-    )
+  it('lets another edge end on a shared junction', () => {
+    const map = mapOf({
+      nodes: [node('a', 0, 0), node('b', 200, 0), node('c', 100, 100)],
+      edges: [
+        edge('e1', nodeEndpoint('a'), nodeEndpoint('b'), {
+          route: { type: 'polyline', points: [{ x: 100, y: 0 }] },
+          junctions: [{ id: 'j1', pointIdx: 0 }],
+        }),
+        edge('e2', edgeJunctionEndpoint('e1', 'j1'), nodeEndpoint('c')),
+      ],
+    })
     const graph = buildTopology(map)
-    expect(graph.issues.map((issue) => issue.code)).toEqual([
-      'branch-source-missing',
-      'branch-target-missing',
-      'branch-missing-source',
-    ])
-    expect(graph.connections.find((item) => item.branchId === 'missing-target')?.target).toEqual({
-      type: 'unbound',
-    })
+    const junction = graph.junctions[0]
+    expect(junction.edgeIds.sort()).toEqual(['e1', 'e2'])
+    const branch = graph.edges.find((item) => item.edgeId === 'e2')
+    expect(branch).toBeTruthy()
+    expect(branch?.from).toBe(junction.id)
   })
-})
 
-describe('buildTopology with MapEdge junctions', () => {
-  function structuredMap() {
-    const map = createEmptyMap('连线分支')
-    map.nodes = [
-      { id: 'a', label: 'A', x: 0, y: 0 },
-      { id: 'b', label: 'B', x: 400, y: 0 },
-      { id: 'c', label: 'C', x: 200, y: 200 },
-      { id: 'd', label: 'D', x: 300, y: -200 },
-    ]
-    map.edges = [
-      {
-        id: 'ab',
-        from: 'a',
-        to: 'b',
-        directed: true,
-        route: {
-          type: 'polyline',
-          points: [
-            { x: 100, y: 0 },
-            { x: 250, y: 0 },
-          ],
-        },
-        junctions: [
-          {
-            id: 'j1',
-            pointIdx: 0,
-            branches: [
-              {
-                lineId: 'to-c',
-                target: { type: 'node', id: 'c' },
-                direction: 'both',
-              },
+  it('orders bezier junctions by curve parameter', () => {
+    const map = mapOf({
+      nodes: [node('a', 0, 0), node('b', 200, 0)],
+      edges: [
+        edge('e1', nodeEndpoint('a'), nodeEndpoint('b'), {
+          route: {
+            type: 'bezier',
+            points: [
+              { x: 50, y: 100 },
+              { x: 150, y: 100 },
             ],
           },
-          {
-            id: 'j2',
-            pointIdx: 1,
-            branches: [
-              {
-                lineId: 'to-d',
-                target: { type: 'node', id: 'd' },
-                direction: 'forward',
-              },
-            ],
-          },
-        ],
-      },
-    ]
-    map.lines = [
-      {
-        id: 'to-c',
-        from: { x: 100, y: 0 },
-        to: { x: 200, y: 200 },
-        route: { type: 'straight', points: [] },
-      },
-      {
-        id: 'to-d',
-        from: { x: 250, y: 0 },
-        to: { x: 300, y: -200 },
-        route: { type: 'straight', points: [] },
-      },
-    ]
-    return map
-  }
-
-  it('splits a directed edge at junctions in route order', () => {
-    const graph = buildTopology(structuredMap())
-    expect(graph.issues).toEqual([])
-    expect(graph.junctions.map((junction) => junction.id)).toEqual([
-      'edge:ab:j1',
-      'edge:ab:j2',
-    ])
-    expect(graph.connections).toEqual([
-      {
-        branchId: 'to-c',
-        junctionId: 'edge:ab:j1',
-        target: { type: 'node', id: 'c' },
-        direction: 'both',
-      },
-      {
-        branchId: 'to-d',
-        junctionId: 'edge:ab:j2',
-        target: { type: 'node', id: 'd' },
-        direction: 'forward',
-      },
-    ])
-    expect(graph.edges).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'graph-edge:ab:0',
-          from: 'node:a',
-          to: 'junction:edge:ab:j1',
-          kind: 'edge',
-          directed: true,
-        }),
-        expect.objectContaining({
-          id: 'graph-edge:ab:1',
-          from: 'junction:edge:ab:j1',
-          to: 'junction:edge:ab:j2',
-          kind: 'edge',
-          directed: true,
-        }),
-        expect.objectContaining({
-          id: 'graph-edge:ab:2',
-          from: 'junction:edge:ab:j2',
-          to: 'node:b',
-          kind: 'edge',
-          directed: true,
-        }),
-        expect.objectContaining({
-          id: 'branch:to-c',
-          from: 'junction:edge:ab:j1',
-          to: 'node:c',
-          kind: 'branch',
-          directed: false,
-        }),
-        expect.objectContaining({
-          id: 'branch:to-d',
-          from: 'junction:edge:ab:j2',
-          to: 'node:d',
-          kind: 'branch',
-          directed: true,
-        }),
-      ]),
-    )
-    // 分支几何不能同时被当成独立线条链。
-    expect(graph.nodes.map((node) => node.id)).not.toContain('line:to-c:from')
-  })
-
-  it('links two junctions and honours reverse direction', () => {
-    const map = structuredMap()
-    map.edges[0].directed = false
-    map.edges[0].junctions?.[1].branches.push({
-      lineId: 'link',
-      target: { type: 'junction', id: 'j1', edgeId: 'ab' },
-      direction: 'reverse',
-    })
-    map.lines.push({
-      id: 'link',
-      from: { x: 250, y: 0 },
-      to: { x: 100, y: 0 },
-      route: { type: 'straight', points: [] },
-    })
-    const graph = buildTopology(map)
-    expect(graph.issues).toEqual([])
-    const link = graph.edges.find((edge) => edge.id === 'branch:link')
-    expect(link).toMatchObject({
-      from: 'junction:edge:ab:j1',
-      to: 'junction:edge:ab:j2',
-      directed: true,
-    })
-    expect(graph.edges.find((edge) => edge.kind === 'edge')?.directed).toBe(false)
-  })
-
-  it('reports missing branch lines and invalid junction anchors', () => {
-    const map = structuredMap()
-    map.edges[0].junctions?.[0].branches.push({
-      lineId: 'ghost-line',
-      target: { type: 'node', id: 'c' },
-      direction: 'both',
-    })
-    map.edges[0].junctions?.push({
-      id: 'broken',
-      pointIdx: 9,
-      branches: [],
-    })
-    const graph = buildTopology(map)
-    expect(graph.issues.map((issue) => issue.code)).toEqual([
-      'branch-source-missing',
-      'branch-line-missing',
-    ])
-    expect(
-      graph.edges.some((edge) => edge.id === 'branch:ghost-line'),
-    ).toBe(false)
-  })
-})
-
-describe('legacy branch targeting a line corner', () => {
-  it('splits the target line at the bound corner', () => {
-    const map = createEmptyMap('corner target')
-    map.lines = [
-      {
-        id: 'path',
-        from: { x: 0, y: 0 },
-        to: { x: 100, y: 0 },
-        route: {
-          type: 'polyline',
-          points: [
-            { x: 50, y: 0 },
-            { x: 50, y: 50 },
+          junctions: [
+            { id: 'late', pointIdx: 0, t: 0.8 },
+            { id: 'early', pointIdx: 0, t: 0.2 },
           ],
-        },
-      },
-      {
-        id: 'other',
-        from: { x: 0, y: 100 },
-        to: { x: 100, y: 100 },
-        route: { type: 'polyline', points: [{ x: 50, y: 100 }] },
-      },
-      {
-        id: 'link',
-        from: { x: 50, y: 100 },
-        to: { x: 50, y: 50 },
-        route: { type: 'straight', points: [] },
-        role: 'branch',
-        props: {
-          branchFrom: 'other',
-          branchTarget: 'line',
-          branchIndex: 0,
-          branchToType: 'line',
-          branchToId: 'path',
-          branchToIndex: 1,
-        },
-      },
-    ]
+        }),
+      ],
+    })
     const graph = buildTopology(map)
-    expect(graph.issues).toEqual([])
-    expect(graph.junctions.map((junction) => junction.id)).toEqual(
-      expect.arrayContaining(['line:other:0', 'line:path:1']),
-    )
-    expect(graph.connections).toEqual([
-      {
-        branchId: 'link',
-        junctionId: 'line:other:0',
-        target: { type: 'line-point', id: 'path', index: 1 },
-      },
-    ])
-    expect(graph.edges).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: 'line-edge:path:0',
-          from: 'line:path:from',
-          to: 'junction:line:path:1',
-          kind: 'line',
+    expect(graph.edges).toHaveLength(3)
+    const earlyId = graph.junctions.find((item) => item.junctionId === 'early')?.id
+    expect(graph.edges[0].to).toBe(earlyId)
+  })
+
+  it('ignores lines and line junctions entirely', () => {
+    const map = mapOf({
+      nodes: [node('a', 0, 0)],
+      lines: [
+        line('l1', freeEndpoint({ x: 0, y: 0 }), freeEndpoint({ x: 100, y: 0 }), {
+          route: { type: 'polyline', points: [{ x: 50, y: 0 }] },
+          junctions: [{ id: 'j1', pointIdx: 0 }],
         }),
-        expect.objectContaining({
-          id: 'line-edge:path:1',
-          from: 'junction:line:path:1',
-          to: 'line:path:to',
-          kind: 'line',
-        }),
-        expect.objectContaining({
-          id: 'branch:link',
-          from: 'junction:line:other:0',
-          to: 'junction:line:path:1',
-          kind: 'branch',
-        }),
-      ]),
-    )
+        line('l2', lineJunctionEndpoint('l1', 'j1'), visualNodeEndpoint('a')),
+      ],
+    })
+    const graph = buildTopology(map)
+    expect(graph.junctions).toHaveLength(0)
+    expect(graph.edges).toHaveLength(0)
+    expect(graph.nodes).toHaveLength(1)
+  })
+
+  it('reports edges with dangling node endpoints', () => {
+    const map = mapOf({
+      nodes: [node('a', 0, 0)],
+      edges: [edge('e1', nodeEndpoint('a'), nodeEndpoint('missing'))],
+    })
+    const graph = buildTopology(map)
+    expect(graph.issues.map((issue) => issue.code)).toContain('edge-junction-unresolved')
+    expect(graph.edges).toHaveLength(0)
+  })
+
+  it('reports edges whose endpoint references a missing junction', () => {
+    const map = mapOf({
+      nodes: [node('a', 0, 0)],
+      edges: [
+        edge('e1', nodeEndpoint('a'), edgeJunctionEndpoint('ghost', 'j1')),
+      ],
+    })
+    const graph = buildTopology(map)
+    expect(graph.issues.length).toBeGreaterThan(0)
+    expect(graph.edges).toHaveLength(0)
   })
 })

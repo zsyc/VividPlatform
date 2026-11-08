@@ -1,5 +1,5 @@
 /** 地图文件版本。结构变化时递增，并在导入时明确拒绝未知版本。 */
-export const SCHEMA_VERSION = 5 as const
+export const SCHEMA_VERSION = 7 as const
 
 export const ROUTE_TYPES = ['straight', 'polyline', 'bezier', 'orthogonal'] as const
 export type RouteType = (typeof ROUTE_TYPES)[number]
@@ -123,6 +123,8 @@ export interface MapNode extends Point, ObjectSemantics {
   opacity?: number
   /** 边框（描边）颜色（#rrggbb），缺省用默认深灰 #475569 */
   stroke?: string
+  /** 边框粗细（地图坐标），缺省 2 */
+  strokeWidth?: number
   /** 是否显示边框；缺省 true */
   showStroke?: boolean
   /** 绕节点中心的旋转角（度），缺省 0；area 上无意义 */
@@ -133,34 +135,49 @@ export interface MapNode extends Point, ObjectSemantics {
   textStyles?: NodeTextStyles
 }
 
-/** 分支方向。both = 双向；forward = 连接点 → 目标；reverse = 目标 → 连接点。 */
-export const BRANCH_DIRECTIONS = ['both', 'forward', 'reverse'] as const
-export type BranchDirection = (typeof BRANCH_DIRECTIONS)[number]
-
 /**
- * 分支终点。只保存引用，不复制目标坐标：
- * - node：地图元素节点；
- * - junction：另一条连线上的连接点，必须带 edgeId 指明所属连线。
+ * 连线端点。只保存引用，不复制目标坐标：
+ * - node：地图节点；
+ * - edge-junction：某条连线路线上的 Junction，必须带 owner edgeId。
  */
-export type MapBranchTarget =
-  | { type: 'node'; id: string }
-  | { type: 'junction'; id: string; edgeId: string }
-
-/** 从连线连接点出发的一条分支。几何在单独的 MapLine 里。 */
-export interface MapEdgeBranch {
-  lineId: string
-  target: MapBranchTarget
-  direction: BranchDirection
-}
+export type MapEdgeEndpoint =
+  | { kind: 'node'; nodeId: string }
+  | { kind: 'edge-junction'; edgeId: string; junctionId: string }
 
 /**
- * 连线路线上的连接点。归属于它所在的 MapEdge，不进入 MapNode。
- * pointIdx 指向该边 route.points 的下标；id 才是稳定身份。
+ * 线条端点：
+ * - free：自由世界坐标（独立线条）；
+ * - node：视觉锚定到节点，随节点移动，但**不构成游戏拓扑**；
+ * - line-junction：同一线条域内另一条 MapLine 路线上的 Junction。
+ */
+export type MapLineEndpoint =
+  | { kind: 'free'; point: Point }
+  | { kind: 'node'; nodeId: string }
+  | { kind: 'line-junction'; lineId: string; junctionId: string }
+
+/**
+ * 连线路线上的连接点（拓扑锚点）。归属于它所在的 MapEdge。
+ * id 才是稳定身份；pointIdx 指向该边 route.points 的下标。
  */
 export interface MapEdgeJunction {
   id: string
   pointIdx: number
-  branches: MapEdgeBranch[]
+  /**
+   * 贝塞尔曲线上的参数（0–1）。存在时表示锚点不在控制点上，
+   * 而在这条贝塞尔曲线的 t 处；pointIdx 仅用于排序与校验。
+   */
+  t?: number
+}
+
+/**
+ * 线条路线上的连接点（仅线条域）。归属于它所在的 MapLine，
+ * 供其它 MapLine 作为分支起点共享；不参与游戏拓扑。
+ */
+export interface MapLineJunction {
+  id: string
+  pointIdx: number
+  /** 贝塞尔曲线上的参数（0–1），含义同 MapEdgeJunction.t。 */
+  t?: number
 }
 
 /**
@@ -174,52 +191,11 @@ export interface RouteShape {
   cornerRadius?: number
 }
 
-/** 连线视觉与语义。 */
-export interface MapEdge extends Pick<ObjectSemantics, 'role' | 'props'> {
-  id: string
-  from: string
-  to: string
-  route: RouteShape
-  /** 路线上的连接点；分支从这些点出发。 */
-  junctions?: MapEdgeJunction[]
-  /** 描边颜色（#rrggbb），缺省用默认灰色 */
+/** 路径（连线 / 线条）共用的视觉属性。 */
+export interface PathStyle {
+  /** 描边颜色（#rrggbb） */
   color?: string
-  /** 描边粗细（地图坐标），缺省 3 */
-  width?: number
-  /** 线型，缺省 solid */
-  dash?: DashStyle
-  /** 不透明度（0–1），缺省 1 */
-  opacity?: number
-  /** 有向：true 时 from→to，且与反向连接视为不同连接；缺省 false = 无向 */
-  directed?: boolean
-  /** 起点装饰；缺省 none */
-  startCap?: LineCap
-  /** 终点装饰；有向边缺省 arrow */
-  endCap?: LineCap
-  /** 箭头外观，缺省 triangle */
-  arrowStyle?: ArrowStyle
-  /** 箭头大小（地图坐标），缺省 14 */
-  arrowSize?: number
-}
-
-/**
- * 独立线条（不关联节点）：
- * 两个世界坐标端点 + 路线形状 + 线型 + 两端装饰。
- */
-export interface MapLine extends Pick<ObjectSemantics, 'role' | 'props'> {
-  id: string
-  from: Point
-  to: Point
-  route: RouteShape
-  /** 显示名称（缺省空）；直线/贝塞尔/正交用这一个 */
-  label?: string
-  /** 整条线名称的字号与偏移 */
-  textStyle?: TextStyle
-  /** 折线每段一个名称（index = 段序号）；其他路线类型忽略 */
-  labels?: SegmentLabel[]
-  /** 线条颜色（#rrggbb），缺省深灰 */
-  color?: string
-  /** 粗细（地图坐标），渲染时随缩放放大；缺省 3 */
+  /** 描边粗细（地图坐标） */
   width?: number
   /** 线型，缺省 solid */
   dash?: DashStyle
@@ -227,12 +203,49 @@ export interface MapLine extends Pick<ObjectSemantics, 'role' | 'props'> {
   opacity?: number
   /** 起点装饰，缺省 none */
   startCap?: LineCap
-  /** 终点装饰，缺省 none */
+  /** 终点装饰；有向连线缺省 arrow */
   endCap?: LineCap
   /** 箭头外观，缺省 triangle */
   arrowStyle?: ArrowStyle
   /** 箭头大小（地图坐标），缺省 14 */
   arrowSize?: number
+}
+
+/** 路径（连线 / 线条）共用的文字。折线每段一个标签，其他路线类型只用 index 0。 */
+export interface PathText {
+  /** 显示名称（缺省空） */
+  label?: string
+  /** 整条路径名称的字号与偏移 */
+  textStyle?: TextStyle
+  labels?: SegmentLabel[]
+}
+
+/**
+ * 游戏拓扑中的一条连接。端点引用 MapNode 或本连线上的 Junction；
+ * 从 Junction 出发的分支同样是 MapEdge。
+ */
+export interface MapEdge extends PathStyle, PathText, Pick<ObjectSemantics, 'role' | 'props'> {
+  id: string
+  from: MapEdgeEndpoint
+  to: MapEdgeEndpoint
+  route: RouteShape
+  /** 路线上的连接点（拓扑锚点）；被同域连线共享。 */
+  junctions?: MapEdgeJunction[]
+  /** 有向：true 时 from→to，且与反向连接视为不同连接；缺省 false = 无向 */
+  directed?: boolean
+}
+
+/**
+ * 视觉线条：两个端点（自由坐标 / 节点视觉锚定 / 同域 Junction）
+ * + 路线形状 + 线型 + 两端装饰。不参与游戏拓扑。
+ */
+export interface MapLine extends PathStyle, PathText, Pick<ObjectSemantics, 'role' | 'props'> {
+  id: string
+  from: MapLineEndpoint
+  to: MapLineEndpoint
+  route: RouteShape
+  /** 路线上的连接点，供同域线条分支共享；不参与游戏拓扑。 */
+  junctions?: MapLineJunction[]
 }
 
 /** 测量标注类型。 */
