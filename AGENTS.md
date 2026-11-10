@@ -93,8 +93,9 @@ on:
 ├── wrangler.jsonc                   Cloudflare Worker 配置（assets.directory = ./dist）
 ├── sites/                           ← 内容层（**产物**，可直接发布，永不手改）
 │   └── <类别>/<名称>/index.html      类别：game | tool | report | temporary（**单数**）
-├── src/                             ← 站点**源码**（仅当该站点需要构建时才存在）
-│   └── <名称>/package.json            每个子目录必须有 package.json；产物必须输出到 sites/
+├── src/                             ← 站点**源码**（仅当该站点需要构建时才存在）及明确登记的专用生成器
+│   ├── <名称>/package.json            普通站点源码目录必须有 package.json；产物必须输出到 sites/
+│   └── kelp/                         唯一例外：离线版图预览生成器；local/ 为不跟踪的本地资料
 ├── scripts/                         ← 逻辑层（真正的程序：bash + python）
 │   ├── build-dist.sh                打包 sites/ → dist/，生成列表页/404/robots/_headers/_meta.json
 │   ├── validate-site.sh             校验 dist/（8 项，失败关闭）
@@ -110,7 +111,7 @@ on:
 | 层 | 可以改什么 | 不许做什么 |
 |---|---|---|
 | `sites/` | 加站点、改页面、加资源 | **改由 `src/` 构建出来的产物请改源码**；不放 `.env`、不放 `node_modules` |
-| `src/` | 改站点源码（Vue/TS 等） | 不放平台脚本（那是 `scripts/`）；构建产物必须落到 `sites/`，不要留在 `src/<名称>/dist/` |
+| `src/` | 改站点源码（Vue/TS 等）；唯一专用工具例外为 `src/kelp/` 离线版图预览生成器 | 普通站点源码目录须有 `package.json` 且构建产物落到 `sites/`；Kelp 的 `local/` 存放被忽略的本地资料，不得提交。生成器限制输出路径；检查器只检查 `src/kelp/` 内图片，其他路径须人工审查 |
 | `scripts/` | 加校验/改算法 | 让脚本依赖本机路径、依赖网络才能跑核心逻辑 |
 | `.github/workflows/` | 加 job、调顺序 | 把多行 python/bash 内嵌进 `run: \|`（缩进会被破坏） |
 | `dist/` | 什么都不改 | **绝不提交**。它是派生物，任何时候都能从源码重建 |

@@ -221,3 +221,6 @@ __marimo__/
 
 # wrangler 本地状态
 .wrangler/
+
+# Kelp 本地大文件与实验产物，不纳入版本控制
+/src/kelp/local/

@@ -59,16 +59,31 @@ if [ -d "$ROOT/sites" ]; then
   done < <(find "$ROOT/sites" -mindepth 1 -maxdepth 1 -type d -exec basename {} \; | sort)
 fi
 
-echo "== src/ 是站点源码（不是平台脚本）=="
+echo "== src/ 站点源码与登记的生成器例外 =="
 if [ -d "$ROOT/src" ]; then
   apps=0
+  generators=0
   while IFS= read -r d; do
+    name=${d##*/}
+    if [ "$name" = "kelp" ]; then
+      generators=$((generators + 1))
+      [ -f "$d/render_manual_layout.py" ] || err "src/kelp/ 缺少 render_manual_layout.py"
+      [ -f "$d/README.md" ] || err "src/kelp/ 缺少 README.md"
+      images="$(find "$d" -path "$d/local" -prune -o -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) -print -quit)"
+      [ -z "$images" ] || err "src/kelp/ 的 local/ 之外不得存放图片：${images#$ROOT/}"
+      if git -C "$ROOT" rev-parse --show-toplevel >/dev/null 2>&1; then
+        tracked_local="$(git -C "$ROOT" ls-files -- src/kelp/local/)"
+        [ -z "$tracked_local" ] || err "src/kelp/local/ 为本地资料目录，不得跟踪文件"
+      fi
+      continue
+    fi
     apps=$((apps + 1))
     if [ ! -f "$d/package.json" ]; then
-      err "src/${d##*/}/ 缺少 package.json —— src/ 只放需要构建的站点源码；平台脚本应放 scripts/"
+      err "src/$name/ 缺少 package.json —— 普通 src/ 子目录必须是可构建的站点源码"
     fi
   done < <(find "$ROOT/src" -mindepth 1 -maxdepth 1 -type d | sort)
-  [ "$apps" -gt 0 ] && ok "$apps 个站点源码目录都有 package.json"
+  [ "$apps" -gt 0 ] && ok "$apps 个普通站点源码目录都有 package.json"
+  [ "$generators" -gt 0 ] && ok "Kelp 离线版图生成器例外已登记（local/ 不跟踪）"
 fi
 
 echo "== 每个站点目录必须有 index.html =="
