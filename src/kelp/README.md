@@ -83,6 +83,17 @@ node scripts/e2e-natural.mjs --b4-case four-food # seed3长程自然终局
 
 产物写入已有scratch目录，文件带唯一`kelp-B4-<时间戳>-<pid>-seed<N>-...`前缀：`step-NN.jpg`、`run.jsonl`、`summary.json`。不创建项目输出目录、不覆盖旧证据；临时Chrome profile仅在scratch。每步用真实鼠标事件并校验`elementFromPoint`命中，被遮挡直接报错。需要本机Chrome/Chromium，支持`CHROME_BIN`。脚本不进入`npm test`，也不是性能或多人权限测试。
 
+## 发布可玩页
+
+线上站点由 `scripts/package-kelp-site.sh` 从本目录生成：它把 `preview/` 页面、`engine/`、`interaction/`、`geometry/` 的运行时模块（不含 `*.test.js`）与 `local/demo/map.json`、`local/baseline/v15/` 两张底图拷到 `sites/game/kelp/`，并生成跳转到 `preview/game.html` 的 `index.html`。线上地址 `/game/kelp/`。
+
+```bash
+bash scripts/package-kelp-site.sh
+bash scripts/build-dist.sh && bash scripts/validate-site.sh
+```
+
+`sites/` 是产物层，不要手改；改玩法只改 `src/kelp`，再重新打包。发布只由 `publish-v*` Tag 触发。
+
 重要限制：20 格移动使用源地图曲线切线生成端口表；按你的规则解释，除精确 180° 原路掉头外，所有相连出口均允许。UI/几何判定用方向向量排除掉头；这是本项目采用的明确规则决定。`day-v15-ports.js` 是运行时快照，有本地原始地图时测试会核对快照一致性；无原始地图时跳过源地图核验测试。规则书 v1.3 FAQ p.18 允许同一骰在两次成长重掷中被重掷两次。测试通过不等于整套规则已验收；旧版状态/历史不兼容新路径模型。
 
 对峙双方各有黄色、红色、青绿色三张牌，秘密选择后同时揭牌：同色鲨鱼赢得整局，异色章鱼逃脱。逃脱后章鱼可选择执行该牌的生存策略，也可显式选择不执行；随后移除章鱼所选牌及鲨鱼同色牌，打击骰放入饥饿轨，第七颗时章鱼获胜，否则继续鲨鱼行动。两次逃脱后双方只余同色牌，第三次鲨鱼必胜。青绿「畏缩／牺牲触手」交换章鱼与相邻方块，红「战斗／扼制鲨鱼」把鲨鱼送回巢穴，黄「脱逃／墨汁遁逃」隐藏章鱼并可与另一隐藏块混洗。黄色混洗与瞒天过海共用章鱼盲抽、鲨鱼选择空位的分阶段流程；放完才完成对峙收尾。构造场景 `?scenario=strategy-turquoise|strategy-red|strategy-yellow` 可专项验证。
