@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test engine/*.test.js geometry/*.test.js interaction/*.test.js preview/*.test.js",
+    "e2e": "node scripts/e2e-natural.mjs --seed 1 --topdeck choose",
+    "e2e:seed17": "node scripts/e2e-natural.mjs --seed 17 --topdeck skip"
+  }
+}

@@ -83,7 +83,7 @@ if [ -d "$ROOT/src" ]; then
     fi
   done < <(find "$ROOT/src" -mindepth 1 -maxdepth 1 -type d | sort)
   [ "$apps" -gt 0 ] && ok "$apps 个普通站点源码目录都有 package.json"
-  [ "$generators" -gt 0 ] && ok "Kelp 离线版图生成器例外已登记（local/ 不跟踪）"
+  [ "$generators" -gt 0 ] && ok "Kelp 源码及离线生成器例外已登记（local/ 不跟踪）"
 fi
 
 echo "== 每个站点目录必须有 index.html =="
