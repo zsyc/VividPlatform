@@ -21,7 +21,7 @@ done
 [ -d "$ROOT" ] || { echo "错误：目录不存在 $ROOT" >&2; exit 2; }
 
 # 顶层唯一允许的条目（目录必须带结尾斜杠）
-ALLOWED_TOP=".github/ .gitignore AGENTS.md README.md dist/ scripts/ sites/ src/ wrangler.jsonc"
+ALLOWED_TOP=".agents/ .github/ .gitignore AGENTS.md README.md dist/ scripts/ sites/ src/ wrangler.jsonc"
 # sites/ 下的类别白名单（单数）
 ALLOWED_CATEGORIES="game tool report temporary"
 
