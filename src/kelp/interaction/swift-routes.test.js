@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createGame} from '../engine/kelp-engine.js';
-import {createInteraction} from '../interaction/interaction.js';
+import {createInteraction} from './interaction.js';
 import {describeMove, selectMoveTarget} from './swift-routes.js';
 
 test('路线显示完整路径、抵达朝向和 Swift 卡身份，并选择指定卡',()=>{
