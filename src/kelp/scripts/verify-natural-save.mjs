@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createGame,applyCommand,getView} from '../engine/kelp-engine.js';
-import {decodeSave,encodeSave} from '../preview/local-save.js';
+import {decodeSave,encodeSave} from '../interaction/local-save.js';
 import {exhaustionSeed176,exhaustionEventsHash} from './exhaustion-seed176.mjs';
 
 const path=process.argv[2];if(!path)throw Error('需要自然浏览器导出的存档路径');

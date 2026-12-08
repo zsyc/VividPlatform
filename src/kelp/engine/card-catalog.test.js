@@ -110,7 +110,7 @@ test('A06历史隔离契约由B1实体接入取代：导入无副作用与鲨鱼
   assert.equal(first.octopus.draw.length, 4, 'B1修复为实物8起始：手4抽4');
   assert.equal(first.shark.market.length,4);assert.equal(first.shark.deck.length,19);assert.equal(first.shark.marketDataComplete,true);
   const sharkAll=[...first.shark.market,...first.shark.deck];assert.equal(sharkAll.length,23);assert.equal(new Set(sharkAll.map(c=>c.physicalId)).size,23);
-  for (const dir of ['interaction','preview','geometry']) {
+  for (const dir of ['interaction','ui','geometry']) {
     for (const file of await readdir(new URL(`../${dir}/`, import.meta.url))) {
       if (!file.endsWith('.js') || file.endsWith('.test.js') || file === 'card-catalog.js') continue;
       const text = await readFile(new URL(`../${dir}/${file}`, import.meta.url), 'utf8');

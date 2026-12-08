@@ -1,0 +1,1704 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>藻影追猎 · 电子桌游 Demo</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="./tokens.css?v=20261208f">
+<style>
+/* ==========================================================================
+   正式对局桌面布局（基准 1080P，2K/4K 同步等比放大，左图与右栏顶底严格对齐；小屏自动滚动）
+   ========================================================================== */
+html, body { height: 100%; overflow: hidden; }
+
+.game-shell {
+  height: 100svh;
+  width: 100vw;
+  display: grid;
+  grid-template-columns: auto minmax(620px, min(48vw, 1020px));
+  justify-content: center;
+  align-items: stretch;
+  gap: clamp(10px, 1vw, 18px);
+  padding: clamp(8px, 1svh, 14px) clamp(10px, 1vw, 18px);
+  overflow: hidden;
+}
+
+/* ---------- 左栏：实物版图主舞台（顶底与右侧桌台像素级对齐） ---------- */
+.board-stage {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: center;
+  min-width: 0;
+}
+[data-seat="shark"] .board-stage { justify-content: flex-end; }
+
+/* 53/54/55 行动框/弃牌堆为完整正常尺寸章鱼牌，伸出版图底/顶沿约 15.59%，故版图主体占高度 1/1.1559 ≈ 86.5%，使「版图 + 完整尺寸行动卡」总高 100% 严丝合缝对齐右栏 */
+.board-frame {
+  position: relative;
+  height: min(calc((100svh - clamp(16px, 2svh, 32px)) * 0.865), calc(43vw * 3718 / 2906));
+  aspect-ratio: 2906 / 3718;
+  --board-die-size: clamp(16px, 1.78svh, 24px);
+  border-radius: 8px;
+  isolation: isolate;
+  box-shadow: var(--shadow-board);
+  transition: box-shadow var(--dur-med) var(--ease-tactile);
+}
+[data-seat="octopus"] .board-frame { margin-top: 0; }
+[data-seat="shark"] .board-frame   { margin-bottom: 0; }
+
+/* 阵营气氛边缘光（回合归属呼应） */
+[data-seat="octopus"] .board-frame {
+  box-shadow: var(--shadow-board), 0 0 28px rgba(143, 209, 158, 0.14);
+}
+[data-seat="shark"] .board-frame {
+  box-shadow: var(--shadow-board), 0 0 28px rgba(88, 180, 203, 0.18);
+}
+
+.board-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 8px;
+  user-select: none;
+  pointer-events: none;
+  transition: filter 420ms var(--ease-tactile);
+}
+[data-seat="octopus"] .board-art { transform: rotate(180deg); }
+
+/* 方向 A：原图数字提鲜三档氛围（零错位、保留 100% 功能说明线条与繁茂水草） */
+.board-frame[data-board-atmo="vibrant"] .board-art {
+  filter: saturate(1.26) contrast(1.09) brightness(1.01);
+}
+.board-frame[data-board-atmo="abyss"] .board-art {
+  filter: saturate(1.38) contrast(1.20) brightness(0.80) hue-rotate(20deg);
+}
+.board-frame[data-board-atmo="natural"] .board-art {
+  filter: saturate(1.08) contrast(1.03) brightness(1.00);
+}
+
+/* 活水电子游戏氛围层（柔光色罩 + 缓慢流动海面焦散光斑 + 边缘羽化无缝融入深海桌面） */
+.board-atmo {
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  z-index: 2;
+  pointer-events: none;
+}
+.atmo-tint {
+  position: absolute;
+  inset: 0;
+  transition: background 420ms var(--ease-tactile), opacity 420ms var(--ease-tactile);
+}
+.board-frame[data-board-atmo="vibrant"] .atmo-tint {
+  background:
+    radial-gradient(ellipse 68% 58% at 50% 48%, rgba(92, 206, 186, 0.14) 0%, rgba(20, 96, 102, 0.06) 54%, rgba(6, 22, 26, 0.34) 100%);
+  mix-blend-mode: soft-light;
+}
+.board-frame[data-board-atmo="abyss"] .atmo-tint {
+  background:
+    radial-gradient(ellipse 62% 54% at 50% 48%, rgba(66, 208, 226, 0.18) 0%, rgba(12, 48, 74, 0.36) 56%, rgba(4, 14, 24, 0.62) 100%);
+  mix-blend-mode: hard-light;
+}
+.board-frame[data-board-atmo="natural"] .atmo-tint {
+  background: radial-gradient(ellipse 75% 75% at 50% 50%, transparent 64%, rgba(5, 18, 20, 0.24) 100%);
+}
+
+/* 缓慢流动的水下焦散光斑（克制微动，赋予画面生命力，动效关闭时自动静止） */
+.atmo-caustics {
+  position: absolute;
+  inset: -12%;
+  background:
+    radial-gradient(ellipse 36% 24% at 32% 38%, rgba(176, 248, 220, 0.16), transparent 68%),
+    radial-gradient(ellipse 30% 22% at 68% 56%, rgba(116, 224, 234, 0.14), transparent 66%),
+    radial-gradient(ellipse 26% 18% at 48% 68%, rgba(188, 245, 198, 0.12), transparent 64%);
+  mix-blend-mode: screen;
+  opacity: 0.72;
+  animation: causticDrift 14s ease-in-out infinite alternate;
+}
+.board-frame[data-board-atmo="abyss"] .atmo-caustics {
+  background:
+    radial-gradient(ellipse 38% 26% at 36% 42%, rgba(92, 214, 245, 0.18), transparent 68%),
+    radial-gradient(ellipse 32% 24% at 64% 58%, rgba(98, 236, 194, 0.15), transparent 66%);
+  opacity: 0.85;
+}
+.board-frame[data-board-atmo="natural"] .atmo-caustics {
+  opacity: 0.18;
+}
+@keyframes causticDrift {
+  0%   { transform: translate(-2.5%, -1.8%) scale(1.00) rotate(-1.2deg); }
+  50%  { transform: translate(2.2%, 1.4%) scale(1.04) rotate(1.1deg); }
+  100% { transform: translate(-1.2%, 2.4%) scale(1.02) rotate(-0.6deg); }
+}
+
+/* 柔和四边羽化暗角（消去拍照纸板的生硬边界，让地图无缝长在深海桌面上） */
+.atmo-vignette {
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  box-shadow:
+    inset 0 0 38px rgba(6, 20, 23, 0.62),
+    inset 0 0 10px rgba(6, 20, 23, 0.55);
+}
+
+/* 微妙水下浮游微粒（SVG 矢量轻点，几乎零性能开销） */
+.atmo-motes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.55;
+  animation: moteFloat 18s ease-in-out infinite alternate;
+}
+.board-frame[data-board-atmo="natural"] .atmo-motes { opacity: 0.15; }
+@keyframes moteFloat {
+  0%   { transform: translateY(8px); }
+  100% { transform: translateY(-10px); }
+}
+
+/* 整桌氛围协同（深渊夜潜时连带桌面微调更深邃） */
+body[data-atmo="abyss"] {
+  background-color: #041016;
+  background-image:
+    radial-gradient(ellipse 68% 58% at 24% 18%, rgba(36, 108, 138, 0.24), transparent 65%),
+    radial-gradient(ellipse 55% 60% at 78% 82%, rgba(22, 68, 102, 0.22), transparent 68%),
+    radial-gradient(circle at 50% 50%, rgba(10, 34, 48, 0.52), rgba(3, 10, 16, 0.96) 88%);
+}
+
+/* 版图氛围切换浮钮（绚丽浅海 / 深渊夜潜 / 原图自然） */
+.board-skin-bar {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 30;
+  display: inline-flex;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 8px;
+  background: rgba(7, 20, 23, 0.84);
+  border: 1px solid rgba(214, 200, 152, 0.36);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.52);
+}
+[data-seat="shark"] .board-skin-bar {
+  top: auto;
+  bottom: 8px;
+  left: 8px;
+}
+.board-skin-bar .seg-btn {
+  min-height: 26px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+}
+
+/* 柔和版图边缘压光与硬纸板厚度感 */
+.board-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 250, 224, 0.25), inset 0 -2px 6px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: 6;
+}
+
+.board-paths {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 4;
+  pointer-events: none;
+  overflow: visible;
+}
+.board-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+}
+
+.b-pt {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  transform: translate(-50%, -50%);
+}
+.b-box {
+  width: var(--w);
+  height: var(--h);
+}
+
+/* 版图上的 57 号抽牌堆（与 53/54/55 行动框/弃牌堆完全一致的完整卡牌尺寸，上下齐平） */
+.deck-57 {
+  position: absolute;
+  left: var(--l);
+  top: var(--t);
+  width: 18.813%;
+  height: 19.371%;
+  z-index: 7;
+  display: grid;
+  place-items: center;
+  color: #f3e9d6;
+  cursor: pointer;
+  user-select: none;
+  transition: transform var(--dur-fast) var(--ease-tactile);
+}
+.deck-57:hover { transform: translateY(-2px); }
+.deck-57 svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: -1;
+  filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.65));
+}
+[data-seat="shark"] .deck-57 svg { transform: rotate(180deg); }
+.deck-57-copy {
+  text-align: center;
+  font-size: 10.5px;
+  letter-spacing: 0.1em;
+  line-height: 1.15;
+  padding-top: 22%;
+}
+[data-seat="shark"] .deck-57-copy { padding-top: 0; padding-bottom: 22%; }
+.deck-57-copy b {
+  display: block;
+  font: 700 18px/1.05 var(--font-num);
+  color: #f9e6b3;
+  letter-spacing: 0;
+}
+
+/* 手牌上限印章（压在 56 凹口上层） */
+.hand-limit-badge {
+  z-index: 8;
+  width: 50px;
+  height: 36px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  background: linear-gradient(165deg, #214039, #122622);
+  border: 1.5px solid #d7c78a;
+  color: #f6ecc4;
+  font-size: 9.5px;
+  line-height: 1;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.55);
+}
+.hand-limit-badge b { font: 700 17px/1.05 var(--font-num); }
+
+/* 行动槽/弃牌堆（版图 53 弃牌堆 / 54 第2行动 / 55 第1行动 — 真实正常尺寸竖版章鱼牌） */
+.board-slot-empty {
+  z-index: 6;
+  border-radius: 10px;
+  border: 1.5px dashed rgba(196, 214, 158, 0.45);
+  background: rgba(10, 28, 28, 0.72);
+  color: #c7dad0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px;
+  text-align: center;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.45);
+  user-select: none;
+}
+.board-slot-empty b {
+  font: 700 clamp(11px, 1.2svh, 13.5px)/1.2 var(--font-display);
+  color: #f6df9d;
+}
+.board-slot-empty span {
+  font-size: clamp(9.5px, 1svh, 11px);
+  color: var(--ink-muted);
+}
+.board-slot-card {
+  z-index: 8;
+  padding: clamp(5px, 0.65svh, 9px) clamp(6px, 0.7svh, 10px);
+  border-radius: 10px;
+  color: #192822;
+  background:
+    radial-gradient(circle at 18% 12%, rgba(255, 252, 240, 0.72), transparent 56%),
+    linear-gradient(162deg, var(--card-tint, #efe8d4) 0%, #dfd2b2 100%);
+  border: 1.5px solid #cbb98c;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.68),
+    inset 0 0 0 2px rgba(132, 118, 86, 0.14),
+    0 8px 18px rgba(0, 0, 0, 0.68);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  user-select: none;
+  overflow: hidden;
+  animation: fadeSlideUp 220ms var(--ease-tactile);
+}
+.board-slot-card::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 4px;
+  border-radius: 8px 8px 0 0;
+  background: var(--cat-color, var(--cat-learn));
+}
+.board-slot-card.cat-move  { --cat-color: var(--cat-move);  --card-tint: var(--cat-move-tint); }
+.board-slot-card.cat-hide  { --cat-color: var(--cat-hide);  --card-tint: var(--cat-hide-tint); }
+.board-slot-card.cat-learn { --cat-color: var(--cat-learn); --card-tint: var(--cat-learn-tint); }
+.board-slot-card.cat-eat   { --cat-color: var(--cat-eat);   --card-tint: var(--cat-eat-tint); }
+.board-slot-card.is-stack {
+  box-shadow:
+    0 3px 0 -1px #bfb28f,
+    0 4px 0 -1px #5f5742,
+    0 7px 0 -2px #a69977,
+    0 11px 20px rgba(0, 0, 0, 0.74);
+}
+.board-slot-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: clamp(9px, 0.95svh, 10.5px);
+  font-weight: 700;
+  color: var(--cat-color, #365954);
+  margin-top: 2px;
+}
+.board-slot-cost {
+  flex: none;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  background: radial-gradient(circle at 32% 28%, #34574e, #182e29 85%);
+  border: 1px solid #d2b97a;
+  color: #f8efd4;
+  font: 700 10px/1 var(--font-num);
+}
+.board-slot-cost.eat {
+  border-radius: 9px;
+  background: radial-gradient(circle at 32% 28%, #ba6a3e, #7b3f1e 88%);
+  border-color: #f1c49a;
+  font-family: var(--font-body);
+  font-size: 9px;
+}
+.board-slot-card-name {
+  font: 700 clamp(11.5px, 1.25svh, 15px)/1.18 var(--font-display);
+  color: #162620;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.board-slot-card-rule {
+  height: 1px;
+  margin: 2px 0;
+  background: linear-gradient(90deg, transparent, rgba(84, 72, 48, 0.32) 20%, rgba(84, 72, 48, 0.32) 80%, transparent);
+}
+.board-slot-card-body {
+  font-size: clamp(9px, 0.96svh, 11px);
+  line-height: 1.32;
+  color: #2c3d35;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+}
+.board-slot-card-body strong { color: #12231d; font-weight: 700; }
+.board-slot-card-foot {
+  margin-top: auto;
+  padding-top: 3px;
+  border-top: 1px dashed rgba(94, 82, 54, 0.24);
+  font-size: clamp(8.5px, 0.9svh, 10px);
+  color: #4b5e54;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 版图 58–66 红黄搜索/打击骰位（锚定在麻将旁的 2+/4+/5+ 数字格，绝不遮盖麻将方块） */
+.action-die-slot {
+  z-index: 10;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform var(--dur-fast) var(--ease-tactile), box-shadow var(--dur-fast), background var(--dur-fast);
+}
+.action-die-slot.is-search {
+  background: rgba(226, 184, 87, 0.34);
+  border: 2px solid #f7dc88;
+  box-shadow: 0 0 16px rgba(226, 184, 87, 0.72);
+  animation: pulseSearchRing 1.3s infinite ease-in-out;
+}
+.action-die-slot.is-strike {
+  background: rgba(226, 114, 95, 0.36);
+  border: 2px solid #f6a08e;
+  box-shadow: 0 0 16px rgba(226, 114, 95, 0.78);
+  animation: pulseStrikeRing 1.2s infinite ease-in-out;
+}
+.action-die-slot.is-search:hover,
+.action-die-slot.is-strike:hover,
+.action-die-slot.is-revealable:hover {
+  transform: translate(-50%, -50%) scale(1.18);
+}
+.action-die-slot.is-revealable {
+  box-shadow: 0 0 0 2px #fff7df, 0 0 18px rgba(230, 191, 114, 0.85);
+}
+.action-die-slot .board-mini-die.search {
+  background: linear-gradient(145deg, #f6da8a, #c8972c);
+  color: #1c1506;
+}
+.action-die-slot .board-mini-die.strike {
+  background: linear-gradient(145deg, #f49b89, #b64736);
+  color: #fff6f2;
+}
+.action-slot-tag {
+  position: absolute;
+  top: -16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 99px;
+  font-size: 9.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+}
+.action-slot-tag.search { background: #f3ce72; color: #1d1505; }
+.action-slot-tag.strike { background: #e87b68; color: #fff6f2; }
+
+/* 指引条内的多选/路径/学习胶囊按钮组 */
+.choice-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+.choice-chip {
+  border: 1px solid rgba(230, 191, 114, 0.45);
+  background: rgba(14, 38, 42, 0.88);
+  color: #f4ebd4;
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background var(--dur-fast), border-color var(--dur-fast), transform var(--dur-fast);
+}
+.choice-chip:hover {
+  border-color: #f7dc94;
+  background: rgba(34, 72, 76, 0.95);
+  transform: translateY(-1px);
+}
+.choice-chip.active {
+  background: linear-gradient(180deg, #e7c67d, #c69c4c);
+  color: #16241d;
+  font-weight: 700;
+  border-color: #fff2c2;
+}
+.seed-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(6, 18, 20, 0.72);
+  border: 1px solid var(--table-border);
+  font: 600 11.5px/1.2 var(--font-num);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.market-stack.is-learnable,
+.shark-card.is-buyable,
+.reserve-chip.is-learnable,
+.acquired-chip.is-activatable {
+  border-color: rgba(242, 204, 118, 0.85) !important;
+  box-shadow: 0 0 0 2px rgba(242, 204, 118, 0.42), 0 8px 18px rgba(0, 0, 0, 0.52);
+  cursor: pointer;
+}
+.reserve-chip.is-selected,
+.acquired-chip.is-selected {
+  background: rgba(94, 76, 30, 0.72);
+  border-color: #fff3cf !important;
+}
+.gameover-banner {
+  border-color: rgba(247, 214, 128, 0.95) !important;
+  background: linear-gradient(90deg, rgba(84, 62, 22, 0.98) 0%, rgba(28, 52, 46, 0.96) 100%) !important;
+}
+
+/* 版图木块与高亮 */
+.board-block {
+  z-index: 6;
+  font-size: 13px;
+}
+.board-block.is-target {
+  z-index: 9;
+}
+.board-block.is-target .wood-face {
+  animation: pulseRing 1.5s infinite ease-in-out;
+}
+.board-block.is-shark-search {
+  z-index: 12;
+}
+.board-block.is-shark-search .wood-face {
+  box-shadow: 0 0 0 2.5px #fff5cf, 0 0 0 6px rgba(226, 184, 87, 0.92), 0 0 24px rgba(226, 184, 87, 0.72) !important;
+  animation: pulseSearchRing 1.3s infinite ease-in-out;
+}
+.board-block.is-shark-strike {
+  z-index: 12;
+}
+.board-block.is-shark-strike .wood-face {
+  box-shadow: 0 0 0 2.5px #ffe8e3, 0 0 0 6px rgba(226, 114, 95, 0.95), 0 0 24px rgba(226, 114, 95, 0.76) !important;
+  animation: pulseStrikeRing 1.2s infinite ease-in-out;
+}
+@keyframes pulseSearchRing {
+  0%, 100% { box-shadow: 0 0 0 2.5px #fff5cf, 0 0 0 5px rgba(226, 184, 87, 0.85), 0 0 16px rgba(226, 184, 87, 0.55); }
+  50%      { box-shadow: 0 0 0 3px #fff8dd, 0 0 0 7px rgba(246, 212, 116, 0.98), 0 0 26px rgba(226, 184, 87, 0.82); }
+}
+@keyframes pulseStrikeRing {
+  0%, 100% { box-shadow: 0 0 0 2.5px #ffe8e3, 0 0 0 5px rgba(226, 114, 95, 0.85), 0 0 16px rgba(226, 114, 95, 0.58); }
+  50%      { box-shadow: 0 0 0 3px #fff0ec, 0 0 0 7px rgba(246, 134, 114, 0.98), 0 0 26px rgba(226, 114, 95, 0.86); }
+}
+.shark-target-tag {
+  position: absolute;
+  left: 50%;
+  top: -15px;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 4;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.65);
+}
+.shark-target-tag.search {
+  background: linear-gradient(180deg, #f7dd8f, #d3a038);
+  color: #1f1706;
+  border: 1px solid #fff3c9;
+}
+.shark-target-tag.strike {
+  background: linear-gradient(180deg, #f39a88, #c74a37);
+  color: #fff6f2;
+  border: 1px solid #ffd8cf;
+}
+.board-action-die-pin {
+  position: absolute;
+  right: -7px;
+  top: -7px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  font: 700 12px/1 var(--font-num);
+  z-index: 4;
+  pointer-events: none;
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.68);
+}
+.board-action-die-pin.search {
+  background: linear-gradient(145deg, #f6da8a, #c8972c);
+  color: #201706;
+}
+.board-action-die-pin.strike {
+  background: linear-gradient(145deg, #f49b89, #b64736);
+  color: #fff6f2;
+}
+.board-block.is-picked .wood-face {
+  box-shadow: 0 0 0 2px #fff8e2, 0 0 0 5px rgba(230, 191, 114, 0.78), 0 8px 16px rgba(0, 0, 0, 0.7) !important;
+}
+.board-block.is-swap-first {
+  z-index: 12;
+}
+.board-block.is-swap-first .wood-face {
+  box-shadow: 0 0 0 2.5px #fff, 0 0 0 6px rgba(108, 188, 209, 0.88), 0 10px 18px rgba(0, 0, 0, 0.75) !important;
+}
+.board-block.is-swap-candidate {
+  z-index: 11;
+}
+.board-block.is-swap-candidate .wood-face {
+  animation: pulseRing 1.2s infinite ease-in-out;
+}
+.board-block.shuffling {
+  animation: shuffleShake 420ms ease-in-out 2;
+}
+
+/* 版图水流格（空位邀请 & 已落盘微型实体骰） */
+.current-spot {
+  z-index: 8;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-tactile), background var(--dur-fast);
+}
+.current-spot.empty-invite {
+  background: rgba(88, 180, 203, 0.28);
+  border: 2px dashed rgba(145, 224, 242, 0.95);
+  box-shadow: 0 0 14px rgba(88, 180, 203, 0.5);
+}
+.current-spot.empty-invite:hover {
+  transform: translate(-50%, -50%) scale(1.18);
+  background: rgba(88, 180, 203, 0.46);
+}
+.current-spot.move-dest {
+  z-index: 12;
+  background: rgba(230, 191, 114, 0.34);
+  border: 2.5px solid #f7dc94;
+  box-shadow: 0 0 18px rgba(230, 191, 114, 0.72);
+}
+.current-spot.move-dest:hover {
+  transform: translate(-50%, -50%) scale(1.22);
+  background: rgba(230, 191, 114, 0.54);
+}
+.board-mini-die {
+  width: var(--board-die-size);
+  height: var(--board-die-size);
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  font: 700 clamp(10px, 1.05svh, 13px)/1 var(--font-num);
+  color: #0e242a;
+  background: linear-gradient(145deg, #8bd9ea, #3c92aa);
+  border: 1.5px solid rgba(255, 255, 255, 0.65);
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.55), 0 3px 6px rgba(0, 0, 0, 0.6);
+}
+.board-mini-die.hunger-die {
+  width: calc(var(--board-die-size) * 0.85);
+  height: calc(var(--board-die-size) * 0.85);
+  font-size: clamp(9px, 0.92svh, 11px);
+  background: linear-gradient(145deg, #f39a88, #b64736);
+  color: #fff6f2;
+}
+.board-food-pip {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 800;
+  background: linear-gradient(155deg, #f2b483, #c47439);
+  border: 1.5px solid #fce0c2;
+  color: #261408;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.58);
+}
+
+/* 水波纹反馈 */
+.ripple-ring {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid #9ae3f5;
+  pointer-events: none;
+  z-index: 12;
+  animation: waterRipple 520ms var(--ease-tactile) forwards;
+}
+
+/* 雕塑感鲨鱼标记（含明确朝向旋转） */
+.shark-piece {
+  z-index: 10;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  transition: left 420ms var(--ease-tactile), top 420ms var(--ease-tactile);
+}
+.shark-piece svg {
+  width: 44px;
+  height: 44px;
+  filter: drop-shadow(0 4px 5px rgba(2, 12, 14, 0.82));
+  transition: transform 340ms var(--ease-tactile);
+}
+.shark-piece.ghost {
+  opacity: 0.52;
+  z-index: 9;
+}
+
+/* 成长轨骰位（与水流格骰子 1:1 等大） */
+.growth-pips {
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(3px, 0.45svh, 6px);
+}
+.growth-pips i {
+  width: var(--board-die-size);
+  height: var(--board-die-size);
+  border-radius: 3px;
+  display: inline-grid;
+  place-items: center;
+  font: 700 clamp(10px, 1.05svh, 13px)/1 var(--font-num);
+  font-style: normal;
+  border: 1.5px dashed rgba(214, 224, 178, 0.68);
+  background: rgba(8, 22, 22, 0.88);
+  color: transparent;
+}
+.growth-pips i.filled {
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.72);
+  background: linear-gradient(145deg, #f6da8a, #c8972c);
+  color: #1c1506;
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.5), 0 3px 6px rgba(0, 0, 0, 0.58);
+}
+
+/* 版图就近确认浮条（贴近刚选中的木块，避免鼠标折返右栏） */
+.board-confirm-float {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  transform: translate(-50%, calc(-100% - 26px));
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(10, 26, 29, 0.96);
+  border: 1.5px solid rgba(230, 191, 114, 0.85);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.78), 0 0 18px rgba(230, 191, 114, 0.28);
+  white-space: nowrap;
+  animation: fadeSlideUp 150ms var(--ease-tactile);
+}
+.board-confirm-float.below {
+  transform: translate(-50%, 26px);
+}
+.board-confirm-float.align-left {
+  transform: translate(-12%, calc(-100% - 26px));
+}
+.board-confirm-float.align-right {
+  transform: translate(-88%, calc(-100% - 26px));
+}
+.board-confirm-float.below.align-left {
+  transform: translate(-12%, 26px);
+}
+.board-confirm-float.below.align-right {
+  transform: translate(-88%, 26px);
+}
+.board-confirm-tag {
+  font-size: 11.5px;
+  color: #f6e3b2;
+  padding: 0 4px;
+}
+@keyframes fadeSlideUp {
+  from { opacity: 0; filter: brightness(1.15); }
+  to   { opacity: 1; filter: brightness(1); }
+}
+
+/* ---------- 右栏：紧凑游戏桌台（顶 HUD / 远侧对手市场 + 状态 + 近侧本方等大市场 / 行动指引卡 / 底本方操作台） ---------- */
+.table-wing {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto calc(var(--card-h) + 48px);
+  gap: clamp(6px, 0.8svh, 12px);
+  overflow: hidden;
+}
+
+/* 顶条：极简游戏 HUD（横向收紧，窄屏可自动换行不溢宽） */
+.hud-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px 8px;
+  min-height: clamp(44px, 4.2svh, 52px);
+  padding: 4px 8px;
+  border-radius: 9px;
+  background: linear-gradient(180deg, rgba(21, 52, 56, 0.86) 0%, rgba(12, 33, 36, 0.92) 100%);
+  border: 1px solid var(--table-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), var(--shadow-contact);
+  min-width: 0;
+}
+.hud-left, .hud-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.hud-brand {
+  font: 700 15.5px/1 var(--font-display);
+  letter-spacing: 0.08em;
+  color: #f4ebd4;
+  white-space: nowrap;
+}
+.demo-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  vertical-align: middle;
+  background: rgba(218, 165, 32, .18);
+  color: var(--accent-gold);
+  border: 1px solid rgba(218, 165, 32, .4);
+}
+.hud-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--table-border);
+}
+.phase-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 99px;
+  background: rgba(230, 191, 114, 0.14);
+  border: 1px solid rgba(230, 191, 114, 0.42);
+  color: #f7e4b6;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.phase-badge .dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--accent-gold);
+  box-shadow: 0 0 8px var(--accent-gold);
+}
+
+/* 胜负进度微条（食物 vs 饥饿） */
+.race-meter {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 9px;
+  border-radius: 99px;
+  background: rgba(7, 20, 22, 0.55);
+  border: 1px solid rgba(168, 198, 178, 0.14);
+  font-size: 12px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.meter-item { display: inline-flex; align-items: center; gap: 4px; }
+.meter-pips { display: inline-flex; gap: 2px; }
+.meter-pips i {
+  width: 6.5px; height: 6.5px; border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.meter-pips.food i.on   { background: #e69d5c; border-color: #fbd1a6; }
+.meter-pips.hunger i.on { background: #dc725f; border-color: #f7b5a8; }
+
+.seg-group {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: rgba(6, 18, 20, 0.72);
+  border: 1px solid var(--table-border);
+  gap: 2px;
+}
+.seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  min-height: 28px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background var(--dur-fast), color var(--dur-fast);
+  white-space: nowrap;
+}
+.seg-btn:hover { color: var(--ink-primary); }
+.seg-btn.active {
+  background: linear-gradient(180deg, #e7c67d, #c69c4c);
+  color: #16241d;
+  font-weight: 700;
+}
+
+.hud-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--table-border);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.hud-link:hover { border-color: var(--accent-gold); color: #f7e4b6; }
+.hud-bar .k-btn {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+/* 中段：远侧对手参考 + 公共状态靠上，近侧本方市场（margin-top:auto）始终紧贴下方手牌/骰盘，彻底消除两者之间的空隙 */
+.public-zone {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: clamp(8px, 0.9svh, 14px);
+  min-height: 0;
+  overflow: hidden;
+  transition: opacity var(--dur-med);
+}
+
+/* 市场聚焦态时压暗非聚焦区，高亮近侧本方市场 */
+.table-wing.focus-market .cockpit-zone { opacity: 0.36; filter: saturate(0.7); }
+.table-wing.focus-market .active-market-box {
+  box-shadow: 0 0 0 1.5px rgba(230, 191, 114, 0.65), 0 14px 32px rgba(0, 0, 0, 0.55);
+  border-color: rgba(230, 191, 114, 0.65);
+}
+
+.zone-card {
+  border-radius: 10px;
+  padding: 8px 11px;
+  background: linear-gradient(180deg, rgba(18, 44, 48, 0.62) 0%, rgba(11, 29, 32, 0.74) 100%);
+  border: 1px solid var(--table-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.zone-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.zone-title {
+  font: 700 13px/1.2 var(--font-display);
+  letter-spacing: 0.07em;
+  color: #e9e2ce;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.zone-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+/* 远侧：对手公开市场紧凑参考条（默认收拢成一行，悬停任意胶囊即可弹完整检视卡，也可一键展开） */
+.opp-market-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 5px 9px;
+  border-radius: 9px;
+  background: rgba(9, 25, 28, 0.72);
+  border: 1px solid rgba(168, 198, 178, 0.16);
+}
+.opp-market-bar.expanded {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px 11px;
+}
+.opp-market-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.opp-market-bar.expanded .opp-market-head {
+  justify-content: space-between;
+}
+.opp-market-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.opp-market-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.opp-pill {
+  flex: 1 1 108px;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(20, 48, 52, 0.72);
+  border: 1px solid rgba(168, 198, 178, 0.2);
+  color: #dce7df;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color var(--dur-fast), transform var(--dur-fast);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.opp-pill:hover { border-color: var(--accent-gold); transform: translateY(-1px); }
+.opp-pill .pill-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+.opp-pill .pill-meta {
+  font: 700 11px/1 var(--font-num);
+  color: var(--accent-gold);
+  flex: none;
+}
+.opp-pill.cat-move  { border-left: 3px solid var(--cat-move); }
+.opp-pill.cat-hide  { border-left: 3px solid var(--cat-hide); }
+.opp-pill.cat-learn { border-left: 3px solid var(--cat-learn); }
+.opp-pill.cat-eat   { border-left: 3px solid var(--cat-eat); }
+
+.active-market-box {
+  margin-top: auto;
+  border-color: rgba(214, 200, 152, 0.34);
+  background: linear-gradient(180deg, rgba(22, 52, 56, 0.76) 0%, rgba(12, 32, 36, 0.86) 100%);
+  transition: box-shadow var(--dur-med), border-color var(--dur-med);
+}
+.market-4-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, var(--card-w)));
+  align-items: stretch;
+  justify-content: center;
+  gap: clamp(6px, 0.7vw, 12px);
+}
+.market-4-grid .market-stack,
+.market-4-grid .shark-card {
+  width: 100%;
+}
+.market-stack.focus-pick,
+.shark-card.focus-pick {
+  animation: pulseRing 1.7s infinite ease-in-out;
+}
+
+/* 中层公共状态带（鲨鱼已购牌+储能槽 / 章鱼备用方块+食物激活） */
+.table-status-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 8px;
+}
+
+.acquired-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.acquired-chip {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: linear-gradient(160deg, #1b3b40, #11262a);
+  border: 1px solid rgba(154, 198, 194, 0.28);
+  cursor: pointer;
+  transition: transform var(--dur-fast), border-color var(--dur-fast);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.acquired-chip:hover { transform: translateY(-2px); border-color: var(--accent-gold); }
+.acquired-chip.ready {
+  border-color: rgba(230, 191, 114, 0.72);
+  box-shadow: 0 0 12px rgba(230, 191, 114, 0.22);
+}
+.acquired-chip.used { opacity: 0.45; filter: saturate(0.4); }
+.acquired-chip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 700;
+  font-family: var(--font-display);
+}
+.acquired-chip small {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 3 格实体储能槽 */
+.energy-slots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.energy-slot {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  border: 1px dashed rgba(168, 198, 178, 0.35);
+  background: rgba(6, 18, 20, 0.55);
+  font: 700 11.5px/1 var(--font-num);
+  color: var(--ink-muted);
+}
+.energy-slot.filled {
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.55);
+  color: #102428;
+  box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.45), 0 2px 5px rgba(0, 0, 0, 0.45);
+}
+.energy-slot.filled.current { background: linear-gradient(145deg, #8bd9ea, #459db5); }
+.energy-slot.filled.search  { background: linear-gradient(145deg, #f5d887, #c8972c); }
+.energy-slot.filled.strike  { background: linear-gradient(145deg, #f29a88, #c45340); color: #fff6f2; }
+
+/* 章鱼备用方块池 & 食物效果条 */
+.reserve-grid {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.reserve-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
+  background: rgba(9, 25, 27, 0.65);
+  border: 1px solid rgba(168, 198, 178, 0.18);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+.reserve-swatch {
+  width: 14px; height: 14px; border-radius: 3px;
+  border: 1px solid rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.reserve-chip b { color: var(--ink-primary); font-family: var(--font-num); }
+.food-active-tag {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(203, 122, 76, 0.22);
+  border: 1px solid rgba(240, 174, 126, 0.5);
+  color: #f8d6b8;
+  font-size: 11.5px;
+}
+
+/* 固定位置的详细行动指引卡（始终置顶，永不跳动，明确告诉玩家下一步点哪里） */
+.action-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: linear-gradient(90deg, rgba(22, 64, 58, 0.95) 0%, rgba(13, 38, 42, 0.92) 100%);
+  border: 1.5px solid rgba(143, 209, 158, 0.55);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  min-height: clamp(58px, 5.6svh, 72px);
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast), background var(--dur-fast);
+}
+[data-seat="shark"] .action-strip {
+  background: linear-gradient(90deg, rgba(18, 56, 72, 0.95) 0%, rgba(12, 34, 44, 0.92) 100%);
+  border-color: rgba(108, 188, 209, 0.58);
+}
+.action-strip.pending {
+  background: linear-gradient(90deg, rgba(78, 62, 24, 0.96) 0%, rgba(30, 50, 44, 0.95) 100%);
+  border-color: rgba(242, 204, 118, 0.92);
+  box-shadow: 0 0 0 1px rgba(242, 204, 118, 0.4), 0 8px 22px rgba(0, 0, 0, 0.5);
+}
+.guide-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.guide-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.guide-title {
+  font: 700 14px/1.25 var(--font-display);
+  color: #fff6df;
+  min-width: 0;
+}
+.guide-detail {
+  font-size: 12px;
+  line-height: 1.35;
+  color: #d6e6df;
+  min-width: 0;
+}
+.guide-detail strong {
+  color: #ffe299;
+  font-weight: 700;
+}
+.action-badge {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: rgba(143, 209, 158, 0.24);
+  border: 1px solid rgba(143, 209, 158, 0.62);
+  color: #d8f8de;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+[data-seat="shark"] .action-badge {
+  background: rgba(108, 188, 209, 0.24);
+  border-color: rgba(108, 188, 209, 0.62);
+  color: #d4f4fc;
+}
+.action-strip.pending .action-badge {
+  background: rgba(230, 191, 114, 0.32);
+  border-color: rgba(242, 204, 118, 0.85);
+  color: #fff3cf;
+}
+.action-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+/* ---------- 底部近侧：本方主操作台（随卡牌高度自动匹配，底边严丝合缝对齐左侧版图底沿） ---------- */
+.cockpit-zone {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(128px, 10vw, 158px);
+  gap: clamp(6px, 0.7vw, 10px);
+  min-height: 0;
+  transition: opacity var(--dur-med), filter var(--dur-med);
+}
+
+/* 手牌底部清晰可点的弃置按钮 */
+.discard-mini-btn {
+  border: 1px solid rgba(28, 44, 38, 0.34);
+  background: rgba(28, 44, 38, 0.11);
+  color: #2f433b;
+  font-size: 11.5px;
+  font-weight: 700;
+  min-height: 24px;
+  padding: 2px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+.discard-mini-btn:hover {
+  background: #8f3224;
+  border-color: #8f3224;
+  color: #fff6f2;
+}
+
+.cockpit-main {
+  position: relative;
+  border-radius: 11px;
+  padding: 6px 12px 10px;
+  background:
+    radial-gradient(ellipse 85% 95% at 50% 100%, rgba(56, 118, 108, 0.22), transparent 72%),
+    linear-gradient(180deg, rgba(16, 40, 44, 0.72) 0%, rgba(9, 25, 28, 0.88) 100%);
+  border: 1px solid var(--table-border-strong);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 10px 24px rgba(1, 9, 10, 0.45);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+[data-seat="shark"] .cockpit-main {
+  background:
+    radial-gradient(ellipse 85% 95% at 50% 100%, rgba(54, 114, 134, 0.24), transparent 72%),
+    linear-gradient(180deg, rgba(16, 39, 46, 0.76) 0%, rgba(9, 23, 29, 0.90) 100%);
+}
+
+/* 章鱼手牌扇区（底边严格留在操作台内并保留清晰安全距） */
+.hand-dock {
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: clamp(4px, 0.5vw, 8px);
+  padding-top: 2px;
+  padding-bottom: 4px;
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
+.hand-dock .oct-card {
+  flex: 0 1 var(--card-w);
+  min-width: 0;
+}
+.hand-dock.crowded { gap: 0; }
+.hand-dock.crowded .oct-card { margin-left: calc(var(--card-w) * -0.22); }
+.hand-dock.crowded .oct-card:first-child { margin-left: 0; }
+
+/* 选牌后紧贴手牌上方弹出的快捷二选浮钮 */
+.card-action-pop {
+  position: absolute;
+  top: -8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: rgba(11, 28, 31, 0.95);
+  border: 1.5px solid rgba(230, 191, 114, 0.72);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.68);
+}
+
+/* 鲨鱼实体骰盘 */
+.shark-cockpit-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: clamp(88px, 7.5vw, 104px) minmax(0, 1fr) clamp(114px, 9.5vw, 134px);
+  gap: 8px;
+  align-items: stretch;
+  min-height: 0;
+}
+.dice-bag-box {
+  border-radius: 9px;
+  padding: 10px;
+  background: rgba(8, 22, 26, 0.62);
+  border: 1px solid var(--table-border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  text-align: center;
+}
+.bag-icon-wrap {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at 35% 30%, #2a5359, #132c31 85%);
+  border: 1.5px solid rgba(176, 206, 188, 0.35);
+  box-shadow: inset 0 2px 6px rgba(255, 255, 255, 0.12), 0 6px 14px rgba(0, 0, 0, 0.45);
+}
+.bag-count-num {
+  font: 700 18px/1.1 var(--font-num);
+  color: #f6e3b2;
+}
+.dice-tray {
+  position: relative;
+  overflow: visible;
+  border-radius: 10px;
+  padding: 8px 12px 7px;
+  background:
+    radial-gradient(ellipse at 50% 45%, rgba(35, 76, 84, 0.42), rgba(7, 20, 24, 0.85)),
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.015) 0 2px, transparent 2px 8px);
+  border: 1.5px solid rgba(132, 178, 176, 0.32);
+  box-shadow: inset 0 6px 18px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.dice-tray-pool {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+}
+.dice-tray-hint {
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+.supply-rack {
+  border-radius: 9px;
+  padding: 10px 11px;
+  background: rgba(8, 22, 26, 0.62);
+  border: 1px solid var(--table-border);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.supply-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  padding: 5px 0;
+  border-bottom: 1px dashed rgba(168, 198, 178, 0.14);
+}
+.supply-line:last-child { border-bottom: 0; }
+.supply-line-l { display: inline-flex; align-items: center; gap: 7px; color: var(--ink-secondary); }
+.supply-line b { font-family: var(--font-num); font-size: 15px; color: var(--ink-primary); }
+
+/* ---------- 对峙焦点舞台覆层（覆盖右栏中央，不遮挡左版图） ---------- */
+.duel-overlay {
+  position: absolute;
+  inset: 54px 0 0 0;
+  z-index: 45;
+  border-radius: 12px;
+  padding: 20px 22px;
+  background: radial-gradient(circle at 50% 35%, rgba(26, 56, 62, 0.96), rgba(7, 19, 22, 0.98));
+  border: 1.5px solid rgba(230, 191, 114, 0.62);
+  box-shadow: 0 24px 54px rgba(0, 0, 0, 0.82);
+  display: none;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.duel-overlay.open { display: flex; }
+
+.duel-stage-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin: auto 0;
+}
+.duel-full-card {
+  position: relative;
+  border-radius: 11px;
+  padding: 14px 14px 12px;
+  min-height: 226px;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(160deg, #1b3d44 0%, #0f2328 100%);
+  border: 2px solid var(--duel-c);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  transition: transform var(--dur-med) var(--ease-tactile), box-shadow var(--dur-fast);
+}
+.duel-full-card:hover { transform: translateY(-8px); box-shadow: var(--shadow-lift); }
+.duel-full-card.chosen {
+  transform: translateY(-12px) scale(1.03);
+  box-shadow: 0 0 0 2px #fff7df, 0 0 0 5px var(--duel-c), var(--shadow-lift);
+}
+.duel-full-card.c-yellow    { --duel-c: var(--duel-yellow); }
+.duel-full-card.c-red       { --duel-c: var(--duel-red); }
+.duel-full-card.c-turquoise { --duel-c: var(--duel-turquoise); }
+.duel-full-card .color-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 700; color: var(--duel-c);
+}
+.duel-full-card .color-pill i { width: 9px; height: 9px; border-radius: 50%; background: var(--duel-c); }
+.duel-full-card h3 { margin-top: 8px; font: 700 20px/1.2 var(--font-display); }
+.duel-full-card h4 { margin-top: 3px; font-size: 13px; color: var(--ink-secondary); font-weight: 500; }
+.duel-full-card p  { margin-top: 10px; font-size: 13px; line-height: 1.5; color: #dce7df; }
+
+.duel-reveal-banner {
+  padding: 12px 16px;
+  border-radius: 9px;
+  background: rgba(14, 34, 38, 0.85);
+  border: 1px solid rgba(230, 191, 114, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* ---------- 本地双人交替隐私遮罩 ---------- */
+.privacy-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: radial-gradient(circle at 50% 42%, rgba(16, 44, 48, 0.97), rgba(5, 16, 18, 0.99));
+  backdrop-filter: blur(10px);
+  display: none;
+  place-items: center;
+  text-align: center;
+}
+.privacy-veil.open { display: grid; }
+.privacy-card {
+  max-width: 440px;
+  padding: 32px 36px;
+  border-radius: 14px;
+  background: linear-gradient(165deg, #16373c 0%, #0d2226 100%);
+  border: 1.5px solid rgba(230, 191, 114, 0.48);
+  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.78);
+}
+.privacy-card h2 {
+  font: 700 26px/1.25 var(--font-display);
+  letter-spacing: 0.08em;
+  color: #f6ead0;
+}
+.privacy-card p {
+  margin: 12px 0 22px;
+  color: var(--ink-secondary);
+  line-height: 1.6;
+}
+
+/* ---------- 小屏兜底（低于 1340px 宽或 760px 高时启用纯上下滚动，严禁横向溢出） ---------- */
+@media (max-width: 1340px), (max-height: 760px) {
+  html, body { height: auto; overflow-x: hidden; overflow-y: auto; }
+  .game-shell {
+    height: auto;
+    width: 100%;
+    max-width: 100%;
+    min-height: 100svh;
+    grid-template-columns: minmax(380px, 46vw) minmax(0, 1fr);
+    overflow-x: hidden;
+    overflow-y: visible;
+  }
+  .board-stage { height: auto; }
+  .board-frame {
+    height: auto;
+    width: min(100%, 500px);
+    margin-bottom: 16%;
+  }
+  [data-seat="shark"] .board-frame {
+    margin-bottom: 0;
+    margin-top: 16%;
+  }
+  .table-wing { height: auto; overflow: visible; grid-template-rows: auto auto auto auto; }
+  .public-zone { overflow: visible; }
+}
+
+/* ---------- 中窄屏（<= 1120px，如半屏窗口、小笔记本）：单栏上下流式布局，零左右滚动 ---------- */
+@media (max-width: 1120px) {
+  .game-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 10px 12px 18px;
+  }
+  .board-frame {
+    width: min(100%, 540px);
+    margin-bottom: 17%;
+  }
+  [data-seat="shark"] .board-frame {
+    margin-bottom: 0;
+    margin-top: 17%;
+  }
+  .duel-overlay {
+    position: relative;
+    inset: auto;
+    margin-top: 8px;
+  }
+}
+
+/* ---------- 极窄屏（<= 720px）：状态区、市场、手牌与骰盘自动纵向折行，零横向滚动 ---------- */
+@media (max-width: 720px) {
+  .table-status-row { grid-template-columns: minmax(0, 1fr); }
+  .market-4-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cockpit-zone { grid-template-columns: minmax(0, 1fr); }
+  .shark-cockpit-grid { grid-template-columns: minmax(0, 1fr); }
+  .duel-stage-cards { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+</head>
+<body class="kelp-tabletop">
+<main id="shell" class="game-shell" data-seat="octopus">
+  <!-- 左栏：实物版图主舞台 -->
+  <section class="board-stage" aria-label="实物版图">
+    <div id="board-frame" class="board-frame" data-board-atmo="vibrant">
+      <div class="board-skin-bar" role="group" aria-label="海洋氛围主题">
+        <button class="seg-btn active" data-board-atmo-btn="vibrant" title="高饱和翠绿海藻 + 浅海日光水波氛围">绚丽浅海</button>
+        <button class="seg-btn" data-board-atmo-btn="abyss" title="幽蓝深海 + 荧光海藻夜潜氛围">深渊夜潜</button>
+        <button class="seg-btn" data-board-atmo-btn="natural" title="柔和去灰的原图自然色调">原图自然</button>
+      </div>
+      <img class="board-art" src="./assets/board-clean.jpg?v=20261208f" alt="藻影追猎实物水下版图" width="1600" height="2047">
+      <div class="board-atmo" aria-hidden="true">
+        <div class="atmo-tint"></div>
+        <div class="atmo-caustics"></div>
+        <svg class="atmo-motes" viewBox="0 0 1000 1280" preserveAspectRatio="none">
+          <g fill="#d6faec">
+            <circle cx="210" cy="340" r="2.2" opacity=".45"/>
+            <circle cx="480" cy="460" r="1.8" opacity=".40"/>
+            <circle cx="720" cy="390" r="2.5" opacity=".38"/>
+            <circle cx="310" cy="640" r="1.9" opacity=".42"/>
+            <circle cx="640" cy="610" r="2.4" opacity=".46"/>
+            <circle cx="520" cy="780" r="1.7" opacity=".36"/>
+            <circle cx="240" cy="830" r="2.1" opacity=".40"/>
+            <circle cx="780" cy="720" r="2.0" opacity=".44"/>
+            <circle cx="410" cy="520" r="1.5" opacity=".35"/>
+            <circle cx="590" cy="340" r="1.6" opacity=".38"/>
+          </g>
+        </svg>
+        <div class="atmo-vignette"></div>
+      </div>
+      <svg id="board-paths" class="board-paths" viewBox="0 0 2906 3718" aria-hidden="true"></svg>
+      <div id="board-overlay" class="board-overlay"></div>
+    </div>
+  </section>
+
+  <!-- 右栏：三层游戏桌台 -->
+  <aside id="table-wing" class="table-wing" aria-label="对局桌台与操作区">
+    <!-- 1. 极简游戏 HUD -->
+    <header class="hud-bar">
+      <div class="hud-left">
+        <span class="hud-brand">藻影追猎 <span class="demo-tag" title="当前为开发体验版，非正式版">DEMO</span></span>
+        <span class="hud-sep"></span>
+        <span id="phase-badge" class="phase-badge"><i class="dot"></i><span>R1 · 剩 2 步</span></span>
+        <div id="race-meter" class="race-meter" aria-label="双方胜负进度"></div>
+      </div>
+      <div class="hud-right">
+        <span id="seed-badge" class="seed-badge" title="当前对局随机种子">Seed 17</span>
+        <button id="btn-new-game" class="k-btn k-btn-ghost" title="使用新随机种子开始全新对局">新开局</button>
+        <div class="seg-group" role="group" aria-label="视角切换">
+          <button class="seg-btn active" data-seat-btn="octopus">章鱼</button>
+          <button class="seg-btn" data-seat-btn="shark">鲨鱼</button>
+        </div>
+        <button id="btn-privacy" class="k-btn k-btn-ghost" title="本地双人交接隐私遮罩">交接</button>
+        <button id="btn-motion" class="k-btn k-btn-ghost" aria-pressed="false" title="切换动效开/关">动效</button>
+        <a class="hud-link" href="./uikit.html">规范</a>
+      </div>
+    </header>
+
+    <!-- 2. 中段：按需远近分层（远侧对手市场参考 → 公共状态带 → 近侧本方等大市场） -->
+    <section class="public-zone">
+      <div id="opp-market-bar" class="opp-market-bar"></div>
+
+      <div class="table-status-row">
+        <div class="zone-card" id="shark-board-status"></div>
+        <div class="zone-card" id="oct-board-status"></div>
+      </div>
+
+      <div id="active-market-box" class="zone-card active-market-box"></div>
+    </section>
+
+    <!-- 3. 固定位置行动指引卡（位于本方市场与手牌/骰盘之间，贴合自上而下视觉动线） -->
+    <section id="action-strip" class="action-strip" aria-live="polite"></section>
+
+    <!-- 4. 底部近侧：本方主操作台 + 对峙叠扇 -->
+    <section class="cockpit-zone">
+      <div id="cockpit-main" class="cockpit-main"></div>
+      <div id="duel-fan-dock" class="duel-fan-dock" role="button" tabindex="0" aria-label="展开我的对峙牌"></div>
+    </section>
+
+    <!-- 对峙焦点舞台（触发对峙时覆盖右栏，不挡左版图） -->
+    <section id="duel-overlay" class="duel-overlay" aria-label="秘密对峙舞台"></section>
+  </aside>
+</main>
+
+<!-- 精美实体放大检视卡（替代浏览器原生 title） -->
+<div id="card-inspector" class="card-inspector" aria-hidden="true"></div>
+
+<!-- 本地双人交接隐私遮罩 -->
+<div id="privacy-veil" class="privacy-veil" role="dialog" aria-modal="true" aria-label="回合交接隐私遮罩">
+  <div class="privacy-card">
+    <p style="font-size:12px;letter-spacing:.18em;color:var(--accent-gold);margin:0 0 8px">本地双人交替 · 隐私保护</p>
+    <h2 id="privacy-title">请将设备交予鲨鱼玩家</h2>
+    <p id="privacy-desc">隐藏手牌与暗置方块已遮蔽。确认接手后点击下方按钮，切换至本方视角继续行动。</p>
+    <button id="privacy-confirm" class="k-btn k-btn-primary" style="padding:10px 24px;font-size:14px">我已接手，进入视角</button>
+  </div>
+</div>
+
+<script type="module" src="./table.js?v=20261208f"></script>
+</body>
+</html>

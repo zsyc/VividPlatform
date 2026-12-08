@@ -69,8 +69,8 @@ if [ -d "$ROOT/src" ]; then
       generators=$((generators + 1))
       [ -f "$d/render_manual_layout.py" ] || err "src/kelp/ 缺少 render_manual_layout.py"
       [ -f "$d/README.md" ] || err "src/kelp/ 缺少 README.md"
-      images="$(find "$d" -path "$d/local" -prune -o -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) -print -quit)"
-      [ -z "$images" ] || err "src/kelp/ 的 local/ 之外不得存放图片：${images#$ROOT/}"
+      images="$(find "$d" \( -path "$d/local" -o -path "$d/ui/assets" \) -prune -o -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) -print -quit)"
+      [ -z "$images" ] || err "src/kelp/ 的 local/ 与 ui/assets/ 之外不得存放图片：${images#$ROOT/}"
       if git -C "$ROOT" rev-parse --show-toplevel >/dev/null 2>&1; then
         tracked_local="$(git -C "$ROOT" ls-files -- src/kelp/local/)"
         [ -z "$tracked_local" ] || err "src/kelp/local/ 为本地资料目录，不得跟踪文件"
