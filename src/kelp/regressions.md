@@ -143,3 +143,15 @@ B6仅O2-3本地实现与自验，未扩B7-B11；状态结构不变，graph21兼�
 | SH-R25 | 留牌 available 卡 supply 不足仍给出必然被拒命令；Hungry 袋空误报“骰袋不为空” | 命令生成未按 supply 过滤；执行 reason 顺序错误 | `canOfferCard` 与执行同源门控；Hungry 先报供应不足；UI 供应不足标签且保持 available | `engine/shark-available-activation.test.js`；`kelp-shark-supplygate-mutation-XfwR88.log` |
 
 市场实体齐全不等于23牌效完成；Adventure/Cunning/Swift/蓝骰已实现并自验，Swift 两实体 Chrome 已闭环；独立验收4项必修与供应不足命令门已修。自然Chrome/40 seed fuzz为自验，非独立审查；23张逐条 Chrome 与 UI 命中 npm 化仍未覆盖。23实体矩阵见 `kelp-shark-advswift-23-matrix-eLoN1h.md`。
+
+## 阶段 1：Rulebook v1.3 / FAQ 对齐（graph-25）
+
+| 编号 | 症状/复现 | 根因 | 处理 | 回归验证 |
+|---|---|---|---|---|
+| V13-R01 | 回合末曾缺 `eatPileFoodId` 自动翻开与移区逻辑，且 `reserve` 内未出场食物方块可被当作 `kind:'block'` 单独学习 | `endOctopusTurn` 未调用顶牌翻开同步；`candidateLearningGains`/`validateGains` 未过滤 `type==='food'` | 新增 `learnableReserveBlockIds` 与 `revealNextEatTop`，在 `endOctopusTurn` 回合末把新顶牌对应食物移至 `eat-pile` 并更新 `eatPileFoodId`；`validateGains` 拒绝单独学习食物块 | `engine/negative-legality.test.js`：`NEG-15`、`NEG-17`；`engine/octopus-rule-regressions.test.js`「B12足智多谋」 |
+| V13-R02 | 饥饿轨 6/7 且无红骰及无免饥饿获红骰路径时未及时终局；0 费学习牌在 `payments.length===1` 时曾跳过付费前状态同步 | 缺回合边界无红骰绝境检查；`playCardRequirements` 对 0 费单支付路径复用了未克隆基态候选 | 新增 `checkNoStrikeDieHopeless`（含 `hasReturnableStoredStrikeDie` 对成长板 2 `sum=6` 低谷的精确判定），限定仅在 5 处行动结算完毕/回合边界检查；0 费单支付使用 `clone(payments[0].target)` | `engine/negative-legality.test.js`：`NEG-18`、`NEG-26`；`engine/fullgame-exhaustion.test.js` |
+| V13-R03 | 满 3 颗储能骰且已买 0 费牌、市场仍存在可买牌时，`legalCommands` 仍提前生成 `END_SHARK_ENERGY`，与 `applyCommand` 拒收不一致 | `buildLegalCommands` 判断 `energyPurchased > 0 && energySpent === 0` 时漏检 `storedEnergy.length >= ENERGY_SLOTS && affordable.length > 0` 与 `energyBlockedReason` | 将 `legalCommands` 门控与 `sharkEndEnergy` 完全同源对齐 | `engine/negative-legality.test.js`：`NEG-09`、`NEG-12` |
+| V13-R04 | 双方仅剩最后 1 对同色对峙牌时打击仍进入盲选，且「敌意」仍可能把最后 1 对移空 | `resolveStrike` 未检测最后 1 对唯一匹配；`resolveHostilePurchase` 未在最后 1 对时保护 | 新增 `isLastMatchingConfrontationPair`；打击时跳过盲选直接 `shark` 胜并设 `autoMatched:true`；「敌意」按方案 B 仍可买牌拿蓝骰但置 `used=true`、发 `HOSTILE_NO_EFFECT`、`rng` 不消耗 | `engine/shark-fraud-hostile.test.js`「规则 15（方案 B）」；`engine/kelp-engine.test.js`；`engine/negative-legality.test.js`：`RULE-15` |
+| V13-R05 | 场上有水流骰时 `discard-2-currents` 陷阱仍允许传入 `spaceIds: []` 逃避弃骰 | `resolveTrap` 与 `buildOptions` 仅设上界 `max:2`，缺少有水流时下界 `min:1` | 场上 `occupied.length > 0` 时要求 `spaceIds.length >= 1`，`options.trapChoices` 同步附带 `min` | `engine/negative-legality.test.js`：`NEG-21` |
+| V13-R06 | 版图交互或存档规则语义改变后，`graph-24` 旧档与篡改历史需显式拦截 | 规则 11/12/15 改变状态语义与事件判定 | `VERSION` 升至 `kelp-day-v15-graph-25-v13-faq`，显式拒绝 `graph-24` 及更旧存档，不做静默迁移 | `engine/card-catalog.test.js`；`engine/octopus-rule-regressions.test.js`；`interaction/local-save.test.js`：`NEG-25` |
+| V13-R07 | `B12足智多谋` 夹具在禁单学食物块后，第二步自动选用第一个 `block` 候选恰好换回了第一步刚放置到 `zone 1` 的同一块，导致终局仅剩 1 块新方块 | 原测试夹具依赖旧漏洞中立 `food` 块消耗另一个交换位，未筛选不同 `exchangeZoneId` | 更新 `octopus-rule-regressions.test.js` 第 2 步选取 `g.exchangeZoneId !== firstGain.exchangeZoneId`，使其落入夹具预置的第 2 个已揭示区 | `engine/octopus-rule-regressions.test.js`「B12足智多谋：学满两项后仅本次新得且仍在版图上的方块可任意子集隐藏」 |

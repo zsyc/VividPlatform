@@ -16,7 +16,7 @@ import { DAY_V15_PORTS, DAY_V15_TURNS } from '../geometry/day-v15-ports.js';
 import { enumeratePortMoves } from './port-movement.js';
 import { CARD_CATALOG } from './card-catalog.js';
 
-const VERSION = 'kelp-day-v15-graph-24-shark-available';
+const VERSION = 'kelp-day-v15-graph-25-v13-faq';
 
 /* ------------------------------------------------------------------ */
 /* 棋盘几何（DESIGN.md §2.1 / §7：viewBox 0 0 820 820，不规则分区与闭环） */
@@ -546,6 +546,10 @@ function reserveBlockIds(s) {
   return s.reserve.filter((id) => s.blocks[id]);
 }
 
+function learnableReserveBlockIds(s) {
+  return reserveBlockIds(s).filter((id) => s.blocks[id]?.type !== 'food');
+}
+
 function drawCards(s, count, random, events) {
   let drawn = 0;
   for (let i = 0; i < count; i += 1) {
@@ -639,6 +643,72 @@ function endGame(s, winner, reason, events) {
     reason,
     message: `对局结束：${winner === 'octopus' ? '章鱼' : '鲨鱼'}胜利（${reasonText(reason)}）。`,
   });
+}
+
+function isLastMatchingConfrontationPair(s) {
+  const rem = s.confrontation?.remaining;
+  return Boolean(
+    rem
+      && Array.isArray(rem.octopus)
+      && Array.isArray(rem.shark)
+      && rem.octopus.length === 1
+      && rem.shark.length === 1
+      && rem.octopus[0] === rem.shark[0],
+  );
+}
+
+function hasReturnableStoredStrikeDie(s) {
+  if (!s.shark.storedEnergy.some((d) => d.color === 'strike')) return false;
+  if (s.phase === 'shark-energy' && (s.shark.energySpent > 0 || s.shark.marketRefreshMustBuy)) return false;
+  if (s.shark.market.some((card) => !sharkCardPurchasable(card))) return true;
+  const paidBuyable = s.shark.market.filter((card) => sharkCardBuyable(s, card) && card.cost > 0);
+  if (paidBuyable.length === 0) return true;
+  const minPaidCost = Math.min(...paidBuyable.map((card) => card.cost));
+  const currentBudget = s.phase === 'shark-energy'
+    ? energyBudget(s)
+    : storedEnergyTotal(s) + energyBonusFor(s);
+  if (s.shark.storedEnergy.length >= ENERGY_SLOTS) return currentBudget < minPaidCost;
+  const slotsLeft = ENERGY_SLOTS - s.shark.storedEnergy.length;
+  const minFutureTotal = storedEnergyTotal(s) + slotsLeft;
+  const maxFutureTotal = storedEnergyTotal(s) + 6 * slotsLeft;
+  let minFutureBudget = minFutureTotal
+    + (s.shark.growth?.[1]?.active && minFutureTotal <= 5 ? ENERGY_BONUS_PIPS : 0);
+  if (s.shark.growth?.[1]?.active && minFutureTotal <= 6 && maxFutureTotal >= 6) {
+    minFutureBudget = Math.min(minFutureBudget, 6);
+  }
+  return minFutureBudget < minPaidCost;
+}
+
+function isSharkNoStrikeDieHopeless(s) {
+  if (s.phase === 'gameover' || s.shark.hunger.length !== 6) return false;
+  if (s.shark.bag.some((d) => d.color === 'strike')) return false;
+  if (s.shark.pool.some((d) => d.color === 'strike')) return false;
+  if ((s.shark.drawnDice ?? []).some((d) => d.color === 'strike')) return false;
+  if ((s.stagedActions ?? []).some((a) => a.die?.color === 'strike')) return false;
+  if (s.confrontation?.die?.color === 'strike') return false;
+  if (s.shark.cards.some((c) => c.savedDie?.color === 'strike')) return false;
+  if (s.shark.growth.some((t) => t.dice.some((d) => d.color === 'strike'))) return false;
+  if ((s.pendingGrowth ?? []).some((g) => g.die?.color === 'strike')) return false;
+  if (hasReturnableStoredStrikeDie(s)) return false;
+  if (s.shark.market.some((c) => sharkCardBuyable(s, c) && c.cost === 0 && c.dice.includes('strike'))) return false;
+  if (s.shark.cards.some((c) => c.available && !c.used && c.cardId !== 'hostile' && c.cardId !== 'none'
+      && c.dice.includes('strike') && sharkSupplyEnough(s, c))) return false;
+  if (s.shark.pendingAdventure && s.shark.pendingAdventure.card?.dice?.includes('strike')
+      && sharkSupplyEnough(s, s.shark.pendingAdventure.card)) return false;
+  if (s.shark.cards.some((c) => c.cardId === 'adventure' && !c.used && canOfferCard(s, c))
+      && s.shark.deck.length > 0
+      && s.shark.supply.some((d) => d.color === 'strike')) return false;
+  return true;
+}
+
+function checkNoStrikeDieHopeless(s, events) {
+  if (!isSharkNoStrikeDieHopeless(s)) return false;
+  events.push({
+    type: 'NO_STRIKE_DIE_HOPELESS',
+    message: '饥饿轨已 6/7 且鲨鱼全区域无红骰、亦无免加饥饿获取红骰路径：鲨鱼陷入绝境。',
+  });
+  endGame(s, 'octopus', 'exhausted', events);
+  return true;
 }
 
 function startSharkTurn(s, events) {
@@ -1047,12 +1117,53 @@ function spendOctopusAction(s, events) {
   s.octopus.actionsRemaining -= 1;
 }
 
+function revealNextEatTop(s) {
+  if (!s.octopus.market.eat.length) {
+    if (s.octopus.eatPileFoodId) {
+      const prev = s.blocks[s.octopus.eatPileFoodId];
+      if (prev && prev.location === 'eat-pile') {
+        prev.location = 'reserve';
+        prev.zoneId = null;
+        prev.visibility = 'revealed';
+        if (!s.reserve.includes(prev.id)) s.reserve.push(prev.id);
+      }
+    }
+    s.octopus.eatPileFoodId = null;
+    return;
+  }
+  const nextTop = s.octopus.market.eat[0];
+  const food = cardDef(nextTop)?.food;
+  const foodBlock = food ? findFoodBlock(s, food, ['eat-pile', 'reserve']) : null;
+  if (s.octopus.eatPileFoodId && s.octopus.eatPileFoodId !== foodBlock?.id) {
+    const prev = s.blocks[s.octopus.eatPileFoodId];
+    if (prev && prev.location === 'eat-pile') {
+      prev.location = 'reserve';
+      prev.zoneId = null;
+      prev.visibility = 'revealed';
+      if (!s.reserve.includes(prev.id)) s.reserve.push(prev.id);
+    }
+  }
+  if (!foodBlock) {
+    s.octopus.eatPileFoodId = null;
+    return;
+  }
+  s.reserve = s.reserve.filter((id) => id !== foodBlock.id);
+  foodBlock.location = 'eat-pile';
+  foodBlock.zoneId = null;
+  foodBlock.visibility = 'revealed';
+  s.octopus.eatPileFoodId = foodBlock.id;
+}
+
 function endOctopusTurn(s, events) {
   // 回合结束时把打出的牌放进弃牌堆（规则书 p.7）。
   s.octopus.discard.push(...s.octopus.played);
   s.octopus.played = [];
+  if (s.octopus.eatLearnedThisTurn > 0 || (s.octopus.eatPileFoodId === null && s.octopus.market.eat.length > 0)) {
+    revealNextEatTop(s);
+  }
   if (s.phase === 'gameover') return;
   startSharkTurn(s, events);
+  checkNoStrikeDieHopeless(s, events);
 }
 
 function octopusDraw(s, cmd, events, random) {
@@ -1124,6 +1235,7 @@ function validateGains(s, gains, options) {
       }
     } else if (gain.kind === 'block') {
       if (!reserveBlockIds(s).includes(gain.blockId)) return '板边没有该方块';
+      if (s.blocks[gain.blockId]?.type === 'food') return '食物方块必须随对应的进食牌一同学习，不能单独获取';
       if (blocksUsed.has(gain.blockId)) return '两项学习不能获取同一个备用方块';
       blocksUsed.add(gain.blockId);
       const error = exchangeTargetError(s, gain.exchangeZoneId);
@@ -1154,7 +1266,7 @@ function candidateLearningGains(s) {
       gains.push({ kind: 'card', pile });
     }
   }
-  for (const blockId of reserveBlockIds(s)) {
+  for (const blockId of learnableReserveBlockIds(s)) {
     for (const zone of exchange) gains.push({ kind: 'block', blockId, exchangeZoneId: zone.zoneId });
   }
   return gains;
@@ -2407,14 +2519,52 @@ function resolveStrike(s, die, zone, block, events) {
   if (block.type === 'octopus') {
     // 规则书 p.17：逃脱只是「本次未分胜负」；双方剩余对峙牌与第几次对峙要留到下一次打击。
     const previous = s.confrontation;
+    const round = previous ? previous.round : 1;
+    const remaining = previous
+      ? previous.remaining
+      : { octopus: [...CONFRONTATION_COLORS], shark: [...CONFRONTATION_COLORS] };
+    if (
+      Array.isArray(remaining.octopus)
+      && Array.isArray(remaining.shark)
+      && remaining.octopus.length === 1
+      && remaining.shark.length === 1
+      && remaining.octopus[0] === remaining.shark[0]
+    ) {
+      const color = remaining.shark[0];
+      const counter = CONFRONTATION_STRATEGIES[color]?.counter ?? null;
+      s.confrontation = {
+        active: false,
+        round,
+        remaining,
+        chosen: { octopus: color, shark: color },
+        die,
+        lastResult: {
+          round,
+          octopusColor: color,
+          sharkColor: color,
+          outcome: 'shark-win',
+          winner: 'shark',
+          counterCard: counter?.card ?? null,
+          counterName: counter?.name ?? null,
+          octopusStrategy: CONFRONTATION_STRATEGIES[color]?.name ?? null,
+          autoMatched: true,
+        },
+        pendingStrategy: null,
+      };
+      events.push({
+        type: 'CONFRONTATION_RESOLVED',
+        ...s.confrontation.lastResult,
+        message: `仅剩最后 1 对同色对峙牌（${COLOR_NAMES[color] || color}）：自动匹配，鲨鱼打出${counter ? `${counter.card}（${counter.name}）` : '反制牌'}并赢得整局。`,
+      });
+      endGame(s, 'shark', 'confrontation', events);
+      return null;
+    }
     s.confrontation = {
       active: true,
-      round: previous ? previous.round : 1,
-      remaining: previous
-        ? previous.remaining
-        : { octopus: [...CONFRONTATION_COLORS], shark: [...CONFRONTATION_COLORS] },
+      round,
+      remaining,
       chosen: { octopus: null, shark: null },
-      die: die,
+      die,
       lastResult: previous ? previous.lastResult : null,
     };
     s.phase = 'confrontation';
@@ -2468,7 +2618,10 @@ function revealAction(s, cmd, events) {
     events.push({type:'ACTION_DIE_RETURNED',zoneId:action.zoneId,dieId:action.die.id,message:'目标不再有效，骰子回袋。'});
   } else if (action.type === 'SEARCH') resolveSearch(s, action.die, zone, block, events);
   else resolveStrike(s, action.die, zone, block, events);
-  if (s.phase === 'shark-reveal' && !s.stagedActions.length) s.phase = 'shark-actions';
+  if (s.phase === 'shark-reveal' && !s.stagedActions.length) {
+    s.phase = 'shark-actions';
+    checkNoStrikeDieHopeless(s, events);
+  }
   return null;
 }
 
@@ -2484,6 +2637,7 @@ function resumeStagedActions(s, events) {
   }
   s.stagedActions = remaining;
   s.phase = remaining.length ? 'shark-reveal' : 'shark-actions';
+  if (remaining.length === 0) checkNoStrikeDieHopeless(s, events);
 }
 
 function enterSharkEnergyPhase(s, events) {
@@ -2502,6 +2656,7 @@ function enterSharkEnergyPhase(s, events) {
     bonus: s.shark.energyBonus,
     message: `进入 ENERGY 阶段：${s.shark.storedEnergy.length} 颗储能骰，共 ${total} 点${s.shark.energyBonus ? `（成长板 2 额外 +${s.shark.energyBonus} 点）` : ''}。`,
   });
+  checkNoStrikeDieHopeless(s, events);
 }
 
 function sharkEndTurn(s, cmd, events) {
@@ -2664,6 +2819,16 @@ function resolveHostilePurchase(s, card, events, random) {
     });
     return;
   }
+  if (isLastMatchingConfrontationPair(s)) {
+    card.used = true;
+    events.push({
+      type: 'HOSTILE_NO_EFFECT',
+      cardId: card.id,
+      reason: 'last-pair-protected',
+      message: '敌视：仅剩最后 1 对同色对峙牌，禁用敌意移除效果（保留最后 1 对）。',
+    });
+    return;
+  }
   const revealed = shuffleInPlace([...remaining.octopus], random)[0];
   remaining.octopus = remaining.octopus.filter((color) => color !== revealed);
   const sharkHadMatch = remaining.shark.includes(revealed);
@@ -2776,7 +2941,7 @@ function sharkEndEnergy(s, cmd, events) {
     s.shark.energyPurchased = 0;
     s.shark.energyBonus = 0;
     const over = placeHungerDie(s, hungerDie, events);
-    if (!over) startOctopusTurn(s, events);
+    if (!over && !checkNoStrikeDieHopeless(s, events)) startOctopusTurn(s, events);
     return null;
   }
 
@@ -2800,7 +2965,7 @@ function sharkEndEnergy(s, cmd, events) {
   s.shark.energySpent = 0;
   s.shark.energyPurchased = 0;
   s.shark.energyBonus = 0;
-  startOctopusTurn(s, events);
+  if (!checkNoStrikeDieHopeless(s, events)) startOctopusTurn(s, events);
   return null;
 }
 
@@ -2871,7 +3036,9 @@ function resolveTrap(s, cmd, events) {
       });
     }
   } else if (trap.type === 'discard-2-currents') {
+    const occupied = s.currentSpaces.filter((space) => space.value !== null);
     const spaceIds = Array.isArray(choice.spaceIds) ? choice.spaceIds : [];
+    if (occupied.length > 0 && spaceIds.length < 1) return '场上存在水流骰时，至少弃 1 个水流';
     if (spaceIds.length > 2) return '至多弃 2 个水流';
     const unique = [...new Set(spaceIds)];
     if (unique.length !== spaceIds.length) return '不能重复选择同一个水流格';
@@ -3521,7 +3688,7 @@ function learnTargetOptions(s,max,eatLimit=1,revealCost=0,remaining=1) {
     legalGains,
     compositions:[{cards:1,blocks:0,allowed:legalGains.some(g=>g.kind==='card')},{cards:0,blocks:1,allowed:legalGains.some(g=>g.kind==='block')}],
     piles:learnPileOptions(s),
-    reserveBlocks:reserveBlockIds(s).map(id=>({blockId:id,type:s.blocks[id].type,subtype:s.blocks[id].subtype,label:blockLabel(s.blocks[id])})),
+    reserveBlocks:learnableReserveBlockIds(s).map(id=>({blockId:id,type:s.blocks[id].type,subtype:s.blocks[id].subtype,label:blockLabel(s.blocks[id])})),
     exchangeZones:[...exchangeZoneOptions(s), ...s.zones.flatMap(zone => {
       const block=blockAtZone(s,zone.id);
       if (!block || block.visibility !== 'hidden' || block.type === 'octopus' || block.type === 'food') return [];
@@ -3562,9 +3729,14 @@ function playCardRequirements(s, card) {
   if (effect.type === 'learn') {
     // Learn 2 需分步：打出时只选第 1 项，拿走后先看新堆顶，再决定第 2 项。
     const stepMax = effect.amount > 1 ? 1 : effect.amount;
-    const target = learnTargetOptions(s,stepMax,effect.eatLimit===undefined?1:effect.eatLimit,card.cost);
-    if (effect.amount > 1) target.staged = { step: 1, total: effect.amount };
     const payments=learningPayments(s,card);
+    let target;
+    if (card.cost === 0 && payments.length === 1) {
+      target = clone(payments[0].target);
+    } else {
+      target = learnTargetOptions(s,stepMax,effect.eatLimit===undefined?1:effect.eatLimit,card.cost);
+      if (effect.amount > 1) target.staged = { step: 1, total: effect.amount };
+    }
     reveal.candidates=reveal.candidates.filter(z=>payments.some(p=>p.reveal.includes(z.zoneId)));
     return {reveal,target,learningPayments:payments};
   }
@@ -3639,12 +3811,14 @@ function buildOptions(s, role) {
           .map((zone) => ({ zoneId: zone.id, label: zone.name })),
       };
     } else if (trap.type === 'discard-1-current' || trap.type === 'discard-2-currents') {
+      const spaces = s.currentSpaces
+        .filter((space) => space.value !== null)
+        .map((space) => ({ spaceId: space.id, label: `${space.id}（骰 ${space.value}）`, value: space.value }));
       options.trapChoices = {
         kind: trap.type,
+        ...(trap.type === 'discard-2-currents' ? { min: spaces.length > 0 ? 1 : 0 } : {}),
         max: trap.type === 'discard-2-currents' ? 2 : 1,
-        spaces: s.currentSpaces
-          .filter((space) => space.value !== null)
-          .map((space) => ({ spaceId: space.id, label: `${space.id}（骰 ${space.value}）`, value: space.value })),
+        spaces,
       };
     } else if (trap.type === 'move-shark-to-den') {
       options.trapChoices = {
@@ -4011,9 +4185,18 @@ function buildLegalCommands(s, role, options) {
           label: `结束 ENERGY：把第 ${index + 1} 颗储能骰（${dieName} ${die.value} 点）放入饥饿轨`,
         });
       }
-    } else if (s.shark.energyPurchased > 0 && s.shark.energySpent === 0 && !s.shark.marketRefreshMustBuy) {
+    } else if (
+      s.shark.energyPurchased > 0
+      && s.shark.energySpent === 0
+      && !s.shark.marketRefreshMustBuy
+      && !energyBlockedReason(s)
+      && (s.shark.storedEnergy.length < ENERGY_SLOTS || affordable.length === 0)
+    ) {
       // 只买了 0 费牌：没有花费储能，不放饥饿骰。
-      commands.push({ type: 'END_SHARK_ENERGY', label: '结束 ENERGY（未花费储能，不放饥饿骰）' });
+      const label = s.shark.storedEnergy.length >= ENERGY_SLOTS
+        ? '结束 ENERGY（未花费储能且无其余可买牌：储能骰回袋、不放饥饿骰）'
+        : '结束 ENERGY（未花费储能，不放饥饿骰）';
+      commands.push({ type: 'END_SHARK_ENERGY', label });
     } else if (
       s.shark.energyPurchased === 0
       && !s.shark.marketRefreshMustBuy

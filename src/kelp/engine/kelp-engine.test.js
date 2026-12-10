@@ -574,7 +574,7 @@ test('真实打击进入对峙，章鱼逃脱后继续鲨鱼行动', () => {
   assert.ok(getView(skipped.state, 'shark').legalCommands.some(c => c.type === 'END_SHARK_TURN'));
 });
 
-test('两次真实打击逃脱后，第三次只剩同色并由鲨鱼获胜', () => {
+test('两次真实打击逃脱后，第三次仅剩最后 1 对同色牌时跳过盲选并由鲨鱼直接获胜', () => {
   let s = strikeOctopus(createGame(22)).state;
   for (const [octopus, shark] of [['yellow', 'red'], ['red', 'turquoise']]) {
     s = confrontationChoice(s, 'octopus', octopus).state;
@@ -583,16 +583,21 @@ test('两次真实打击逃脱后，第三次只剩同色并由鲨鱼获胜', ()
     s = applyCommand(s, {type:'CONFRONTATION_SKIP_STRATEGY', role:'octopus'}).state;
     assert.equal(s.phase, 'shark-actions');
     s = strikeOctopusAgain(s, `strike-${octopus}`).state;
-    assert.equal(s.phase, 'confrontation');
+    if (octopus === 'yellow') assert.equal(s.phase, 'confrontation');
   }
-  for (const role of ['octopus', 'shark']) {
-    assert.deepEqual(getView(s, role).options.confrontationColors, ['turquoise']);
-  }
-  s = confrontationChoice(s, 'shark', 'turquoise').state;
-  s = confrontationChoice(s, 'octopus', 'turquoise').state;
   assert.equal(s.winner, 'shark');
   assert.equal(s.phase, 'gameover');
+  assert.equal(s.endReason, 'confrontation');
   assert.equal(s.shark.hunger.length, 2);
+  assert.equal(s.confrontation.active, false);
+  assert.equal(s.confrontation.lastResult.autoMatched, true);
+  assert.equal(s.confrontation.lastResult.octopusColor, 'turquoise');
+  assert.equal(s.confrontation.lastResult.sharkColor, 'turquoise');
+  for (const role of ['octopus', 'shark']) {
+    assert.deepEqual(getView(s, role).legalCommands, []);
+  }
+  const rejected = confrontationChoice(s, 'shark', 'turquoise');
+  assert.equal(rejected.events[0]?.type, 'COMMAND_REJECTED');
 });
 
 test('四种陷阱效果', () => {

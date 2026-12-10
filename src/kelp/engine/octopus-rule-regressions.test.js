@@ -83,8 +83,9 @@ const payZones=(t,exclude=[])=>{let total=0,ids=[];for(const c of t.requires.rev
 test('B12足智多谋学满后只可隐藏本次新得且在版图上的任意子集',()=>{
  const s=createGame(17);for(const z of s.zones.slice(0,2))s.blocks[z.blockId].visibility='revealed';b2Hand(s,'octopus-O2-7');const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O2-7');assert.ok(t);
  const pay=t.requires.learningPayments.find(p=>p.gains.filter(g=>g.kind==='block').length>=1);assert.ok(pay);
- let r=applyCommand(s,{type:t.type,cardUid:t.cardUid,reveal:pay.reveal,target:{gains:[pay.gains.find(g=>g.kind==='block')]}});assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));let cur=r.state;
- const next=getView(cur,'octopus').legalCommands.find(c=>c.type==='CONTINUE_LEARNING');const blockGain=next.requires.gain.legalGains.find(g=>g.kind==='block');assert.ok(blockGain);
+ const firstGain=pay.gains.find(g=>g.kind==='block');
+ let r=applyCommand(s,{type:t.type,cardUid:t.cardUid,reveal:pay.reveal,target:{gains:[firstGain]}});assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));let cur=r.state;
+ const next=getView(cur,'octopus').legalCommands.find(c=>c.type==='CONTINUE_LEARNING');const blockGain=next.requires.gain.legalGains.find(g=>g.kind==='block'&&g.exchangeZoneId!==firstGain.exchangeZoneId);assert.ok(blockGain);
  r=applyCommand(cur,{type:next.type,learningStep:next.learningStep,gain:blockGain});assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));cur=r.state;
  assert.equal(cur.pendingCardEffect.stage,'hide-gained-blocks');assert.equal(cur.octopus.actionsRemaining,1);
  const choices=getView(cur,'octopus').legalCommands.filter(c=>c.type==='RESOLVE_CARD_EFFECT'&&c.blockId);
@@ -357,7 +358,7 @@ test('B2隐藏伪装恰好藏两个不同已揭示实体，非法目标不扣费
  for(const id of zones)s.blocks[s.zones.find(z=>z.id===id).blockId].visibility='revealed';
  const cmd={type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O1-2',reveal:[],target:{zoneIds:zones}};
  const r=applyCommand(s,cmd);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));
- assert.equal(r.state.version,'kelp-day-v15-graph-24-shark-available');
+ assert.equal(r.state.version,'kelp-day-v15-graph-25-v13-faq');
  assert.equal(r.state.octopus.actionsRemaining,1);assert.equal(r.state.rng,s.rng);
  for(const id of zones)assert.equal(r.state.blocks[r.state.zones.find(z=>z.id===id).blockId].visibility,'hidden');
  b2Conserved(r.state);assert.equal(r.state.octopus.played.at(-1).physicalId,'octopus-O1-2');

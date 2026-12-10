@@ -63,3 +63,38 @@ test('外部变更存档不可被旧页面静默覆盖，导入seed不匹配拒�
   assert.throws(()=>a.save(createGame(1),'shark'),/存档/);
   assert.equal(map.get(a.key),'外部修改');
 });
+
+test('NEG-25：写入 graph-24 旧版存档或篡改 history 插入非法指令均明确拒收并锁定保护槽位',()=>{
+  const base=createGame(1);
+  const cmd=getView(base,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
+  const progressed=applyCommand(base,cmd).state;
+  const encoded=encodeSave(progressed,'octopus');
+
+  // 1) graph-24 旧版本号存档
+  const oldSave=JSON.parse(encoded);
+  oldSave.state.version='kelp-day-v15-graph-24-shark-available';
+  const oldText=JSON.stringify(oldSave);
+  assert.throws(()=>decodeSave(oldText),/旧版存档/);
+  const map1=new Map([[`kelp-local-save-1-seed-1`,oldText]]);
+  const store1=createSaveStore({getItem:k=>map1.get(k)??null,setItem:(k,v)=>map1.set(k,v)},1);
+  assert.throws(()=>store1.load(),/旧版存档/);
+  assert.throws(()=>store1.save(progressed,'octopus'),/已锁定/);
+  assert.throws(()=>store1.import(encoded),/已锁定/);
+  assert.equal(map1.get(store1.key),oldText);
+
+  // 2) history 插入非法指令的篡改存档
+  const tampered=JSON.parse(encoded);
+  tampered.state.history.push({
+    turn:1,role:'octopus',phase:'octopus',
+    command:{type:'END_OCTOPUS_TURN',role:'octopus'},
+    events:[],rngBefore:tampered.state.rng,rngAfter:tampered.state.rng,
+  });
+  const tamperedText=JSON.stringify(tampered);
+  assert.throws(()=>decodeSave(tamperedText),/存档/);
+  const map2=new Map([[`kelp-local-save-1-seed-1`,tamperedText]]);
+  const store2=createSaveStore({getItem:k=>map2.get(k)??null,setItem:(k,v)=>map2.set(k,v)},1);
+  assert.throws(()=>store2.load(),/存档/);
+  assert.throws(()=>store2.save(progressed,'octopus'),/已锁定/);
+  assert.throws(()=>store2.import(encoded),/已锁定/);
+  assert.equal(map2.get(store2.key),tamperedText);
+});

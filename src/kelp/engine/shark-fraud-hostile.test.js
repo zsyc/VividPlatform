@@ -223,3 +223,38 @@ test('Hostile rejects invalid roles/stale or repeated commands without side effe
   assert.deepEqual(er.state.confrontation.remaining.shark, ['yellow']);
   assertInventory(er.state);
 });
+
+test('规则 15（方案 B）：仅剩最后 1 对同色对峙牌时仍可购买「敌意」拿蓝骰，但禁用其移除效果并随后跳过盲选获胜', () => {
+  const { s, hostile } = hostileSetup({ octopus: ['turquoise'], shark: ['turquoise'] });
+  const buy = getView(s, 'shark').legalCommands.find(c => c.type === 'SHARK_BUY_CARD' && c.marketCardId === hostile.id);
+  assert.ok(buy, '方案 B 下仍允许花费 10 点购买敌意获取 1 颗水流骰');
+  const rngBefore = s.rng;
+  const bagBefore = s.shark.bag.length;
+  const res = applyCommand(s, buy);
+  assert.ok(!res.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(res.events));
+  const next = res.state;
+  const bought = next.shark.cards.find(c => c.physicalId === 'shark-S3-3');
+  assert.equal(bought.used, true);
+  assert.equal(next.shark.bag.length, bagBefore + 1, '仍应从供应获得 1 颗蓝色水流骰');
+  assert.equal(next.rng, rngBefore, '禁用敌意立即效果时不得消耗 rng');
+  assert.ok(res.events.some(e => e.type === 'HOSTILE_NO_EFFECT' && e.reason === 'last-pair-protected'));
+  assert.ok(!res.events.some(e => e.type === 'HOSTILE_TRIGGERED'));
+  assert.deepEqual(next.confrontation.remaining, { octopus: ['turquoise'], shark: ['turquoise'] });
+  assertInventory(next);
+
+  // 随后在行动阶段用红骰打击章鱼：跳过盲选直接判鲨鱼胜
+  next.phase = 'shark-actions';
+  next.activeRole = 'shark';
+  next.shark.position.space = 2;
+  const red = next.shark.bag.splice(next.shark.bag.findIndex(d => d.color === 'strike'), 1)[0];
+  red.value = 6;
+  next.shark.pool = [red];
+  moveOctopusTo(next, 'kelp-n');
+  let cur = applyCommand(next, { type: 'STRIKE', dieId: red.id, zoneId: 'kelp-n' }).state;
+  cur = applyCommand(cur, { type: 'END_ACTION_PLACEMENT' }).state;
+  const finalRes = applyCommand(cur, { type: 'REVEAL_ACTION', dieId: red.id, zoneId: 'kelp-n' });
+  assert.equal(finalRes.state.phase, 'gameover');
+  assert.equal(finalRes.state.winner, 'shark');
+  assert.equal(finalRes.state.confrontation.lastResult.autoMatched, true);
+  assertInventory(finalRes.state);
+});
