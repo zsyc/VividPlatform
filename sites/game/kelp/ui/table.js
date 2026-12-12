@@ -106,6 +106,9 @@ const $ = id => document.getElementById(id);
 
 // ---------- 种子与存档初始化 ----------
 const _urlParams = new URLSearchParams(location.search);
+const DEBUG_MODE = _urlParams.get('debug') === '1';
+let debugController = null;
+
 function parseSeed(raw) {
   if (raw === null || raw === '') return 17;
   if (!/^\d{1,10}$/.test(raw)) return 17;
@@ -156,9 +159,9 @@ function initGame(seed, forceFresh = false) {
   try {
     cacheCardsFromOctopusView(getView(createGame(seed), 'octopus').octopus);
   } catch (_) {}
-  saveStore = createSaveStore(window.localStorage, seed);
+  saveStore = DEBUG_MODE ? null : createSaveStore(window.localStorage, seed);
   let loaded = null;
-  if (!forceFresh) {
+  if (!DEBUG_MODE && !forceFresh && saveStore) {
     try { loaded = saveStore.load(); } catch (err) { ui.toast = `存档校验失败，已使用全新开局：${err.message}`; }
   }
   if (loaded) {
@@ -183,11 +186,38 @@ function resetTransientUi() {
 }
 
 function persistNow() {
+  if (DEBUG_MODE || !saveStore) return;
   try {
     saveStore.save(app.snapshot(), ui.seat);
   } catch (_) {
     // 若存档槽位被锁定（例如旧档或跨标签修改），不静默覆盖，仅保留内存对局。
   }
+}
+
+function replaceStateFromDebug(nextState, meta = {}) {
+  cancelDicePhysics();
+  if (Number.isInteger(nextState?.seed)) currentSeed = nextState.seed;
+  try {
+    cacheCardsFromOctopusView(getView(nextState, 'octopus').octopus);
+  } catch (_) {}
+  app = createInteraction(nextState, ui.seat);
+  resetTransientUi();
+  const after = app.view().game;
+  if (after.confrontation?.active && !after.confrontation.selfChoice) {
+    ui.duelOpen = true;
+  } else if (!after.confrontation?.active) {
+    ui.duelOpen = false;
+  }
+  if (meta.reason === 'remote') {
+    ui.toast = `已同步对端操作 (rev ${meta.rev ?? 0})`;
+  }
+  renderAll();
+}
+
+function notifyDebugCommitted() {
+  if (!debugController?.isActive()) return;
+  const committedCmd = app.snapshot().history?.at(-1)?.command;
+  if (committedCmd) debugController.onLocalCommand(committedCmd);
 }
 
 function runCommand(cmd, opts = {}) {
@@ -198,6 +228,7 @@ function runCommand(cmd, opts = {}) {
     if (opts.rollAnim) ui.rollPendingAnim = true;
     resetTransientUi();
     persistNow();
+    notifyDebugCommitted();
     const after = app.view().game;
     // 对峙激活时默认在桌面右下或提示进入对峙舞台；若本方刚切换阶段，给出友好提示
     if (after.confrontation?.active && !after.confrontation.selfChoice) {
@@ -222,6 +253,7 @@ function commitAppSelection(opts = {}) {
     if (opts.rollAnim) ui.rollPendingAnim = true;
     resetTransientUi();
     persistNow();
+    notifyDebugCommitted();
     renderAll();
     return res;
   } catch (err) {
@@ -238,6 +270,7 @@ function switchSeat(nextSeat, fromVeil = false) {
   resetTransientUi();
   if (fromVeil) ui.toast = `已切换至${nextSeat === 'octopus' ? '章鱼' : '鲨鱼'}视角。`;
   renderAll();
+  debugController?.refresh?.();
 }
 
 initGame(currentSeed);
@@ -1399,11 +1432,29 @@ function renderActionStrip(ivArg) {
     return;
   }
 
-  // 2. 当前玩家与引擎待决策方不一致（热座交替提示）
+  // 2. 当前玩家与引擎待决策方不一致（热座交替提示 / 双窗调试等待）
   if (g.decisionRoles?.length && !g.decisionRoles.includes(ui.seat)) {
     const targetRole = g.decisionRoles[0];
     const targetLabel = targetRole === 'octopus' ? '章鱼玩家' : '鲨鱼玩家';
     strip.className = 'action-strip pending';
+    if (debugController?.isActive()) {
+      strip.innerHTML = `
+        <div class="guide-body">
+          <div class="guide-head">
+            <span class="action-badge">双窗同步等待</span>
+            <span class="guide-title">等待对侧标签页「${targetLabel}」操作（${esc(PHASE_LABEL[g.phase] || g.phase)}）</span>
+          </div>
+          <div class="guide-detail">${ui.toast ? esc(ui.toast) : `房间 ${esc(debugController.room)} · rev ${debugController.rev} · 对侧操作完成后本窗口将自动同步（无隐私遮罩）。`}</div>
+        </div>
+        <div class="action-btns">
+          <button id="btn-debug-open-peer" class="k-btn k-btn-primary">打开${targetLabel}标签页</button>
+          <button id="btn-direct-seat" class="k-btn">临时切本页视角</button>
+        </div>
+      `;
+      $('btn-debug-open-peer').addEventListener('click', () => debugController.openPeerTab(targetRole));
+      $('btn-direct-seat').addEventListener('click', () => switchSeat(targetRole));
+      return;
+    }
     strip.innerHTML = `
       <div class="guide-body">
         <div class="guide-head">
@@ -2388,12 +2439,21 @@ function renderAll() {
 // ---------- 顶栏事件与键盘快捷键 ----------
 function startFreshSeed() {
   const nextSeed = Math.floor(Math.random() * 900000) + 1000;
+  if (debugController?.isActive()) {
+    debugController.resetSeed(nextSeed);
+    return;
+  }
   initGame(nextSeed, true);
   ui.toast = `已使用 Seed ${nextSeed} 开启全新对局！`;
   renderAll();
 }
 
 function openPrivacyVeil(nextSeat) {
+  if (debugController?.isActive()) {
+    ui.toast = '双窗调试模式无需隐私遮罩交接。';
+    renderActionStrip();
+    return;
+  }
   const next = nextSeat || (ui.seat === 'octopus' ? 'shark' : 'octopus');
   $('privacy-title').textContent = `请将设备交予${next === 'shark' ? '鲨鱼' : '章鱼'}玩家`;
   $('privacy-veil').dataset.nextSeat = next;
@@ -2439,3 +2499,21 @@ document.addEventListener('keydown', e => {
 });
 
 renderAll();
+
+if (DEBUG_MODE) {
+  (async () => {
+    try {
+      const mod = await import('./debug-panel.js');
+      debugController = mod.mountDebugPanel({
+        getSeed: () => currentSeed,
+        getSeat: () => ui.seat,
+        getSnapshot: () => app.snapshot(),
+        replaceState: replaceStateFromDebug,
+        setToast: (msg) => { ui.toast = msg; },
+      });
+      renderAll();
+    } catch (_) {
+      // Option A 打包产物不含 debug-panel.js，访问 ?debug=1 时静默降级且零报错。
+    }
+  })();
+}
