@@ -215,9 +215,13 @@ function fillHungerToSix(state) {
   assert.equal(state.shark.hunger.length, 6);
 }
 
+function startTurn1(seed = 17) {
+  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+}
+
 test('NEG-01：禁止精确 180° 原路掉头，其余相连出口（含斜向）均允许', () => {
   // 1) 从 cur-0 驶入 cur-1，入向明确后禁止原路 180° 返回 cur-0 或经来向端口去 cur-16
-  let s = createGame(17);
+  let s = startTurn1(17);
   s.phase = 'shark-move';
   s.activeRole = 'shark';
   const enterCur1 = getView(s, 'shark').legalCommands.find((c) => c.type === 'MOVE' && c.destination === 'cur-1');
@@ -332,8 +336,6 @@ test('NEG-04：第 7 颗打击骰落入饥饿轨立即终局，继续选策略�
   };
   let cur = assertLegalOk(s, { type: 'CONFRONTATION_CHOICE', role: 'octopus', color: 'yellow' }).state;
   cur = assertLegalOk(cur, { type: 'CONFRONTATION_CHOICE', role: 'shark', color: 'red' }).state;
-  assert.equal(cur.phase, 'confrontation-strategy');
-  cur = assertLegalOk(cur, { type: 'CONFRONTATION_SKIP_STRATEGY', role: 'octopus' }).state;
 
   assert.equal(cur.phase, 'gameover');
   assert.equal(cur.winner, 'octopus');
@@ -588,20 +590,27 @@ test('NEG-12：满 3 骰买不起回袋、仅买 0 费牌饥饿增量均为 0；
 
 test('NEG-13：成长板 2 已解锁，储能为 0 颗骰或点数和 > 5 时不得享受 +5 预算加成', () => {
   // 0 颗骰
-  const sZero = createGame(17);
+  const sZero = startTurn1(17);
   sZero.phase = 'shark-actions';
   sZero.activeRole = 'shark';
   sZero.shark.growth[1].active = true;
   sZero.shark.storedEnergy = [];
   sZero.shark.pool = [];
-  sZero.shark.market = [sharkCardFixture('cost-4', 4, ['current']), sharkCardFixture('cost-0', 0, ['current'])];
+  sZero.shark.market = [
+    sharkCardFixture('cost-4', 4, ['current']),
+    sharkCardFixture('cost-1', 1, ['current']),
+    sharkCardFixture('cost-0', 0, ['current']),
+  ];
   const zeroEnergy = assertLegalOk(sZero, { type: 'END_SHARK_TURN' }).state;
   assert.equal(zeroEnergy.shark.energyBonus, 0);
   assertDualRejected(zeroEnergy, 'shark', { type: 'SHARK_BUY_CARD', marketCardId: 'cost-4' }, /没有储能骰/);
-  assertDualRejected(zeroEnergy, 'shark', { type: 'SHARK_BUY_CARD', marketCardId: 'cost-0' }, /没有储能骰/);
+  assertDualRejected(zeroEnergy, 'shark', { type: 'SHARK_BUY_CARD', marketCardId: 'cost-1' }, /没有储能骰/);
+  const boughtFree = assertLegalOk(zeroEnergy, { type: 'SHARK_BUY_CARD', marketCardId: 'cost-0' }).state;
+  assert.equal(boughtFree.shark.energyBonus, 0);
+  assert.equal(boughtFree.shark.hunger.length, 0);
 
   // 点数和 = 6（> 5）
-  const sSix = createGame(17);
+  const sSix = startTurn1(17);
   sSix.phase = 'shark-actions';
   sSix.activeRole = 'shark';
   sSix.shark.growth[1].active = true;
@@ -657,7 +666,7 @@ test('NEG-14：进 ENERGY 时总储能 > 5，买完首张或换牌降点后剩�
 test('NEG-15：付完翻块费用后可学项 < 2（进食牌堆至多计 1 项且食物方块不可单学）时，Learn 2 不在合法命令里且被拒收', () => {
   // ① 全部 9 块初始暗置：付 1 费翻开 1 个贝壳后场上仅剩该 1 个可换出区；
   // 备品区仅剩 food 方块，其他三堆清空、进食牌堆虽有 4 张但至多计 1 项，导致 Learn 2 无法凑满 2 项
-  const s = createGame(17);
+  const s = startTurn1(17);
   clearBoardZonesReveal(s, 'hidden');
   const revealZone = s.zones.find((z) => s.blocks[z.blockId]?.type === 'shell').id;
   s.octopus.market.move = [];
@@ -685,7 +694,7 @@ test('NEG-15：付完翻块费用后可学项 < 2（进食牌堆至多计 1 项�
   }, /食物方块必须随对应的进食牌一同学习/);
 
   // ② 本回合已学过 1 张 Eat，仅余 1 张 move 牌与备品区未翻食物块，即使进食牌堆尚有 3 张仍凑不满 2 项
-  const s2 = createGame(17);
+  const s2 = startTurn1(17);
   clearBoardZonesReveal(s2, 'hidden');
   const shells2 = s2.zones.filter((z) => s2.blocks[z.blockId]?.type === 'shell').map((z) => z.id);
   s2.blocks[s2.zones.find((z) => z.id === shells2[1]).blockId].visibility = 'revealed';
@@ -705,7 +714,7 @@ test('NEG-15：付完翻块费用后可学项 < 2（进食牌堆至多计 1 项�
 });
 
 test('NEG-16：Learn 2 仅学 1 项时禁止提前结束学习；对照南非鲍鱼 1–2 项可提前结束、第 4 项被拦截', () => {
-  const s = createGame(17);
+  const s = startTurn1(17);
   const fastLearning = s.octopus.hand.find((c) => c.physicalId === 'octopus-O1-5');
   const shellPay = s.zones.find((z) => s.blocks[z.blockId]?.type === 'shell' && s.blocks[z.blockId].visibility === 'hidden').id;
   const step1 = assertLegalOk(s, {
@@ -719,7 +728,7 @@ test('NEG-16：Learn 2 仅学 1 项时禁止提前结束学习；对照南非鲍
   assertDualRejected(step1, 'octopus', { type: 'END_LEARNING', role: 'octopus' }, /必须完成全部项目，不能提前结束/);
 
   // 对照：南非鲍鱼可 1 项或 2 项后提前结束，选第 4 项拦截
-  const abaloneState = createGame(17);
+  const abaloneState = startTurn1(17);
   abaloneState.foodTrack.push('south-african-abalone');
   const ab1 = assertLegalOk(abaloneState, {
     type: 'USE_FOOD_EFFECT',
@@ -757,7 +766,7 @@ test('NEG-16：Learn 2 仅学 1 项时禁止提前结束学习；对照南非鲍
 });
 
 test('NEG-17：同回合限学 1 张进食牌、食物块禁单学、暗置进食牌堆双方视角保密、回合末自动翻开下一张', () => {
-  const s = createGame(17);
+  const s = startTurn1(17);
   const fastLearning = s.octopus.hand.find((c) => c.physicalId === 'octopus-O1-5');
   const tactics = s.octopus.hand.find((c) => c.physicalId === 'octopus-O1-6')
     ?? (() => {
@@ -850,7 +859,7 @@ test('NEG-17：同回合限学 1 张进食牌、食物块禁单学、暗置进�
 
 test('NEG-18：版图 0 明置块时 0 费学习牌禁止换得方块/进食，≥1 费学习牌支付翻开非章鱼非食物块后合法可换', () => {
   // ① 0 明置块下：0 费学习牌与南非鲍鱼不能获得进食或备用方块
-  const sZero = createGame(17);
+  const sZero = startTurn1(17);
   clearBoardZonesReveal(sZero, 'hidden');
   sZero.octopus.market.move = [];
   sZero.octopus.market.hide = [];
@@ -884,7 +893,7 @@ test('NEG-18：版图 0 明置块时 0 费学习牌禁止换得方块/进食，�
 
   // ② 对照：0 明置块下打出 1 费学习牌 octopus-O1-6（全新战术），支付翻开 1 个隐藏贝壳块后即可交换该刚揭示方块；
   // 但如果翻开的是隐藏章鱼，章鱼不可被换出因此仍拒绝用该区交换
-  const sPaid = createGame(17);
+  const sPaid = startTurn1(17);
   clearBoardZonesReveal(sPaid, 'hidden');
   sPaid.octopus.market.move = [];
   sPaid.octopus.market.hide = [];
@@ -1047,7 +1056,7 @@ test('NEG-23：前一揭示导致后续已置骰不再相邻时，后一骰必�
 
 test('NEG-24：海螺搜索开始后禁止取消与无关指令，未取牌不消耗效果，含抽牌堆时无论从何处取牌都洗混抽牌堆', () => {
   for (const mode of ['draw', 'both']) {
-    const s = createGame(mode === 'draw' ? 17 : 42);
+    const s = startTurn1(mode === 'draw' ? 17 : 42);
     s.foodTrack = ['sea-snail'];
     const discarded = s.octopus.draw.pop();
     s.octopus.discard.push(discarded);
@@ -1082,7 +1091,7 @@ test('NEG-24：海螺搜索开始后禁止取消与无关指令，未取牌不�
 });
 
 test('NEG-25：写入旧版本号（graph-24）或篡改 history 含非法指令，decodeSave 与存档加载必须拒收并锁定槽位', () => {
-  const valid = createGame(17);
+  const valid = startTurn1(17);
   const drawCmd = getView(valid, 'octopus').legalCommands.find((c) => c.type === 'OCTOPUS_PLAY_CARD');
   const next = assertLegalOk(valid, {
     type: 'OCTOPUS_PLAY_CARD',
@@ -1277,8 +1286,8 @@ test('NEG-27：空市场且牌库耗尽时的 ENERGY 流转（3 骰回袋无饥�
   assert.equal(end2.shark.hunger.length, 0);
 });
 
-test('RULE-15：最后 1 对同色对峙牌购买「敌意」仅获蓝骰并禁用移除，随后打击跳过盲选直接获胜', () => {
-  const s = createGame(17);
+test('RULE-15：最后 1 对同色对峙牌购买「敌意」仅获蓝骰并禁用激活移除，随后打击跳过盲选直接获胜', () => {
+  const s = startTurn1(17);
   s.phase = 'shark-energy';
   s.activeRole = 'shark';
   let hostile = s.shark.market.find((c) => c.physicalId === 'shark-S3-3');
@@ -1294,10 +1303,13 @@ test('RULE-15：最后 1 对同色对峙牌购买「敌意」仅获蓝骰并禁�
   const rngBefore = s.rng;
   const bagBefore = s.shark.bag.length;
   const bought = assertLegalOk(s, { type: 'SHARK_BUY_CARD', marketCardId: hostile.id });
-  assert.equal(bought.state.rng, rngBefore, '禁用敌意立即移除时不得消耗 rng');
+  assert.equal(bought.state.rng, rngBefore, '购买敌意时不得提前消耗 rng');
   assert.equal(bought.state.shark.bag.length, bagBefore + 1, '仍应从供应获得 1 颗水流骰');
-  assert.ok(bought.events.some((e) => e.type === 'HOSTILE_NO_EFFECT' && e.reason === 'last-pair-protected'));
+  assert.ok(!bought.events.some((e) => e.type === 'HOSTILE_NO_EFFECT'));
+  const hostileCard = bought.state.shark.cards.find((c) => c.physicalId === 'shark-S3-3');
+  assert.equal(hostileCard?.used, false);
   assert.deepEqual(bought.state.confrontation.remaining, { octopus: ['red'], shark: ['red'] });
+  assertDualRejected(bought.state, 'shark', { type: 'SHARK_HOSTILE', cardId: hostileCard.id }, /最后 1 对/);
 
   // 后续同一局中红骰打击命中章鱼 -> 跳过盲选，立即鲨鱼胜，且对峙后不能提交选牌
   const cur = bought.state;

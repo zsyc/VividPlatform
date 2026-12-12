@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createGame,applyCommand,getView} from './kelp-engine.js';
 
+function startGame(seed) {
+ return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+}
+
 test('B4海螺三来源保留实体，超上限取回，私密抽堆与拒绝无副作用',()=>{
  for(const mode of ['draw','discard','both']){
-  const s=createGame(17);s.foodTrack=['sea-snail'];const discarded=s.octopus.draw.pop();s.octopus.discard.push(discarded);
+  const s=startGame(17);s.foodTrack=['sea-snail'];const discarded=s.octopus.draw.pop();s.octopus.discard.push(discarded);
   const before=structuredClone(s),start=applyCommand(s,{type:'START_SNAIL_SEARCH',from:mode,role:'octopus'});
   assert.ok(!start.events.some(e=>e.type==='COMMAND_REJECTED'));assert.deepEqual(s,before);
   const pending=start.state,choices=getView(pending,'octopus').legalCommands;
@@ -25,7 +29,7 @@ test('B4海螺三来源保留实体，超上限取回，私密抽堆与拒绝无
 });
 
 test('sea snail starts private real search, then each listed choice executes without leaking draw identities',()=>{
- const s=createGame(17); s.foodTrack=['sea-snail'];
+ const s=startGame(17); s.foodTrack=['sea-snail'];
  const entry=s.octopus.draw[0];
  const start=getView(s,'octopus').legalCommands.find(c=>c.type==='START_SNAIL_SEARCH'&&c.from==='draw');
  assert.ok(start);
@@ -46,7 +50,7 @@ test('sea snail starts private real search, then each listed choice executes wit
 });
 
 test('both piles offer actual instances, choosing discard still shuffles searched draw pile',()=>{
- const s=createGame(42);s.foodTrack=['sea-snail'];const discarded=s.octopus.draw.pop();s.octopus.discard.push(discarded);
+ const s=startGame(42);s.foodTrack=['sea-snail'];const discarded=s.octopus.draw.pop();s.octopus.discard.push(discarded);
  const begun=applyCommand(s,{type:'START_SNAIL_SEARCH',from:'both'}).state;
  const choices=getView(begun,'octopus').legalCommands;
  assert.ok(choices.some(c=>c.from==='discard'&&c.cardUid===discarded.uid));
@@ -57,7 +61,7 @@ test('both piles offer actual instances, choosing discard still shuffles searche
 });
 
 test('empty piles do not offer start; once search starts no cancellation or unrelated command is allowed',()=>{
- const s=createGame(17);s.foodTrack=['sea-snail'];s.octopus.draw=[];s.octopus.discard=[];
+ const s=startGame(17);s.foodTrack=['sea-snail'];s.octopus.draw=[];s.octopus.discard=[];
  assert.ok(!getView(s,'octopus').legalCommands.some(c=>c.type==='START_SNAIL_SEARCH'));
  assert.equal(applyCommand(s,{type:'START_SNAIL_SEARCH',from:'draw'}).events[0].type,'COMMAND_REJECTED');
  s.octopus.discard.push(s.octopus.hand.pop());

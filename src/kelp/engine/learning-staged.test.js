@@ -4,12 +4,13 @@ import {createGame,applyCommand,getView} from './kelp-engine.js';
 import {createInteraction} from '../interaction/interaction.js';
 
 const b1Rejected = result => result.events.some(e=>e.type==='COMMAND_REJECTED');
+const startTurn1 = (seed=17, spaceId='cur-0') => applyCommand(createGame(seed), {type:'SETUP_SHARK_DEN', spaceId}).state;
 const takeMarket=(s,id)=>{for(const pile of Object.values(s.octopus.market)){const i=pile.findIndex(c=>c.physicalId===id);if(i>=0){s.octopus.hand.push(pile.splice(i,1)[0]);return;}}throw new Error(`市场缺少 ${id}`);};
 const learnTemplate=(s,id)=>getView(s,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid===id);
 const continueWith=(s,gain)=>applyCommand(s,{type:'CONTINUE_LEARNING',learningStep:getView(s,'octopus').legalCommands.find(c=>c.type==='CONTINUE_LEARNING').learningStep,gain});
 
 test('B4鲍鱼可选学习只剩一项时仍提供该候选，不强求学满剩余次数',()=>{
- const s=createGame(17),food=s.blocks['blk-food-south-african-abalone'];
+ const s=startTurn1(17),food=s.blocks['blk-food-south-african-abalone'];
  s.reserve=s.reserve.filter(id=>id!==food.id);if(s.octopus.eatPileFoodId===food.id)s.octopus.eatPileFoodId=null;
  food.location='food-track';s.foodTrack=['south-african-abalone'];
  for(const p of ['hide','learn','eat'])s.octopus.discard.push(...s.octopus.market[p].splice(0));
@@ -23,12 +24,13 @@ test('B4鲍鱼可选学习只剩一项时仍提供该候选，不强求学满剩
  assert.ok(!b1Rejected(second));assert.deepEqual(applyCommand(JSON.parse(JSON.stringify(first.state)),cmd),second);
  assert.equal(second.state.octopus.actionsRemaining,s.octopus.actionsRemaining);b4Conserved(second.state,blockIds,dieIds);
  const stale=applyCommand(second.state,cmd);assert.equal(stale.events[0].reason,'陈旧的学习步骤');assert.deepEqual(stale.state,second.state);
- assert.deepEqual(getView(second.state,'octopus').legalCommands.find(x=>x.type==='CONTINUE_LEARNING').requires.gain.legalGains,[]);
+ assert.equal(getView(second.state,'octopus').legalCommands.find(x=>x.type==='CONTINUE_LEARNING'),undefined);
+ assert.ok(getView(second.state,'octopus').legalCommands.some(x=>x.type==='END_LEARNING'));
  const endCmd={type:'END_LEARNING'},end=applyCommand(second.state,endCmd);assert.ok(!b1Rejected(end));assert.deepEqual(applyCommand(JSON.parse(JSON.stringify(second.state)),endCmd),end);assert.equal(end.state.pendingLearning,null);b4Conserved(end.state,blockIds,dieIds);
 });
 
 test('B4鲍鱼分步学习具当前步骤token，重复旧步骤不能取得新堆顶',()=>{
- const s=createGame(17);s.foodTrack.push('south-african-abalone');
+ const s=startTurn1(17);s.foodTrack.push('south-african-abalone');
  const first=applyCommand(s,{type:'USE_FOOD_EFFECT',food:'south-african-abalone',gains:[{kind:'card',pile:'move'}]});
  assert.ok(!b1Rejected(first));assert.ok(first.state.pendingLearning);
  const template=getView(first.state,'octopus').legalCommands.find(c=>c.type==='CONTINUE_LEARNING');
@@ -44,7 +46,7 @@ test('B4鲍鱼分步学习具当前步骤token，重复旧步骤不能取得新�
 
 test('B4鲍鱼免费学习0至3项，提前结束及完成均不扣行动',()=>{
  for(let count=0;count<=3;count++){
-  let s=createGame(17);s.foodTrack.push('south-african-abalone');const actions=s.octopus.actionsRemaining;
+  let s=startTurn1(17);s.foodTrack.push('south-african-abalone');const actions=s.octopus.actionsRemaining;
   const first=applyCommand(s,{type:'USE_FOOD_EFFECT',food:'south-african-abalone',gains:count?[{kind:'card',pile:'move'}]:[]});
   assert.ok(!b1Rejected(first));s=first.state;
   for(let i=1;i<count;i++){
@@ -81,7 +83,7 @@ function b4Conserved(s,blockIds,dieIds){
  assert.deepEqual(dice.map(d=>d.id).sort(),dieIds);assert.equal(new Set(dice.map(d=>d.id)).size,dice.length);
 }
 test('B7敏锐感官学习后仅本次所得非Eat牌可入手或跳过',()=>{
- let s=createGame(17);takeMarket(s,'octopus-O2-6');
+ let s=startTurn1(17);takeMarket(s,'octopus-O2-6');
  const t=learnTemplate(s,'octopus-O2-6'),pay=t.requires.learningPayments.find(p=>p.gains.some(g=>g.pile==='move')&&p.gains.some(g=>g.pile==='hide'));
  const first=applyCommand(s,{type:t.type,cardUid:t.cardUid,reveal:pay.reveal,target:{gains:[pay.gains.find(g=>g.pile==='move')]}});
  assert.ok(!b1Rejected(first));s=first.state;
@@ -98,7 +100,7 @@ test('B7敏锐感官学习后仅本次所得非Eat牌可入手或跳过',()=>{
  b1Conserved(done.state);
 });
 test('B7敏锐感官学到的Eat牌不能加入手牌',()=>{
- let s=createGame(17);takeMarket(s,'octopus-O2-6');const t=learnTemplate(s,'octopus-O2-6');
+ let s=startTurn1(17);takeMarket(s,'octopus-O2-6');const t=learnTemplate(s,'octopus-O2-6');
  const pay=t.requires.learningPayments.find(p=>p.gains.some(g=>g.pile==='eat'&&g.exchangeZoneId));
  assert.ok(pay);const eat=pay.gains.find(g=>g.pile==='eat'&&g.exchangeZoneId);
  let r=applyCommand(s,{type:t.type,cardUid:t.cardUid,reveal:pay.reveal,target:{gains:[eat]}});assert.ok(!b1Rejected(r));s=r.state;
@@ -109,19 +111,19 @@ test('B7敏锐感官学到的Eat牌不能加入手牌',()=>{
  assert.ok(!choices.some(c=>c.physicalId===eat.physicalId));assert.ok(getView(s,'octopus').legalCommands.some(c=>c.skip));
 });
 test('B8狡诈技俩按本次费用是否含陷阱锁定Learn3或Learn1',()=>{
- let s=createGame(17);takeMarket(s,'octopus-O2-5');let t=learnTemplate(s,'octopus-O2-5');
+ let s=startTurn1(17);takeMarket(s,'octopus-O2-5');let t=learnTemplate(s,'octopus-O2-5');
  const trapPay=t.requires.learningPayments.find(p=>p.reveal.includes('rock-sw'));assert.ok(trapPay);
  let r=applyCommand(s,{type:t.type,cardUid:t.cardUid,reveal:trapPay.reveal,target:{gains:[trapPay.gains[0]]}});assert.ok(!b1Rejected(r));s=r.state;
  assert.equal(s.pendingLearning.remaining,2,'含陷阱应锁定Learn3');
  for(let i=0;i<2;i++){const c=getView(s,'octopus').legalCommands.find(c=>c.type==='CONTINUE_LEARNING');s=continueWith(s,c.requires.gain.legalGains[0]).state;}
  assert.equal(s.pendingLearning??null,null);assert.equal(s.octopus.actionsRemaining,1);b1Conserved(s);
- s=createGame(17);takeMarket(s,'octopus-O2-5');t=learnTemplate(s,'octopus-O2-5');
+ s=startTurn1(17);takeMarket(s,'octopus-O2-5');t=learnTemplate(s,'octopus-O2-5');
  const shellPay=t.requires.learningPayments.find(p=>p.reveal.every(z=>s.blocks[s.zones.find(x=>x.id===z).blockId].type!=='trap'));assert.ok(shellPay);
  r=applyCommand(s,{type:t.type,cardUid:t.cardUid,reveal:shellPay.reveal,target:{gains:[shellPay.gains[0]]}});assert.ok(!b1Rejected(r));
  assert.equal(r.state.pendingLearning??null,null,'不含陷阱应只Learn1');assert.equal(r.state.octopus.actionsRemaining,1);
 });
 test('B8诡计多端学满三项后可废弃或跳过',()=>{
- let s=createGame(17);takeMarket(s,'octopus-O2-8');const t=learnTemplate(s,'octopus-O2-8');
+ let s=startTurn1(17);takeMarket(s,'octopus-O2-8');const t=learnTemplate(s,'octopus-O2-8');
  const pay=t.requires.learningPayments[0];let r=applyCommand(s,{type:t.type,cardUid:t.cardUid,reveal:pay.reveal,target:{gains:[pay.gains[0]]}});assert.ok(!b1Rejected(r));s=r.state;
  for(let i=0;i<2;i++){const c=getView(s,'octopus').legalCommands.find(c=>c.type==='CONTINUE_LEARNING');s=continueWith(s,c.requires.gain.legalGains[0]).state;}
  assert.equal(s.pendingCardEffect.stage,'trash-choice');assert.equal(s.pendingCardEffect.sourcePhysicalId,'octopus-O2-8');
@@ -130,7 +132,7 @@ test('B8诡计多端学满三项后可废弃或跳过',()=>{
  assert.equal(done.state.octopus.actionsRemaining,1);b1Conserved(done.state);
 });
 for(const [seed,id,zone,food] of [[1,'octopus-O3-6','center','sea-snail'],[3,'octopus-O3-5','kelp-n','cape-rock-lobster'],[4,'octopus-O3-7','kelp-n','south-african-abalone'],[5,'octopus-O3-8','kelp-s','red-rock-crab']])test(`B4自然实体 ${id} 市场学习到进食 seed ${seed}`,()=>{
- let s=createGame(seed);const blockIds=Object.keys(s.blocks).sort(),dieIds=s.shark.bag.map(d=>d.id).sort();
+ let s=startTurn1(seed);const blockIds=Object.keys(s.blocks).sort(),dieIds=s.shark.bag.map(d=>d.id).sort();
  const step=cmd=>{const r=applyCommand(s,cmd);assert.ok(!b1Rejected(r),JSON.stringify(r.events));assert.deepEqual(applyCommand(JSON.parse(JSON.stringify(s)),cmd),r);s=r.state;b4Conserved(s,blockIds,dieIds);};
  assert.equal(s.octopus.market.eat[0].physicalId,id);
  const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O1-5'&&c.type==='OCTOPUS_PLAY_CARD');
@@ -148,7 +150,7 @@ for(const [seed,id,zone,food] of [[1,'octopus-O3-6','center','sea-snail'],[3,'oc
  assert.equal(s.foodTrack.at(-1),food);assert.equal(s.octopus.trash.at(-1).physicalId,id);assert.equal(s.octopus.actionsRemaining,before-1);
 });
 test('B4第四食物立即终局、真实实体守恒且不能再激活或行动（构造边界）',()=>{
- const s=createGame(17),blockIds=Object.keys(s.blocks).sort(),dieIds=s.shark.bag.map(d=>d.id).sort();
+ const s=startTurn1(17),blockIds=Object.keys(s.blocks).sort(),dieIds=s.shark.bag.map(d=>d.id).sort();
  const entry=s.octopus.market.eat.shift();s.octopus.hand.push(entry);
  const target=s.blocks[s.octopus.eatPileFoodId];assert.ok(target);s.octopus.eatPileFoodId=null;
  for(const b of Object.values(s.blocks).filter(b=>b.type==='food'&&b.id!==target.id)){
@@ -166,9 +168,9 @@ test('B4第四食物立即终局、真实实体守恒且不能再激活或行动
  }
 });
 test('B1支付逐项学满后仅本次所得可置顶，JSON恢复及正常抽到同实体',()=>{
- let s=createGame(17);const original=structuredClone(s),cmd=b1Play(s);
+ let s=startTurn1(17);const original=structuredClone(s),cmd=b1Play(s);
  const first=applyCommand(s,cmd);assert.ok(!b1Rejected(first));s=first.state;b1Conserved(s);
- assert.deepEqual(original,createGame(17));
+ assert.deepEqual(original,startTurn1(17));
  assert.equal(s.pendingLearning.sourcePhysicalId,'octopus-O1-5');
  assert.equal(s.pendingLearning.stage,'learn');assert.equal(s.pendingLearning.paidCost,1);
  assert.deepEqual(s.pendingLearning.revealedZoneIds,cmd.reveal);
@@ -200,7 +202,7 @@ test('B1支付逐项学满后仅本次所得可置顶，JSON恢复及正常抽�
  assert.ok(drawn.state.octopus.hand.some(c=>c.physicalId===top.physicalId));b1Conserved(drawn.state);
 });
 test('B1草稿取消不扣费，置顶显式跳过保留弃牌与RNG',()=>{
- const s=createGame(17),app=createInteraction(s,'octopus'),cmd=b1Play(s);
+ const s=startTurn1(17),app=createInteraction(s,'octopus'),cmd=b1Play(s);
  const template=app.view().game.legalCommands.find(c=>c.cardUid===cmd.cardUid&&c.type===cmd.type);
  const before=app.view();app.beginCommandChoice(template);app.updateCommandChoice('reveal',cmd.reveal);app.updateCommandChoice('target',cmd.target);app.cancel();assert.deepEqual(app.view(),before);
  let r=applyCommand(s,cmd);const next=getView(r.state,'octopus').legalCommands[0];
@@ -210,9 +212,12 @@ test('B1草稿取消不扣费，置顶显式跳过保留弃牌与RNG',()=>{
  assert.deepEqual(done.state.octopus.discard,state.octopus.discard);assert.equal(done.state.rng,state.rng);b1Conserved(done.state);
 });
 test('B1仅获得方块直接收尾，刚支付的块可换出但章鱼食物不行',()=>{
- let s=createGame(17);const template=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O1-5'&&c.type==='OCTOPUS_PLAY_CARD');
- const payment=template.requires.learningPayments.find(p=>p.gains.some(g=>g.kind==='block'));
- const gain=payment.gains.find(g=>g.kind==='block'&&s.blocks[g.blockId].type==='shell');assert.ok(payment.reveal.includes(gain.exchangeZoneId));
+ let s=startTurn1(17);
+ const extraShellZone=s.zones.find(z=>s.blocks[z.blockId].type==='shell');
+ s.blocks[extraShellZone.blockId].visibility='revealed';
+ const template=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O1-5'&&c.type==='OCTOPUS_PLAY_CARD');
+ const payment=template.requires.learningPayments.find(p=>p.gains.some(g=>g.kind==='block'&&s.blocks[g.blockId].type==='shell'&&p.reveal.includes(g.exchangeZoneId)));
+ const gain=payment.gains.find(g=>g.kind==='block'&&s.blocks[g.blockId].type==='shell'&&payment.reveal.includes(g.exchangeZoneId));assert.ok(payment.reveal.includes(gain.exchangeZoneId));
  let r=applyCommand(s,{type:template.type,cardUid:template.cardUid,reveal:payment.reveal,target:{gains:[gain]}});assert.ok(!b1Rejected(r));s=r.state;
  const next=getView(s,'octopus').legalCommands[0],second=next.requires.gain.legalGains.find(g=>g.kind==='block');
  assert.ok(second);r=applyCommand(s,{type:next.type,learningStep:next.learningStep,gain:second});assert.ok(!b1Rejected(r));assert.equal(r.state.pendingLearning,null);b1Conserved(r.state);
@@ -220,7 +225,7 @@ test('B1仅获得方块直接收尾，刚支付的块可换出但章鱼食物不
 });
 
 test('B1真实Eat实体可置顶但本回合不能再学Eat，下一张只在回合末公开',()=>{
- let s=createGame(17),cmd=b1Play(s);
+ let s=startTurn1(17),cmd=b1Play(s);
  const template=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O1-5'&&c.type==='OCTOPUS_PLAY_CARD');
  const payment=template.requires.learningPayments.find(p=>p.gains.some(g=>g.kind==='card'&&g.pile==='eat'));
  const eat=payment.gains.find(g=>g.kind==='card'&&g.pile==='eat');
@@ -243,7 +248,7 @@ test('B1真实Eat实体可置顶但本回合不能再学Eat，下一张只在回
 });
 
 test('B1既有进食谨慎适配实物非数字费用，匹配实体实际废弃（构造非完整链）',()=>{
- const s=createGame(17),entry=s.octopus.market.eat.shift();s.octopus.hand.push(entry);
+ const s=startTurn1(17),entry=s.octopus.market.eat.shift();s.octopus.hand.push(entry);
  const food=Object.values(s.blocks).find(b=>b.id===s.octopus.eatPileFoodId);
  const octopus=s.blocks['blk-octopus'],center=s.zones.find(z=>z.id==='center'),origin=s.zones.find(z=>z.id===octopus.zoneId);
  const displaced=s.blocks[center.blockId];origin.blockId=displaced.id;displaced.zoneId=origin.id;center.blockId=octopus.id;octopus.zoneId=center.id;
@@ -256,7 +261,7 @@ test('B1既有进食谨慎适配实物非数字费用，匹配实体实际废弃
 });
 
 test('每次学习后公开新顶并等待选择，结束不重复支付',()=>{
- const s=createGame(17), uid=s.octopus.hand.find(c=>c.cardId==='fast-learning').uid;
+ const s=startTurn1(17), uid=s.octopus.hand.find(c=>c.cardId==='fast-learning').uid;
   const first=applyCommand(s,b1Play(s));
  assert.ok(!first.events.some(e=>e.type==='COMMAND_REJECTED'));
  assert.deepEqual(getView(first.state,'octopus').legalCommands.map(c=>c.type),['CONTINUE_LEARNING']);
@@ -269,7 +274,7 @@ test('每次学习后公开新顶并等待选择，结束不重复支付',()=>{
 
 
 test('交互模板支持分步标志并提交后可继续',()=>{
- const s=createGame(17),app=createInteraction(s,'octopus');
+ const s=startTurn1(17),app=createInteraction(s,'octopus');
  const template=app.view().game.legalCommands.find(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid===s.octopus.hand.find(c=>c.cardId==='fast-learning').uid);
   const cmd=b1Play(s);app.selectCommandVariant(template,{reveal:cmd.reveal,target:cmd.target,continueLearning:true});
  app.confirm();
@@ -277,7 +282,7 @@ test('交互模板支持分步标志并提交后可继续',()=>{
 });
 
 test('鲍鱼学习可选择零项而不产生待续',()=>{
- const s=createGame(17);s.foodTrack.push('south-african-abalone');
+ const s=startTurn1(17);s.foodTrack.push('south-african-abalone');
  const r=applyCommand(s,{type:'USE_FOOD_EFFECT',food:'south-african-abalone',gains:[]});
  assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));
  assert.ok(!r.state.pendingLearning);
@@ -285,7 +290,7 @@ test('鲍鱼学习可选择零项而不产生待续',()=>{
 
 
 test('付费学习揭示费用后可交换该方块，后续不重复付费，且必须学满两项',()=>{
-  const s=createGame(17);const source=s.octopus.hand.find(c=>c.physicalId==='octopus-O1-5');
+  const s=startTurn1(17);const source=s.octopus.hand.find(c=>c.physicalId==='octopus-O1-5');
  const z=s.zones.find(z=>s.blocks[z.blockId].type==='shell'&&s.blocks[z.blockId].visibility==='hidden');
  const block=s.reserve.find(id=>s.blocks[id].type==='shell');
   const r=applyCommand(s,{type:'OCTOPUS_PLAY_CARD',cardUid:source.physicalId,reveal:[z.id],target:{gains:[{kind:'block',blockId:block,exchangeZoneId:z.id}]},continueLearning:true});
@@ -304,7 +309,7 @@ test('付费学习揭示费用后可交换该方块，后续不重复付费，�
 });
 
 test('鲍鱼分步学习三次，禁止中途其他行动且可提前结束',()=>{
- const s=createGame(17);s.foodTrack.push('south-african-abalone');
+ const s=startTurn1(17);s.foodTrack.push('south-african-abalone');
  const app=createInteraction(s,'octopus');
  const tpl=app.view().game.legalCommands.find(c=>c.type==='USE_FOOD_EFFECT'&&c.food==='south-african-abalone');
  app.selectCommandVariant(tpl,{gains:[{kind:'card',pile:'move'}],continueLearning:true});app.confirm();

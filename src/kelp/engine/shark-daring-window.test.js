@@ -17,6 +17,7 @@ function addPoolDie(s, color, value) {
 }
 function realDaringState(seed = 17) {
   const s = createGame(seed);
+  s.shark.position = { space: 0, facing: 'center', incoming: null };
   s.activeRole = 'shark';
   s.phase = 'shark-move';
   s.shark.drawWindow = true;

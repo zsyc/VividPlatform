@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { createGame, applyCommand, getView } from './kelp-engine.js';
 import { CARD_CATALOG } from './card-catalog.js';
 
+const startTurn1 = (seed = 17, spaceId = 'cur-0') => applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+
 test('B6遁入暗影袋序、抽中身份与内部方块ID不直泄',()=>{
- const s=createGame(17),pile=s.octopus.market.hide,index=pile.findIndex(c=>c.physicalId==='octopus-O2-3');assert.ok(index>=0);
+ const s=startTurn1(17),pile=s.octopus.market.hide,index=pile.findIndex(c=>c.physicalId==='octopus-O2-3');assert.ok(index>=0);
  s.octopus.hand.push(pile.splice(index,1)[0]);const zones=['kelp-n','kelp-e'];
  for(const id of zones)s.blocks[s.zones.find(z=>z.id===id).blockId].visibility='revealed';
  const cmd={type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O2-3',reveal:[],target:{zoneIds:zones}};
@@ -26,7 +28,7 @@ test('B6遁入暗影袋序、抽中身份与内部方块ID不直泄',()=>{
  assert.equal(state.pendingShuffle??null,null);
 });
 test('B5抽一张后续的私密候选、抽堆和抽到的身份不直泄鲨鱼',()=>{
- const s=createGame(17),pile=s.octopus.market.hide,i=pile.findIndex(c=>c.physicalId==='octopus-O2-4');assert.ok(i>=0);
+ const s=startTurn1(17),pile=s.octopus.market.hide,i=pile.findIndex(c=>c.physicalId==='octopus-O2-4');assert.ok(i>=0);
  s.octopus.hand.push(pile.splice(i,1)[0]);const zone=s.zones[0];s.blocks[zone.blockId].visibility='revealed';
  const r=applyCommand(s,{type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O2-4',reveal:[],target:{zoneIds:[zone.id]}});
  assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));const before=structuredClone(r.state),view=getView(r.state,'shark');
@@ -38,7 +40,7 @@ test('B5抽一张后续的私密候选、抽堆和抽到的身份不直泄鲨鱼
 });
 
 test('B4海螺公开弃牌取回如实公布但不泄露私密牌堆与候选',()=>{
- const s=createGame(17);s.foodTrack=['sea-snail'];
+ const s=startTurn1(17);s.foodTrack=['sea-snail'];
  const entry=s.octopus.draw.pop();s.octopus.discard.push(entry);
  const publicCard=getView(s,'shark').octopus.discard.find(c=>c.uid===entry.uid);assert.ok(publicCard);
  const before=structuredClone(s);getView(s,'shark');assert.deepEqual(s,before,'查看公开弃牌不改变顺序或状态');
@@ -54,7 +56,7 @@ test('B4海螺公开弃牌取回如实公布但不泄露私密牌堆与候选',(
 });
 
 test('B3混洗各断点鲨鱼视图及事件不含内部方块身份和袋序',()=>{
- const s=createGame(17),id='octopus-O1-1';
+ const s=startTurn1(17),id='octopus-O1-1';
  if(!s.octopus.hand.some(c=>c.physicalId===id)){
   const i=s.octopus.draw.findIndex(c=>c.physicalId===id);assert.ok(i>=0);s.octopus.hand.push(s.octopus.draw.splice(i,1)[0]);
  }
@@ -75,7 +77,7 @@ test('B3混洗各断点鲨鱼视图及事件不含内部方块身份和袋序',(
 });
 
 test('B2废弃候选和pending不直泄，实际废弃后双方真实公开且查看不改顺序',()=>{
- const s=createGame(17),i=s.octopus.draw.findIndex(c=>c.physicalId==='octopus-O1-6');s.octopus.hand.push(s.octopus.draw.splice(i,1)[0]);
+ const s=startTurn1(17),i=s.octopus.draw.findIndex(c=>c.physicalId==='octopus-O1-6');s.octopus.hand.push(s.octopus.draw.splice(i,1)[0]);
  const r=applyCommand(s,{type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O1-6',reveal:['kelp-n'],target:{gains:[{kind:'card',pile:'hide'}]}});
  assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));
  const before=structuredClone(r.state),shark=getView(r.state,'shark'),own=getView(r.state,'octopus');
@@ -94,7 +96,7 @@ test('B2废弃候选和pending不直泄，实际废弃后双方真实公开且�
 });
 
 test('rejected private search exposes only the command type and safe diagnostics', () => {
-  const state = createGame(17);
+  const state = startTurn1(17);
   state.foodTrack = ['sea-snail'];
   const begun = applyCommand(state, {type:'START_SNAIL_SEARCH', from:'draw'}).state;
   const command = {type:'SELECT_SNAIL_CARD', role:'shark', cardUid:'secret-uid', cardId:'secret-id', label:'secret-label'};
@@ -104,7 +106,7 @@ test('rejected private search exposes only the command type and safe diagnostics
 });
 
 test('unrecognized command types and invalid zone identifiers are not echoed', () => {
-  const state = createGame(17);
+  const state = startTurn1(17);
   const unknown = applyCommand(state, {type:'secret-unknown-type'}).events[0];
   assert.equal(unknown.commandType, null);
   assert.ok(!JSON.stringify(unknown).includes('secret-unknown-type'));
@@ -140,7 +142,7 @@ test('B1公开弃牌跨时点变化允许推断，鲨鱼无秘密draw/置顶候�
     return shark;
   };
   for(const skip of [false,true]) {
-    let state=createGame(17);
+    let state=startTurn1(17);
     const initial=visibleBoundary(state);
     const template=getView(state,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid==='octopus-O1-5');
     const payment=template.requires.learningPayments.find(p=>p.reveal.length===1&&p.reveal[0]==='kelp-n');

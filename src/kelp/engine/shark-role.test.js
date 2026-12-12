@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createGame, applyCommand, getView } from './kelp-engine.js';
 
 function base(phase) {
-  const s = createGame(42); s.activeRole = 'shark'; s.phase = phase;
+  const s = createGame(42); s.shark.position = { space: 0, facing: 'center', incoming: null }; s.activeRole = 'shark'; s.phase = phase;
   return s;
 }
 function legal(s, type) {

@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createGame, applyCommand, getView } from './kelp-engine.js';
 
+function startTurn1(seed) {
+  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+}
 function fixtures() {
-  const discard = createGame(42);
+  const discard = startTurn1(42);
   const draw = structuredClone(discard);
   draw.octopus.discard.push(draw.octopus.hand.pop());
   const play = structuredClone(discard);
@@ -11,7 +14,7 @@ function fixtures() {
   assert.ok(learning);
   const food = structuredClone(discard);
   food.foodTrack = ['cape-rock-lobster'];
-  const follow=createGame(17),i=follow.octopus.draw.findIndex(c=>c.physicalId==='octopus-O1-6');
+  const follow=startTurn1(17),i=follow.octopus.draw.findIndex(c=>c.physicalId==='octopus-O1-6');
   follow.octopus.hand.push(follow.octopus.draw.splice(i,1)[0]);
   const begun=applyCommand(follow,{type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O1-6',reveal:['kelp-n'],target:{gains:[{kind:'card',pile:'hide'}]}});
   assert.ok(!begun.events.some(e=>e.type==='COMMAND_REJECTED'));

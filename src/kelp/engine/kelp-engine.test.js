@@ -12,8 +12,12 @@ import { createGame, applyCommand, getView } from './kelp-engine.js';
 
 const SEED = 17;
 
+function startTurn1(seed = SEED, spaceId = 'cur-0') {
+  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+}
+
 test('海螺从抽牌堆召回时引擎事件隐藏身份但状态和本人视图保留卡牌',()=>{
-  const s=createGame(SEED);s.foodTrack=['sea-snail'];
+  const s=startTurn1(SEED);s.foodTrack=['sea-snail'];
   const entry=s.octopus.draw[0];
   const begun=applyCommand(s,{type:'START_SNAIL_SEARCH',from:'draw'}).state;
   const option=getView(begun,'octopus').legalCommands.find(c=>c.cardUid===entry.uid);
@@ -31,7 +35,7 @@ test('海螺从抽牌堆召回时引擎事件隐藏身份但状态和本人视�
 });
 
 test('海螺从公开弃牌堆召回仍公布卡牌身份',()=>{
-  const s=createGame(SEED);s.foodTrack=['sea-snail'];
+  const s=startTurn1(SEED);s.foodTrack=['sea-snail'];
   const entry=s.octopus.draw.pop();s.octopus.discard.push(entry);
   const published=getView(s,'shark').octopus.discard.find(c=>c.uid===entry.uid);
   const begun=applyCommand(s,{type:'START_SNAIL_SEARCH',from:'discard'}).state;
@@ -118,18 +122,21 @@ function composeGenericCommand(state, role) {
   if (commands.length === 0) return null;
 
   const order = [
+    'SETUP_SHARK_DEN',
     'DRAW_AND_ROLL',
+    'ROLL_DRAWN_DICE',
     'MOVE',
     'SEARCH',
     'STRIKE',
     'END_SHARK_TURN',
+    'END_SHARK_ENERGY',
     'PLACE_CURRENT',
     'RESOLVE_TRAP',
     'CONFRONTATION_CHOICE',
   ];
   const found = order.map((type) => commands.find((command) => command.type === type)).find(Boolean) || commands[0];
   const command = { type: found.type };
-  for (const key of ['spaceId', 'steps', 'direction', 'zoneId', 'role', 'color', 'dieId', 'path', 'destination', 'dieIds', 'marketCardId', 'hungerDieId']) {
+  for (const key of ['spaceId', 'steps', 'direction', 'zoneId', 'role', 'color', 'dieId', 'path', 'destination', 'dieIds', 'marketCardId', 'hungerDieId', 'energyDieId']) {
     if (found[key] !== undefined && found[key] !== null) command[key] = found[key];
   }
   if (found.type === 'RESOLVE_TRAP') {
@@ -195,7 +202,7 @@ test('不同 seed 初始状态不同', () => {
 test('鲨鱼开局骰袋已洗混，首轮不固定只抽到水流骰', () => {
   let sawNonCurrentDie = false;
   for (let seed = 1; seed <= 64 && !sawNonCurrentDie; seed += 1) {
-    let state = createGame(seed);
+    let state = startTurn1(seed);
     const template=getView(state,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid==='octopus-O1-5');
     const payment=template.requires.learningPayments[0];
     const played = applyCommand(state, {
@@ -230,11 +237,15 @@ test('createGame 只接受 uint32 seed', () => {
 });
 
 test('状态只含 JSON 值且 rng 为 uint32', () => {
-  const state = createGame(SEED);
-  assert.deepEqual(JSON.parse(serializer(state)), state);
-  assert.ok(Number.isInteger(state.rng) && state.rng >= 0 && state.rng <= 0xffffffff);
-  assert.ok(!serializer(state).includes('undefined'));
-  assert.ok(!/NaN|Infinity/.test(serializer(state)));
+  const initial = createGame(SEED);
+  assert.deepEqual(JSON.parse(serializer(initial)), initial);
+  assert.ok(Number.isInteger(initial.rng) && initial.rng >= 0 && initial.rng <= 0xffffffff);
+  assert.ok(!serializer(initial).includes('undefined'));
+  assert.ok(!/NaN|Infinity/.test(serializer(initial)));
+  assert.equal(initial.turn, 0);
+  assert.equal(initial.phase, 'setup-shark-den');
+  assert.equal(initial.activeRole, 'octopus');
+  const state = startTurn1(SEED);
   assert.equal(state.turn, 1);
   assert.equal(state.phase, 'octopus');
   assert.equal(state.activeRole, 'octopus');
@@ -329,7 +340,7 @@ test('非法命令返回 COMMAND_REJECTED 且状态深度相等', () => {
 });
 
 test('applyCommand 不变更输入状态', () => {
-  const state = createGame(SEED);
+  const state = startTurn1(SEED);
   const snapshot = serializer(state);
   const command = composeOctopusCommand(state);
   const result = applyCommand(state, command);
@@ -367,7 +378,7 @@ test('序列化重放：12 条以上命令回放后状态一致', () => {
 });
 
 test('合法命令自带候选，UI 不必复制规则判定', () => {
-  const state = createGame(SEED);
+  const state = startTurn1(SEED);
   const view = getView(state, 'octopus');
   const plays = view.legalCommands.filter((command) => command.type === 'OCTOPUS_PLAY_CARD');
   assert.ok(plays.length >= 1);
@@ -436,7 +447,7 @@ function beginSharkActions(state, space, facing = 'cw') {
 }
 
 test('无已揭示方块时仍可弃牌且不强制隐藏',()=>{
-  const s=createGame(SEED);
+  const s=startTurn1(SEED);
   const cmd=getView(s,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
   assert.ok(cmd);
   assert.deepEqual(cmd.hideCandidates,[]);
@@ -447,7 +458,7 @@ test('无已揭示方块时仍可弃牌且不强制隐藏',()=>{
 });
 
 test('海螺与南非鲍的食物效果向章鱼暴露可执行的选择候选',()=>{
-  const s=createGame(SEED);s.foodTrack=['sea-snail','south-african-abalone'];
+  const s=startTurn1(SEED);s.foodTrack=['sea-snail','south-african-abalone'];
   const commands=getView(s,'octopus').legalCommands.filter(c=>c.type==='USE_FOOD_EFFECT');
   const snail=getView(s,'octopus').legalCommands.find(c=>c.type==='START_SNAIL_SEARCH'&&c.from==='draw');
   const abalone=commands.find(c=>c.food==='south-african-abalone');
@@ -461,7 +472,7 @@ test('海螺与南非鲍的食物效果向章鱼暴露可执行的选择候选',
 });
 
  test('四食物获胜', () => {
-  const state = createGame(5);
+  const state = startTurn1(5);
   state.foodTrack = ['cape-rock-lobster', 'sea-snail', 'south-african-abalone'];
   placeBlock(state, 'center', 'blk-octopus');
   const foodId = blockIdOf(state, 'food', 'red-rock-crab');

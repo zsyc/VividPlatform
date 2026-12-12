@@ -5,7 +5,7 @@ import {createGame,applyCommand,getView} from './kelp-engine.js';
 test('setup persists RNG after all setup randomness',()=>{
  const seed=17, s=createGame(seed);
   // Fisher-Yates: 10 bag + 3 traps + 8 blocks + 6 other starters + 3 each hide/learn/move/eat + 22 shark-deck + one den.
-  assert.equal(s.rng,(seed+Math.imul(62,0x6d2b79f5))>>>0);
+  assert.equal(s.rng,(seed+Math.imul(61,0x6d2b79f5))>>>0);
 });
 
 test('previous physical dice save is rejected rather than replayed with new rules',()=>{

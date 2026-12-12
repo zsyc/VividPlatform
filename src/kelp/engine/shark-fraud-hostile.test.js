@@ -40,6 +40,7 @@ function moveOctopusTo(s, targetZoneId) {
 }
 function searchSetup(seed = 7) {
   const s = createGame(seed);
+  s.shark.position = { space: 2, facing: 'center', incoming: null };
   s.phase = 'shark-actions';
   s.activeRole = 'shark';
   s.shark.cards = [takeRealShark(s, 'shark-S2-2')];
@@ -61,24 +62,44 @@ function revealSearch(s, search) {
   return revealSearchResult(s, search).state;
 }
 
-test('Fraud triggers automatically only when a search reveals the octopus and a central block exists', () => {
+test('Fraud opens optional fraud window when search reveals octopus outside center, supporting both swap and skip (B6-3)', () => {
   const { s, search } = searchSetup();
   const centerBefore = s.zones.find(z => z.id === 'center').blockId;
   assert.ok(centerBefore && centerBefore !== 'blk-octopus');
   const before = structuredClone(s);
   const r = applyCommand(s, search);
   assert.ok(!r.events.some(e => e.type === 'COMMAND_REJECTED'));
-  let after = applyCommand(r.state, { type: 'END_ACTION_PLACEMENT' }).state;
-  const rr = applyCommand(after, { type: 'REVEAL_ACTION', dieId: search.dieId, zoneId: search.zoneId });
-  assert.ok(!rr.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(rr.events));
-  after = rr.state;
-  assert.equal(after.blocks['blk-octopus'].zoneId, 'center');
-  assert.equal(after.zones.find(z => z.id === search.zoneId).blockId, centerBefore);
-  assert.equal(after.shark.cards.find(c => c.physicalId === 'shark-S2-2').used, true);
-  assert.ok(rr.events.some(e => e.type === 'SHARK_CARD_USED' && e.effect === 'fraud'));
-  assert.ok(rr.events.some(e => e.type === 'BLOCKS_SWAPPED'));
+  const ended = applyCommand(r.state, { type: 'END_ACTION_PLACEMENT' }).state;
+  const offered = applyCommand(ended, { type: 'REVEAL_ACTION', dieId: search.dieId, zoneId: search.zoneId });
+  assert.ok(!offered.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(offered.events));
+  assert.equal(offered.state.phase, 'fraud');
+  assert.deepEqual(offered.state.pendingFraud, { searchZoneId: search.zoneId });
+  assert.ok(offered.events.some(e => e.type === 'FRAUD_OFFERED'));
+  assert.equal(offered.state.blocks['blk-octopus'].zoneId, search.zoneId, 'must wait for manual decision');
+
+  // Skip path leaves card unused and octopus unmoved
+  const skipCmd = getView(offered.state, 'shark').legalCommands.find(c => c.type === 'SHARK_SKIP_FRAUD');
+  assert.ok(skipCmd);
+  const skipped = applyCommand(offered.state, skipCmd);
+  assert.ok(skipped.events.some(e => e.type === 'FRAUD_SKIPPED'));
+  assert.equal(skipped.state.phase, 'shark-actions');
+  assert.equal(skipped.state.blocks['blk-octopus'].zoneId, search.zoneId);
+  assert.equal(skipped.state.shark.cards.find(c => c.physicalId === 'shark-S2-2').used, false);
+  assertInventory(skipped.state);
+
+  // Swap path exchanges octopus with center block
+  const fraudCmd = getView(offered.state, 'shark').legalCommands.find(c => c.type === 'SHARK_FRAUD');
+  assert.ok(fraudCmd);
+  const used = applyCommand(offered.state, fraudCmd);
+  assert.equal(used.state.phase, 'shark-actions');
+  assert.equal(used.state.pendingFraud, null);
+  assert.equal(used.state.blocks['blk-octopus'].zoneId, 'center');
+  assert.equal(used.state.zones.find(z => z.id === search.zoneId).blockId, centerBefore);
+  assert.equal(used.state.shark.cards.find(c => c.physicalId === 'shark-S2-2').used, true);
+  assert.ok(used.events.some(e => e.type === 'SHARK_CARD_USED' && e.effect === 'fraud'));
+  assert.ok(used.events.some(e => e.type === 'BLOCKS_SWAPPED'));
   assert.deepEqual(applyCommand(JSON.parse(JSON.stringify(before)), search), r);
-  assertInventory(after);
+  assertInventory(used.state);
 });
 
 test('Fraud does not trigger without a central block, and the search still resolves successfully', () => {
@@ -88,15 +109,17 @@ test('Fraud does not trigger without a central block, and the search still resol
   assert.ok(!result.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(result.events));
   assert.ok(result.events.some(e => e.type === 'BLOCK_SEARCHED'), JSON.stringify(result.events));
   assert.ok(result.events.some(e => e.type === 'OCTOPUS_FOUND'), JSON.stringify(result.events));
+  assert.equal(result.state.phase, 'shark-actions');
+  assert.equal(result.state.pendingFraud, null);
   assert.equal(result.state.shark.cards.find(c => c.physicalId === 'shark-S2-2').used, false);
-  assert.ok(!result.state.shark.cards.some(c => c.used));
   assert.equal(result.state.blocks['blk-octopus'].zoneId, noCenter.search.zoneId);
   assertInventory(result.state);
 });
 
-test('Fraud does not swap again after it has already been used', () => {
+test('Fraud does not offer again after it has already been used', () => {
   const { s, search } = searchSetup();
-  const first = revealSearch(s, search);
+  const offered = revealSearch(s, search);
+  const first = applyCommand(offered, getView(offered, 'shark').legalCommands.find(c => c.type === 'SHARK_FRAUD')).state;
   assert.equal(first.blocks['blk-octopus'].zoneId, 'center');
   assert.equal(first.shark.cards.find(c => c.physicalId === 'shark-S2-2').used, true);
   const next = structuredClone(first);
@@ -118,12 +141,14 @@ test('Fraud does not swap again after it has already been used', () => {
   assert.ok(!result.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(result.events));
   assert.ok(!result.events.some(e => e.type === 'SHARK_CARD_USED' && e.effect === 'fraud'));
   assert.ok(!result.events.some(e => e.type === 'BLOCKS_SWAPPED'));
+  assert.equal(result.state.phase, 'shark-actions');
   assert.equal(result.state.blocks['blk-octopus'].zoneId, 'center');
   assertInventory(result.state);
 });
 
 test('Fraud does not trigger on a strike reveal or on a rejected/stale reveal', () => {
   const s = createGame(7);
+  s.shark.position = { space: 2, facing: 'center', incoming: null };
   s.phase = 'shark-actions';
   s.activeRole = 'shark';
   s.shark.cards = [takeRealShark(s, 'shark-S2-2')];
@@ -137,6 +162,7 @@ test('Fraud does not trigger on a strike reveal or on a rejected/stale reveal', 
   state = applyCommand(state, { type: 'END_ACTION_PLACEMENT' }).state;
   state = applyCommand(state, { type: 'REVEAL_ACTION', dieId: strike.dieId, zoneId: strike.zoneId }).state;
   assert.equal(state.phase, 'confrontation');
+  assert.equal(state.pendingFraud, null);
   assert.equal(state.shark.cards.find(c => c.physicalId === 'shark-S2-2').used, false);
   assertInventory(state);
 
@@ -151,6 +177,7 @@ test('Fraud does not trigger on a strike reveal or on a rejected/stale reveal', 
 
 function hostileSetup({ octopus = ['yellow', 'red', 'turquoise'], shark = ['yellow', 'red', 'turquoise'] } = {}) {
   const s = createGame(17);
+  s.shark.position = { space: 0, facing: 'center', incoming: null };
   s.phase = 'shark-energy';
   s.activeRole = 'shark';
   let hostile = s.shark.market.find(c => c.physicalId === 'shark-S3-3');
@@ -167,48 +194,58 @@ function hostileSetup({ octopus = ['yellow', 'red', 'turquoise'], shark = ['yell
   return { s, hostile };
 }
 
-test('Hostile purchase removes one random matching confrontation pair in fixed transaction order', () => {
+test('Hostile enters acquired cards unused on buy and triggers manually via SHARK_HOSTILE on Shark turn (B6-2)', () => {
   const { s, hostile } = hostileSetup();
-  const command = getView(s, 'shark').legalCommands.find(c => c.type === 'SHARK_BUY_CARD' && c.marketCardId === hostile.id);
-  assert.ok(command);
-  const before = structuredClone(s);
-  const r = applyCommand(s, command);
+  const buyCmd = getView(s, 'shark').legalCommands.find(c => c.type === 'SHARK_BUY_CARD' && c.marketCardId === hostile.id);
+  assert.ok(buyCmd);
+  const buyRes = applyCommand(s, buyCmd);
+  assert.ok(!buyRes.events.some(e => e.type === 'COMMAND_REJECTED'));
+  const boughtState = buyRes.state;
+  const boughtCard = boughtState.shark.cards.find(c => c.physicalId === 'shark-S3-3');
+  assert.equal(boughtCard.used, false);
+  assert.equal(boughtState.confrontation.remaining.octopus.length, 3);
+  assert.ok(!buyRes.events.some(e => e.type === 'HOSTILE_TRIGGERED'));
+  assert.equal(boughtState.shark.market.length, 4);
+  assert.equal(boughtState.shark.deck.length, 18);
+
+  const hostileCmd = getView(boughtState, 'shark').legalCommands.find(c => c.type === 'SHARK_HOSTILE' && c.cardId === boughtCard.id);
+  assert.ok(hostileCmd);
+  const before = structuredClone(boughtState);
+  const r = applyCommand(boughtState, hostileCmd);
   assert.ok(!r.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(r.events));
   const next = r.state;
-  const bought = next.shark.cards.find(c => c.physicalId === 'shark-S3-3');
-  assert.equal(bought.used, true);
+  assert.equal(next.shark.cards.find(c => c.physicalId === 'shark-S3-3').used, true);
   assert.equal(next.confrontation.remaining.octopus.length, 2);
   const triggered = r.events.find(e => e.type === 'HOSTILE_TRIGGERED');
   assert.ok(triggered);
   assert.equal(next.confrontation.remaining.octopus.includes(triggered.color), false);
   assert.equal(next.confrontation.remaining.shark.length, 2);
   assert.equal(next.confrontation.remaining.shark.includes(triggered.color), false);
-  const order = r.events.map(e => e.type);
-  assert.ok(order.indexOf('SHARK_CARD_BOUGHT') < order.indexOf('HOSTILE_TRIGGERED'));
-  assert.ok(order.indexOf('HOSTILE_TRIGGERED') < order.indexOf('SHARK_MARKET_REFILLED'));
-  assert.equal(next.shark.market.length, 4);
-  assert.equal(next.shark.deck.length, 18);
-  assert.deepEqual(applyCommand(JSON.parse(JSON.stringify(before)), command), r);
+  assert.deepEqual(applyCommand(JSON.parse(JSON.stringify(before)), hostileCmd), r);
   assertInventory(next);
 });
 
-test('Hostile rejects invalid roles/stale or repeated commands without side effects and never invents a missing pair', () => {
+test('Hostile rejects invalid roles/stale/repeated commands and never invents a missing pair (B6-2)', () => {
   const { s, hostile } = hostileSetup();
-  const command = getView(s, 'shark').legalCommands.find(c => c.type === 'SHARK_BUY_CARD' && c.marketCardId === hostile.id);
-  const wrongRole = applyCommand(s, { ...command, role: 'octopus' });
+  const bought = applyCommand(s, { type: 'SHARK_BUY_CARD', marketCardId: hostile.id }).state;
+  bought.phase = 'shark-move';
+  const cmd = getView(bought, 'shark').legalCommands.find(c => c.type === 'SHARK_HOSTILE');
+  assert.ok(cmd, 'SHARK_HOSTILE must also be offered in shark-move');
+  const wrongRole = applyCommand(bought, { ...cmd, role: 'octopus' });
   assert.equal(wrongRole.events[0]?.type, 'COMMAND_REJECTED');
-  assert.deepEqual(wrongRole.state, s);
-  const stale = applyCommand(s, { ...command, marketCardId: 'shark-missing' });
+  assert.deepEqual(wrongRole.state, bought);
+  const stale = applyCommand(bought, { ...cmd, cardId: 'shark-missing' });
   assert.equal(stale.events[0]?.type, 'COMMAND_REJECTED');
-  assert.deepEqual(stale.state, s);
-  const once = applyCommand(s, command).state;
-  const repeat = applyCommand(once, command);
+  assert.deepEqual(stale.state, bought);
+  const once = applyCommand(bought, cmd).state;
+  const repeat = applyCommand(once, cmd);
   assert.equal(repeat.events[0]?.type, 'COMMAND_REJECTED');
   assert.deepEqual(repeat.state, once);
 
   const missing = hostileSetup({ octopus: ['yellow'], shark: ['red'] });
-  const buy = getView(missing.s, 'shark').legalCommands.find(c => c.type === 'SHARK_BUY_CARD' && c.marketCardId === missing.hostile.id);
-  const mr = applyCommand(missing.s, buy);
+  const mBought = applyCommand(missing.s, { type: 'SHARK_BUY_CARD', marketCardId: missing.hostile.id }).state;
+  const mCmd = getView(mBought, 'shark').legalCommands.find(c => c.type === 'SHARK_HOSTILE');
+  const mr = applyCommand(mBought, mCmd);
   const trig = mr.events.find(e => e.type === 'HOSTILE_TRIGGERED');
   assert.ok(trig);
   assert.equal(trig.color, 'yellow');
@@ -217,14 +254,15 @@ test('Hostile rejects invalid roles/stale or repeated commands without side effe
   assert.equal(mr.state.confrontation.remaining.octopus.includes('yellow'), false);
 
   const empty = hostileSetup({ octopus: [], shark: ['yellow'] });
-  const emptyBuy = getView(empty.s, 'shark').legalCommands.find(c => c.type === 'SHARK_BUY_CARD' && c.marketCardId === empty.hostile.id);
-  const er = applyCommand(empty.s, emptyBuy);
-  assert.ok(er.events.some(e => e.type === 'HOSTILE_NO_EFFECT'));
-  assert.deepEqual(er.state.confrontation.remaining.shark, ['yellow']);
-  assertInventory(er.state);
+  const eBought = applyCommand(empty.s, { type: 'SHARK_BUY_CARD', marketCardId: empty.hostile.id }).state;
+  assert.ok(!getView(eBought, 'shark').legalCommands.some(c => c.type === 'SHARK_HOSTILE'));
+  const eRej = applyCommand(eBought, { type: 'SHARK_HOSTILE', cardId: empty.hostile.id });
+  assert.equal(eRej.events[0]?.type, 'COMMAND_REJECTED');
+  assert.deepEqual(eRej.state.confrontation.remaining.shark, ['yellow']);
+  assertInventory(eRej.state);
 });
 
-test('规则 15（方案 B）：仅剩最后 1 对同色对峙牌时仍可购买「敌意」拿蓝骰，但禁用其移除效果并随后跳过盲选获胜', () => {
+test('规则 15（方案 B）：仅剩最后 1 对同色对峙牌时仍可购买「敌视」拿蓝骰，SHARK_HOSTILE 禁用且打击跳过盲选获胜', () => {
   const { s, hostile } = hostileSetup({ octopus: ['turquoise'], shark: ['turquoise'] });
   const buy = getView(s, 'shark').legalCommands.find(c => c.type === 'SHARK_BUY_CARD' && c.marketCardId === hostile.id);
   assert.ok(buy, '方案 B 下仍允许花费 10 点购买敌意获取 1 颗水流骰');
@@ -234,11 +272,12 @@ test('规则 15（方案 B）：仅剩最后 1 对同色对峙牌时仍可购买
   assert.ok(!res.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(res.events));
   const next = res.state;
   const bought = next.shark.cards.find(c => c.physicalId === 'shark-S3-3');
-  assert.equal(bought.used, true);
+  assert.equal(bought.used, false);
   assert.equal(next.shark.bag.length, bagBefore + 1, '仍应从供应获得 1 颗蓝色水流骰');
-  assert.equal(next.rng, rngBefore, '禁用敌意立即效果时不得消耗 rng');
-  assert.ok(res.events.some(e => e.type === 'HOSTILE_NO_EFFECT' && e.reason === 'last-pair-protected'));
-  assert.ok(!res.events.some(e => e.type === 'HOSTILE_TRIGGERED'));
+  assert.equal(next.rng, rngBefore, '不得消耗 rng');
+  assert.ok(!getView(next, 'shark').legalCommands.some(c => c.type === 'SHARK_HOSTILE'));
+  const denied = applyCommand(next, { type: 'SHARK_HOSTILE', cardId: bought.id });
+  assert.equal(denied.events[0]?.type, 'COMMAND_REJECTED');
   assert.deepEqual(next.confrontation.remaining, { octopus: ['turquoise'], shark: ['turquoise'] });
   assertInventory(next);
 

@@ -4,7 +4,7 @@
 // null机制标识表示源码没有可核实的对应标识，不猜测英文牌名。
 const octopus = [
   ['瞒天过海',2,null,{type:'shuffle',count:2,target:'hidden-blocks'}],
-  ['隐藏伪装',0,null,{type:'hide',count:2}],
+  ['隐蔽伪装',0,null,{type:'hide',count:2}],
   ['灵活躲避',1,'nimble-dodge',{type:'swap',pairs:1,adjacent:true}],
   ['灵活躲避',1,'nimble-dodge',{type:'swap',pairs:1,adjacent:true}],
   ['快速学习',1,'fast-learning',{type:'learn',amount:2,mustComplete:true,after:{optional:true,type:'topdeck',count:1,target:'cards-gained-this-effect'}}],
@@ -15,7 +15,7 @@ const octopus = [
   ['光线把戏',0,null,{type:'hide',min:1,max:2,after:{optional:true,type:'trash',count:1,from:['hand','discard']}}],
   ['遁入暗影',0,null,{type:'hide',count:2,after:{type:'shuffle',target:'those-two-blocks'}}],
   ['眼皮底下',0,null,{type:'hide',min:1,max:2,after:{optional:true,type:'draw',count:1}}],
-  ['狡诈技俩',1,null,{type:'learn',amount:1,ifRevealCostIncludedTrap:3}],
+  ['故作伎俩',1,null,{type:'learn',amount:1,ifRevealCostIncludedTrap:3}],
   ['敏锐感官',2,'sharp-senses',{type:'learn',amount:2,mustComplete:true,after:{optional:true,type:'to-hand',count:1,target:'non-eat-cards-gained-this-effect'}}],
   ['足智多谋',1,null,{type:'learn',amount:2,after:{optional:true,type:'hide',target:'blocks-gained-and-placed-this-effect'}}],
   ['诡计多端',2,null,{type:'learn',amount:3,after:{optional:true,type:'trash',count:1,from:['hand','discard']}}],
@@ -158,7 +158,7 @@ export const CARD_CATALOG = deepFreeze([
       {type:'increase-pool-die',count:1,maxIncrease:face[5]} : sharkEffects[face[0]],
   };
   const faceIndex = faction === 'octopus' ? (Number(row[1]) - 1) * 8 + i : (Number(row[1]) - 1) * 6 + i;
-  const namePending = ['O2-5','O3-2'].includes(photoPosition);
+  const namePending = false;
   const unknowns = [];
   if (namePending) unknowns.push({field:'name',status:'pending',reason:'中文名称字形待确认，实体ID不受影响'});
   if (details.mechanismId === null) unknowns.push({field:'mechanismId',status:'unmapped',reason:'源码没有已核实对应标识；不猜英文牌名'});

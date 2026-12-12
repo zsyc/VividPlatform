@@ -14,20 +14,19 @@ function conserved(s){
  }
 }
 
-test('seed176自然市场及牌库耗尽不终局，164步事件与实体守恒',()=>{
- assert.equal(exhaustionSeed176.length,164);assert.equal(exhaustionUi176.length,164);
+test('seed176自然市场及牌库耗尽不终局，269步事件与实体守恒',()=>{
+ assert.equal(exhaustionSeed176.length,269);assert.equal(exhaustionUi176.length,269);
  let state=createGame(176);const events=[];conserved(state);
- for(let i=0;i<164;i++){
-  const plan=exhaustionSeed176[i],role=plan.type.startsWith('OCTOPUS_')||plan.type==='END_OCTOPUS_TURN'?'octopus':'shark';
+ for(let i=0;i<269;i++){
+  const plan=exhaustionSeed176[i],role=plan.type==='SETUP_SHARK_DEN'||plan.type.startsWith('OCTOPUS_')||plan.type==='END_OCTOPUS_TURN'?'octopus':'shark';
   const command={...plan,role};if(plan.type==='SHARK_ADVENTURE_KEEP')command.step=state.shark.pendingAdventure.step;
   const result=applyCommand(state,command);
   assert.ok(!result.events.some(e=>e.type==='COMMAND_REJECTED'),`第${i+1}步 ${JSON.stringify(result.events)}`);
   state=result.state;events.push(result.events);conserved(state);
-  if(i===139){assert.equal(state.shark.deck.length,0);assert.equal(state.shark.market.length,4);assert.equal(state.shark.hunger.length,5);assert.notEqual(state.phase,'gameover');}
-  if(i===140||i===141){assert.equal(state.shark.market.length,i===140?3:2);assert.notEqual(state.phase,'gameover');}
-  if(i===150){assert.equal(state.shark.storedEnergy.reduce((n,d)=>n+d.value,0),12);assert.equal(state.shark.hunger.length,6);assert.notEqual(state.phase,'gameover');}
-  if(i===160)assert.equal(state.shark.storedEnergy.reduce((n,d)=>n+d.value,0),18);
-  if(i===162){assert.equal(state.shark.deck.length,0);assert.equal(state.shark.market.length,0);assert.equal(state.shark.hunger.length,6);assert.notEqual(state.phase,'gameover');}
+  if(i===231){assert.equal(state.shark.deck.length,0);assert.equal(state.shark.market.length,4);assert.equal(state.shark.hunger.length,5);assert.notEqual(state.phase,'gameover');}
+  if(i===232||i===233){assert.equal(state.shark.market.length,i===232?3:2);assert.notEqual(state.phase,'gameover');}
+  if(i===266){assert.equal(state.shark.storedEnergy.reduce((n,d)=>n+d.value,0),16);assert.equal(state.shark.market.length,1);assert.equal(state.shark.hunger.length,6);assert.notEqual(state.phase,'gameover');}
+  if(i===267){assert.equal(state.shark.deck.length,0);assert.equal(state.shark.market.length,0);assert.equal(state.shark.hunger.length,6);assert.notEqual(state.phase,'gameover');}
  }
  assert.equal(state.phase,'gameover');assert.equal(state.winner,'octopus');assert.equal(state.endReason,'exhausted');
  assert.equal(state.shark.hunger.length,7);assert.equal(getView(state,'octopus').legalCommands.length,0);assert.equal(getView(state,'shark').legalCommands.length,0);

@@ -40,12 +40,11 @@ test('逐张原文与字段核实、证据及未知状态', async () => {
   const { CARD_CATALOG, CATALOG_CONTRACT } = await import('./card-catalog.js');
   assert.deepEqual(CATALOG_CONTRACT.opening, {separate:'octopus-O1-5',shuffleOtherStarters:7,draw:3,hand:4,drawPile:4,runtimeApplied:false});
   for (const [i, card] of CARD_CATALOG.entries()) {
-    const pendingName = ['O2-5','O3-2'].includes(card.photoPosition);
-    assert.equal(card.nameStatus, pendingName ? 'pending-glyph' : 'verified');
+    assert.equal(card.nameStatus, 'verified');
     assert.equal(card.text, i < 24 ? octopusTexts[i] : card.name === '残忍' ?
       `将你骰池中的1个骰子点数增加最多${card.photoPosition === 'S1-6' ? 2 : 3}。` : sharkTexts[card.name]);
     assert.equal(card.verification.text.status, 'verified');
-    assert.equal(card.verification.name.status, pendingName ? 'pending' : 'verified');
+    assert.equal(card.verification.name.status, 'verified');
     assert.equal(card.verification.mechanismId.status, card.mechanismId === null ? 'unmapped' : 'source-mapped');
     for (const key of ['photoPosition','faction','starter','pile','effect',
       ...(card.faction === 'octopus' ? ['revealCost'] : ['energyCost','grantedDice','printedTiming'])]) {
@@ -55,7 +54,7 @@ test('逐张原文与字段核实、证据及未知状态', async () => {
     assert.deepEqual(card.implementationStatus, {catalog:'recorded',runtime:'not-integrated',rules:card.name === '矫健' ? 'pending-boundaries' : 'not-assessed'});
     assert.ok(card.evidence.some(e => e.id === 'photo' && e.position === card.photoPosition && e.path.endsWith('.jpeg')));
     assert.ok(card.evidence.some(e => e.id === 'approved-spec' && /L\d+/.test(e.locator)));
-    assert.equal(card.unknowns.some(u => u.field === 'name'), pendingName);
+    assert.equal(card.unknowns.some(u => u.field === 'name'), false);
     assert.equal(card.unknowns.some(u => u.field === 'effect.boundaries'), card.name === '矫健');
     if (card.mechanismId !== null) {
       const engine = await readFile(new URL('./kelp-engine.js', import.meta.url), 'utf8');
@@ -105,7 +104,7 @@ test('A06历史隔离契约由B1实体接入取代：导入无副作用与鲨鱼
   const first = createGame(17);
   await import('./card-catalog.js');
   assert.deepEqual(createGame(17), first);
-  assert.equal(first.version, 'kelp-day-v15-graph-25-v13-faq');
+  assert.equal(first.version, 'kelp-day-v15-graph-26-blind-review');
   assert.equal(first.octopus.hand.length, 4);
   assert.equal(first.octopus.draw.length, 4, 'B1修复为实物8起始：手4抽4');
   assert.equal(first.shark.market.length,4);assert.equal(first.shark.deck.length,19);assert.equal(first.shark.marketDataComplete,true);
@@ -123,7 +122,7 @@ test('B1实体初始化：八起始与四市场各四独立实体，导入无副
   const first = createGame(17);
   const { CARD_CATALOG } = await import('./card-catalog.js');
   assert.deepEqual(createGame(17), first);
-  assert.equal(first.version, 'kelp-day-v15-graph-25-v13-faq');
+  assert.equal(first.version, 'kelp-day-v15-graph-26-blind-review');
   assert.equal(first.octopus.hand.length, 4);
   assert.equal(first.octopus.hand[0].physicalId, 'octopus-O1-5');
   assert.equal(first.octopus.draw.length, 4);
@@ -144,7 +143,7 @@ test('B1实体初始化：八起始与四市场各四独立实体，导入无副
 
 test('B1支持状态与静态核实分开，未支持实体不可伪执行且拒绝graph16', async () => {
   const { getView, applyCommand } = await import('./kelp-engine.js');
-  const s=createGame(17),view=getView(s,'octopus');
+  const s=applyCommand(createGame(17),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state,view=getView(s,'octopus');
   assert.match(view.octopus.supportNotice,/24张牌效已验收/);
   const starterIds=view.octopus.hand.map(c=>c.physicalId);
   assert.deepEqual(starterIds.sort(),['octopus-O1-2','octopus-O1-5','octopus-O1-7','octopus-O1-8'].sort());
@@ -221,12 +220,14 @@ test('B1支持状态与静态核实分开，未支持实体不可伪执行且拒
   assert.throws(()=>getView(old,'octopus'),/旧版/);assert.deepEqual(applyCommand(old,{type:'OCTOPUS_DRAW'}).state,old);
   old.version='kelp-day-v15-graph-24-shark-available';
   assert.throws(()=>getView(old,'octopus'),/旧版/);assert.deepEqual(applyCommand(old,{type:'OCTOPUS_DRAW'}).state,old);
+  old.version='kelp-day-v15-graph-25-v13-faq';
+  assert.throws(()=>getView(old,'octopus'),/旧版/);assert.deepEqual(applyCommand(old,{type:'OCTOPUS_DRAW'}).state,old);
 });
 
 // 独立验收转写：按已批准规格及照片顺序，不从目录生成期望。
 const octopusFaces = [
   ['O1-1','瞒天过海',2,null,{type:'shuffle',count:2,target:'hidden-blocks'}],
-  ['O1-2','隐藏伪装',0,null,{type:'hide',count:2}],
+  ['O1-2','隐蔽伪装',0,null,{type:'hide',count:2}],
   ['O1-3','灵活躲避',1,'nimble-dodge',{type:'swap',pairs:1,adjacent:true}],
   ['O1-4','灵活躲避',1,'nimble-dodge',{type:'swap',pairs:1,adjacent:true}],
   ['O1-5','快速学习',1,'fast-learning',{type:'learn',amount:2,mustComplete:true,after:{optional:true,type:'topdeck',count:1,target:'cards-gained-this-effect'}}],
@@ -237,7 +238,7 @@ const octopusFaces = [
   ['O2-2','光线把戏',0,null,{type:'hide',min:1,max:2,after:{optional:true,type:'trash',count:1,from:['hand','discard']}}],
   ['O2-3','遁入暗影',0,null,{type:'hide',count:2,after:{type:'shuffle',target:'those-two-blocks'}}],
   ['O2-4','眼皮底下',0,null,{type:'hide',min:1,max:2,after:{optional:true,type:'draw',count:1}}],
-  ['O2-5','狡诈技俩',1,null,{type:'learn',amount:1,ifRevealCostIncludedTrap:3}],
+  ['O2-5','故作伎俩',1,null,{type:'learn',amount:1,ifRevealCostIncludedTrap:3}],
   ['O2-6','敏锐感官',2,'sharp-senses',{type:'learn',amount:2,mustComplete:true,after:{optional:true,type:'to-hand',count:1,target:'non-eat-cards-gained-this-effect'}}],
   ['O2-7','足智多谋',1,null,{type:'learn',amount:2,after:{optional:true,type:'hide',target:'blocks-gained-and-placed-this-effect'}}],
   ['O2-8','诡计多端',2,null,{type:'learn',amount:3,after:{optional:true,type:'trash',count:1,from:['hand','discard']}}],

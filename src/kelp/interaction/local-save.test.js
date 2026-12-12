@@ -4,7 +4,7 @@ import {createGame,applyCommand,getView} from '../engine/kelp-engine.js';
 import {encodeSave,decodeSave,createSaveStore} from './local-save.js';
 
 test('本地存档自然状态往返且不泄漏引用',()=>{
-  const start=createGame(1);
+  const start=applyCommand(createGame(1),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
   const command=getView(start,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
   const state=applyCommand(start,command).state;
   const restored=decodeSave(encodeSave(state,'octopus'));
@@ -24,7 +24,7 @@ test('非法JSON、旧档、伪造状态和错误角色明确拒绝',()=>{
 });
 
 test('自然对峙单方暗选后可重放恢复并确定下一结果',()=>{
-  let state=createGame(10);
+  let state=applyCommand(createGame(10),{type:'SETUP_SHARK_DEN',spaceId:'cur-4'}).state;
   const command=(role,type,filter=()=>true)=>getView(state,role).legalCommands.find(c=>c.type===type&&filter(c));
   const run=c=>{assert.ok(c);const r=applyCommand(state,c);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));state=r.state;};
   for(const id of ['octopus-O1-5','octopus-O1-8'])run(command('octopus','OCTOPUS_DISCARD_HIDE',c=>c.cardUid===id));
@@ -65,7 +65,7 @@ test('外部变更存档不可被旧页面静默覆盖，导入seed不匹配拒�
 });
 
 test('NEG-25：写入 graph-24 旧版存档或篡改 history 插入非法指令均明确拒收并锁定保护槽位',()=>{
-  const base=createGame(1);
+  const base=applyCommand(createGame(1),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
   const cmd=getView(base,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
   const progressed=applyCommand(base,cmd).state;
   const encoded=encodeSave(progressed,'octopus');

@@ -16,7 +16,7 @@ import { DAY_V15_PORTS, DAY_V15_TURNS } from '../geometry/day-v15-ports.js';
 import { enumeratePortMoves } from './port-movement.js';
 import { CARD_CATALOG } from './card-catalog.js';
 
-const VERSION = 'kelp-day-v15-graph-25-v13-faq';
+const VERSION = 'kelp-day-v15-graph-26-blind-review';
 
 /* ------------------------------------------------------------------ */
 /* 棋盘几何（DESIGN.md §2.1 / §7：viewBox 0 0 820 820，不规则分区与闭环） */
@@ -636,6 +636,7 @@ function endGame(s, winner, reason, events) {
   s.endReason = reason;
   if (!s.confrontation?.lastResult) s.confrontation = null;
   s.pendingTrap = null;
+  s.pendingFraud = null;
   s.octopus.actionsRemaining = 0;
   events.push({
     type: 'GAME_OVER',
@@ -659,7 +660,7 @@ function isLastMatchingConfrontationPair(s) {
 
 function hasReturnableStoredStrikeDie(s) {
   if (!s.shark.storedEnergy.some((d) => d.color === 'strike')) return false;
-  if (s.phase === 'shark-energy' && (s.shark.energySpent > 0 || s.shark.marketRefreshMustBuy)) return false;
+  if (s.phase === 'shark-energy' && s.shark.energySpent > 0) return false;
   if (s.shark.market.some((card) => !sharkCardPurchasable(card))) return true;
   const paidBuyable = s.shark.market.filter((card) => sharkCardBuyable(s, card) && card.cost > 0);
   if (paidBuyable.length === 0) return true;
@@ -690,12 +691,11 @@ function isSharkNoStrikeDieHopeless(s) {
   if (s.shark.growth.some((t) => t.dice.some((d) => d.color === 'strike'))) return false;
   if ((s.pendingGrowth ?? []).some((g) => g.die?.color === 'strike')) return false;
   if (hasReturnableStoredStrikeDie(s)) return false;
-  if (s.shark.market.some((c) => sharkCardBuyable(s, c) && c.cost === 0 && c.dice.includes('strike'))) return false;
-  if (s.shark.cards.some((c) => c.available && !c.used && c.cardId !== 'hostile' && c.cardId !== 'none'
-      && c.dice.includes('strike') && sharkSupplyEnough(s, c))) return false;
+  if (s.shark.supply.some((d) => d.color === 'strike')
+      && s.shark.market.some((c) => sharkCardPurchasable(c) && c.cost === 0 && c.dice.includes('strike'))) return false;
   if (s.shark.pendingAdventure && s.shark.pendingAdventure.card?.dice?.includes('strike')
-      && sharkSupplyEnough(s, s.shark.pendingAdventure.card)) return false;
-  if (s.shark.cards.some((c) => c.cardId === 'adventure' && !c.used && canOfferCard(s, c))
+      && s.shark.supply.some((d) => d.color === 'strike')) return false;
+  if (s.shark.cards.some((c) => c.cardId === 'adventure' && !c.used)
       && s.shark.deck.length > 0
       && s.shark.supply.some((d) => d.color === 'strike')) return false;
   return true;
@@ -741,11 +741,17 @@ function guardPhase(s, phases) {
 
 // Only recognized command names may cross the public event boundary.
 export const PUBLIC_COMMAND_TYPES = new Set([
+  'SETUP_SHARK_DEN',
   'START_SNAIL_SEARCH', 'SELECT_SNAIL_CARD', 'OCTOPUS_DRAW', 'OCTOPUS_PLAY_CARD',
-  'OCTOPUS_DISCARD_HIDE', 'USE_FOOD_EFFECT', 'END_OCTOPUS_TURN', 'DRAW_AND_ROLL',
-  'RECYCLE_CURRENT', 'ROLL_DRAWN_DICE', 'SHARK_REACTIVE', 'REROLL', 'SHARK_VIGILANT',
-  'SHARK_AGILE', 'SHARK_DARING', 'SHARK_HUNGRY', 'SHARK_RELENTLESS', 'SHARK_OBSERVANT',
-  'SHARK_SKIP_OBSERVANT', 'SHARK_ADVENTURE', 'SHARK_ADVENTURE_GAIN', 'SHARK_ADVENTURE_KEEP', 'SHARK_CUNNING', 'SHARK_RUTHLESS', 'PLACE_CURRENT', 'MOVE', 'SEARCH', 'STRIKE',
+  'OCTOPUS_DISCARD_HIDE', 'USE_FOOD_EFFECT', 'END_OCTOPUS_TURN',
+  'CONTINUE_LEARNING', 'END_LEARNING', 'RESOLVE_LEARNING_TOPDECK', 'RESOLVE_CARD_EFFECT',
+  'SHUFFLE_DRAW', 'SHUFFLE_PLACE',
+  'DRAW_AND_ROLL', 'RECYCLE_CURRENT', 'ROLL_DRAWN_DICE', 'SHARK_REACTIVE', 'REROLL',
+  'SHARK_VIGILANT', 'SHARK_VIGILANT_STORE_ENERGY', 'SHARK_AGILE', 'SHARK_DARING',
+  'SHARK_HUNGRY', 'SHARK_RELENTLESS', 'SHARK_OBSERVANT', 'SHARK_SKIP_OBSERVANT',
+  'SHARK_FRAUD', 'SHARK_SKIP_FRAUD', 'SHARK_HOSTILE',
+  'SHARK_ADVENTURE', 'SHARK_ADVENTURE_GAIN', 'SHARK_ADVENTURE_KEEP',
+  'SHARK_CUNNING', 'SHARK_RUTHLESS', 'PLACE_CURRENT', 'MOVE', 'SEARCH', 'STRIKE',
   'END_ACTION_PLACEMENT', 'REVEAL_ACTION', 'END_SHARK_TURN', 'STORE_ENERGY_DICE',
   'SHARK_BUY_CARD', 'SHARK_REFRESH_CARD', 'END_SHARK_ENERGY', 'RESOLVE_TRAP',
   'CONFRONTATION_CHOICE', 'CONFRONTATION_SKIP_STRATEGY', 'CONFRONTATION_STRATEGY',
@@ -878,7 +884,7 @@ export function createGame(seed) {
     rng: random.state,
     turn: 0,
     activeRole: 'octopus',
-    phase: 'octopus',
+    phase: 'setup-shark-den',
     winner: null,
     endReason: null,
     zones,
@@ -898,7 +904,7 @@ export function createGame(seed) {
       trash: [],
       played: [],
       handSize: 4,
-      actionsRemaining: 2,
+      actionsRemaining: 0,
       eatLearnedThisTurn: 0,
       market: { move: movePile, hide: hidePile, learn: learnPile, eat: eatPile },
       eatPileFoodId: `blk-food-${eatTopFood}`,
@@ -928,11 +934,12 @@ export function createGame(seed) {
         dice: [],
         active: false,
       })),
-      position: { space: DEN_SPACE_INDEXES[random.int(DEN_SPACE_INDEXES.length)], facing: 'center', incoming: null },
+      position: { space: null, facing: null, incoming: null },
       rerollsUsed: 0,
     },
     confrontation: {active:false,round:1,remaining:{octopus:['yellow','red','turquoise'],shark:['yellow','red','turquoise']},chosen:{octopus:null,shark:null},lastResult:null,pendingStrategy:null},
     pendingTrap: null,
+    pendingFraud: null,
     stagedActions: [],
     pendingGrowth: [],
     actionPlacementClosed: false,
@@ -941,7 +948,6 @@ export function createGame(seed) {
 
   // 开局手牌：Fast Learning + 3 张起始牌（规则书 p.5）。
   drawCards(state, 3, random, []);
-  startOctopusTurn(state, []);
   // 23张鲨鱼实体洗牌：4张市场、19张牌库（规则书 p.5 setup）。
   const shuffledShark = shuffleInPlace(sharkEntities.slice(), random);
   state.shark.market = shuffledShark.slice(0, 4);
@@ -958,10 +964,12 @@ export function createGame(seed) {
 // Role is a command consistency check, not caller authentication. Legacy commands
 // omit it; interruption decisions have their own role-specific validation.
 const OCTOPUS_ROLE_COMMANDS = new Set([
+  'SETUP_SHARK_DEN',
   'OCTOPUS_DRAW', 'OCTOPUS_PLAY_CARD', 'OCTOPUS_DISCARD_HIDE', 'USE_FOOD_EFFECT', 'END_OCTOPUS_TURN', 'START_SNAIL_SEARCH', 'SELECT_SNAIL_CARD', 'CONTINUE_LEARNING', 'END_LEARNING',
 ]);
 const SHARK_ROLE_COMMANDS = new Set([
   'DRAW_AND_ROLL', 'RECYCLE_CURRENT', 'ROLL_DRAWN_DICE', 'REROLL',
+  'SHARK_VIGILANT_STORE_ENERGY', 'SHARK_FRAUD', 'SHARK_SKIP_FRAUD', 'SHARK_HOSTILE',
   'SHARK_AGILE', 'SHARK_DARING', 'SHARK_HUNGRY', 'SHARK_RELENTLESS', 'SHARK_CUNNING',
   'SHARK_ADVENTURE', 'SHARK_ADVENTURE_GAIN', 'SHARK_ADVENTURE_KEEP',
   'MOVE', 'END_SHARK_TURN', 'STORE_ENERGY_DICE', 'SHARK_BUY_CARD',
@@ -988,6 +996,7 @@ export function applyCommand(state, cmd) {
   if(cmd.type==='RESOLVE_CARD_EFFECT'&&cmd.role!==undefined&&cmd.role!=='octopus')return reject(state,cmd,'只有章鱼可以执行牌效后续');
   if(state.pendingShuffle&&!['SHUFFLE_DRAW','SHUFFLE_PLACE'].includes(cmd.type))return reject(state,cmd,'必须先完成混洗');
   if(state.pendingCardEffect&&cmd.type!=='RESOLVE_CARD_EFFECT')return reject(state,cmd,'必须先完成当前牌效后续');
+  if(state.pendingFraud&&!['SHARK_FRAUD','SHARK_SKIP_FRAUD'].includes(cmd.type))return reject(state,cmd,'必须先决定是否使用欺诈');
   if(state.shark?.pendingAdventure&&!['SHARK_ADVENTURE_GAIN','SHARK_ADVENTURE_KEEP'].includes(cmd.type))return reject(state,cmd,'必须先完成冒险选择');
   if (state.pendingLearning && !['CONTINUE_LEARNING','END_LEARNING','RESOLVE_LEARNING_TOPDECK'].includes(cmd.type)) return reject(state, cmd, '必须先完成学习');
 
@@ -1020,8 +1029,26 @@ export function applyCommand(state, cmd) {
   return { state: next, events };
 }
 
+function setupSharkDen(s, cmd, events) {
+  const guard = guardPhase(s, ['setup-shark-den']);
+  if (guard) return guard;
+  if (s.activeRole !== 'octopus' || (cmd.role !== undefined && cmd.role !== 'octopus')) return '只有章鱼可以在开局放置鲨鱼';
+  const space = s.currentSpaces.find((item) => item.id === cmd.spaceId);
+  if (!space || !CURRENT_SPACE_GEOMETRY[space.index].denZoneId) return '只能选择 4 个巢穴之一放置鲨鱼';
+  s.shark.position = { space: space.index, facing: 'center', incoming: null };
+  events.push({
+    type: 'SHARK_DEN_SELECTED',
+    spaceId: space.id,
+    to: space.index,
+    message: `开局布置：章鱼将鲨鱼置于巢穴 ${CURRENT_SPACE_GEOMETRY[space.index].denZoneName}（${space.id}），朝向中央。`,
+  });
+  startOctopusTurn(s, events);
+  return null;
+}
+
 function dispatch(s, cmd, events, random) {
   switch (cmd.type) {
+    case 'SETUP_SHARK_DEN': return setupSharkDen(s, cmd, events);
     case 'CONTINUE_LEARNING': return continueLearning(s, cmd, events);
     case 'RESOLVE_LEARNING_TOPDECK': return resolveLearningTopdeck(s, cmd, events);
     case 'RESOLVE_CARD_EFFECT': return resolveCardEffect(s,cmd,events,random);
@@ -1054,6 +1081,8 @@ function dispatch(s, cmd, events, random) {
       return sharkReroll(s, cmd, events, random);
     case 'SHARK_VIGILANT':
       return sharkVigilant(s, cmd, events);
+    case 'SHARK_VIGILANT_STORE_ENERGY':
+      return sharkVigilantStoreEnergy(s, cmd, events);
     case 'SHARK_AGILE':
       return sharkAgile(s, cmd, events);
     case 'SHARK_DARING':
@@ -1064,6 +1093,8 @@ function dispatch(s, cmd, events, random) {
       return sharkRelentless(s, cmd, events, random);
     case 'SHARK_CUNNING':
       return sharkCunning(s, cmd, events);
+    case 'SHARK_HOSTILE':
+      return sharkHostile(s, cmd, events, random);
     case 'SHARK_ADVENTURE':
       return sharkAdventure(s, cmd, events);
     case 'SHARK_ADVENTURE_GAIN':
@@ -1076,6 +1107,10 @@ function dispatch(s, cmd, events, random) {
       return sharkObservant(s, cmd, events);
     case 'SHARK_SKIP_OBSERVANT':
       return skipObservant(s, cmd);
+    case 'SHARK_FRAUD':
+      return sharkFraud(s, cmd, events);
+    case 'SHARK_SKIP_FRAUD':
+      return sharkSkipFraud(s, cmd, events);
     case 'PLACE_CURRENT':
       return sharkPlaceCurrent(s, cmd, events);
     case 'MOVE':
@@ -1209,8 +1244,9 @@ function validateGains(s, gains, options) {
   }
   const eatLimit = options.eatLimit === undefined ? 1 : options.eatLimit;
   const eatenThisTurn = s.octopus.eatLearnedThisTurn;
-  const zonesUsed = new Set();
+  const zonesUsed = new Set(options.usedExchangeZones ?? []);
   const blocksUsed = new Set();
+  const excludedBlocks = new Set(options.exchangedOutBlocks ?? []);
   const pileOffsets = new Map();
   let eatCount = 0;
   for (const gain of gains) {
@@ -1230,18 +1266,23 @@ function validateGains(s, gains, options) {
         if (!food) return `场上已没有 ${FOODS[def.food].name} 食物方块可供获得`;
         const error = exchangeTargetError(s, gain.exchangeZoneId);
         if (error) return error;
-        if (zonesUsed.has(gain.exchangeZoneId)) return '两项学习不能交换同一个方块位';
+        if (zonesUsed.has(gain.exchangeZoneId)) return '同一次学习不能重复交换同一个方块位';
         zonesUsed.add(gain.exchangeZoneId);
+        const prevBlockId = blockAtZone(s, gain.exchangeZoneId)?.id;
+        if (prevBlockId) excludedBlocks.add(prevBlockId);
       }
     } else if (gain.kind === 'block') {
       if (!reserveBlockIds(s).includes(gain.blockId)) return '板边没有该方块';
       if (s.blocks[gain.blockId]?.type === 'food') return '食物方块必须随对应的进食牌一同学习，不能单独获取';
+      if (excludedBlocks.has(gain.blockId)) return '同一次学习不能立即重新获得刚换出的方块';
       if (blocksUsed.has(gain.blockId)) return '两项学习不能获取同一个备用方块';
       blocksUsed.add(gain.blockId);
       const error = exchangeTargetError(s, gain.exchangeZoneId);
       if (error) return error;
-      if (zonesUsed.has(gain.exchangeZoneId)) return '两项学习不能交换同一个方块位';
+      if (zonesUsed.has(gain.exchangeZoneId)) return '同一次学习不能重复交换同一个方块位';
       zonesUsed.add(gain.exchangeZoneId);
+      const prevBlockId = blockAtZone(s, gain.exchangeZoneId)?.id;
+      if (prevBlockId) excludedBlocks.add(prevBlockId);
     } else {
       return '学习参数不合法';
     }
@@ -1250,6 +1291,19 @@ function validateGains(s, gains, options) {
     return `每回合至多学习 ${eatLimit} 张 Eat 卡`;
   }
   return null;
+}
+
+function nextLearningContext(s, gains, context = {}) {
+  const zones = [...(context.usedExchangeZones ?? [])];
+  const blocks = [...(context.exchangedOutBlocks ?? [])];
+  for (const gain of gains) {
+    if (gain?.exchangeZoneId) {
+      if (!zones.includes(gain.exchangeZoneId)) zones.push(gain.exchangeZoneId);
+      const id = blockAtZone(s, gain.exchangeZoneId)?.id;
+      if (id && !blocks.includes(id)) blocks.push(id);
+    }
+  }
+  return { usedExchangeZones: zones, exchangedOutBlocks: blocks };
 }
 
 /** 枚举当前状态下单次可尝试的获得项（不做合法性判断，交给 validateGains）。 */
@@ -1277,15 +1331,28 @@ function candidateLearningGains(s) {
  * 不像南非鲍食物效果的 “up to 3” 可以少做，因此必须能凑满 amount 项。
  * 在克隆状态上按实际校验规则逐项推演，避免只凭数量粗略判断。
  */
-function canCompleteLearning(s, firstGains, remaining, eatLimit) {
+function canCompleteLearning(s, firstGains, remaining, eatLimit, context = {}) {
   if (remaining <= 0) return true;
   const probe = JSON.parse(JSON.stringify(s));
-  const firstError = validateGains(probe, firstGains, { max: firstGains.length + remaining, eatLimit });
+  const firstError = validateGains(probe, firstGains, { max: firstGains.length + remaining, eatLimit, ...context });
   if (firstError) return false;
+  const nextContext = nextLearningContext(probe, firstGains, context);
   applyGains(probe, firstGains, []);
   return candidateLearningGains(probe).some(gain =>
-    !validateGains(probe,[gain],{max:1,eatLimit}) &&
-    (remaining === 1 || canCompleteLearning(probe,[gain],remaining-1,eatLimit)));
+    !validateGains(probe,[gain],{max:1,eatLimit,...nextContext}) &&
+    (remaining === 1 || canCompleteLearning(probe,[gain],remaining-1,eatLimit,nextContext)));
+}
+
+function validRevealSubsets(s, cost) {
+  const hidden = hiddenZoneOptions(s);
+  const subsets = [];
+  for (let mask = 0; mask < 2 ** hidden.length; mask += 1) {
+    const selected = hidden.filter((_, i) => mask & (1 << i));
+    if (selected.reduce((n, z) => n + z.weight, 0) === cost) {
+      subsets.push(selected.map((z) => z.zoneId));
+    }
+  }
+  return subsets;
 }
 
 function learningAmount(card, reveal, s) {
@@ -1295,11 +1362,9 @@ function learningAmount(card, reveal, s) {
 
 // 每一候选都对应实际支付后的状态；不假设其他隐藏块已揭示。
 function learningPayments(s, card) {
-  const hidden=hiddenZoneOptions(s),payments=[];
-  for(let mask=0;mask<2**hidden.length;mask++) {
-    const selected=hidden.filter((_,i)=>mask&(1<<i));
-    if(selected.reduce((n,z)=>n+z.weight,0)!==card.cost)continue;
-    const probe=clone(s),reveal=selected.map(z=>z.zoneId);
+  const payments=[];
+  for(const reveal of validRevealSubsets(s,card.cost)) {
+    const probe=clone(s);
     for(const id of reveal)blockAtZone(probe,id).visibility='revealed';
     const amount=learningAmount(card,reveal,probe);
     const gains=legalLearningGains(probe,amount,card.effect.eatLimit??1);
@@ -1322,25 +1387,27 @@ function shuffleTargetOptions(s,card,reveal) {
     const candidates=hiddenZoneOptions(probe).filter(z=>z.zoneId!=='center');
     return {kind:'shuffle-central',count:card.effect.hiddenBlocks,candidates,feasible:candidates.length>=card.effect.hiddenBlocks&&Boolean(blockAtZone(probe,'center'))};
   }
+  if(card.effect.type==='shuffle') {
+    const count=card.effect.count??2;
+    const candidates=hiddenZoneOptions(probe);
+    return {kind:'shuffle-zones',count,candidates,feasible:candidates.length>=count};
+  }
   return null;
 }
 
-// O3-3/O3-4：只有支付后仍能选满目标集合的支付才能进入候选。
+// O1-1/O1-8/O3-3/O3-4：只有支付后仍能选满目标集合的支付才能进入候选。
 function shufflePayments(s,card) {
-  const hidden=hiddenZoneOptions(s),payments=[];
-  for(let mask=0;mask<2**hidden.length;mask++) {
-    const selected=hidden.filter((_,i)=>mask&(1<<i));
-    if(selected.reduce((n,z)=>n+z.weight,0)!==card.cost)continue;
-    const reveal=selected.map(z=>z.zoneId);
+  const payments=[];
+  for(const reveal of validRevealSubsets(s,card.cost)) {
     const target=shuffleTargetOptions(s,card,reveal);
     if(target?.feasible)payments.push({reveal,target});
   }
   return payments;
 }
 
-function legalLearningGains(s, remaining=1, eatLimit=1) {
-  return candidateLearningGains(s).filter(gain=>!validateGains(s,[gain],{max:1,eatLimit}) &&
-    (remaining<=1 || canCompleteLearning(s,[gain],remaining-1,eatLimit))).map(gain=>
+function legalLearningGains(s, remaining=1, eatLimit=1, context={}) {
+  return candidateLearningGains(s).filter(gain=>!validateGains(s,[gain],{max:1,eatLimit,...context}) &&
+    (remaining<=1 || canCompleteLearning(s,[gain],remaining-1,eatLimit,context))).map(gain=>
       gain.kind==='card'?{...gain,physicalId:s.octopus.market[gain.pile][0].physicalId??s.octopus.market[gain.pile][0].uid}:gain);
 }
 
@@ -1673,9 +1740,12 @@ function octopusPlayCard(s, cmd, events, random) {
       returnPhase:'octopus',effectStep:s.history.length+1,
     };
   } else if (card.effect.type === 'learn') {
+    const firstContext = nextLearningContext(s, target.gains);
     s.pendingLearning={sourcePhysicalId:entry.physicalId??entry.uid,stage:'learn',decisionRole:'octopus',
       paidCost:card.cost,revealedZoneIds:[...(cmd.reveal??[])],remaining:learningAmount(card,cmd.reveal??[],s)-1,
-      eatLimit:card.effect.eatLimit??1,optional:false,gainedCards:[],gainedBlocks:[],learningStep:s.history.length+1};
+      eatLimit:card.effect.eatLimit??1,optional:false,gainedCards:[],gainedBlocks:[],
+      usedExchangeZones:firstContext.usedExchangeZones,exchangedOutBlocks:firstContext.exchangedOutBlocks,
+      learningStep:s.history.length+1};
     recordLearningGain(s,target.gains[0]);
     applyGains(s, target.gains, events);
     finishLearningStep(s);
@@ -1802,12 +1872,19 @@ function continueLearning(s, cmd, events) {
   if (!s.pendingLearning || s.phase !== 'octopus' || s.activeRole !== 'octopus') return '当前没有待完成的学习';
   if(s.pendingLearning.stage==='topdeck')return '必须先完成学习后续选择';
   if(s.pendingLearning.learningStep!==undefined && cmd.learningStep!==s.pendingLearning.learningStep)return '陈旧的学习步骤';
-  const error = validateGains(s, [cmd.gain], {max:1,eatLimit:s.pendingLearning.eatLimit});
+  const context = {
+    usedExchangeZones: s.pendingLearning.usedExchangeZones ?? [],
+    exchangedOutBlocks: s.pendingLearning.exchangedOutBlocks ?? [],
+  };
+  const error = validateGains(s, [cmd.gain], { max: 1, eatLimit: s.pendingLearning.eatLimit, ...context });
   if (error) return error;
   if(s.pendingLearning.sourcePhysicalId) {
-    if(!legalLearningGains(s,s.pendingLearning.remaining,s.pendingLearning.eatLimit).some(g=>JSON.stringify(g)===JSON.stringify(cmd.gain)))return '学习选择已失效';
+    if(!legalLearningGains(s,s.pendingLearning.remaining,s.pendingLearning.eatLimit,context).some(g=>JSON.stringify(g)===JSON.stringify(cmd.gain)))return '学习选择已失效';
     recordLearningGain(s,cmd.gain);
   }
+  const updatedContext = nextLearningContext(s, [cmd.gain], context);
+  s.pendingLearning.usedExchangeZones = updatedContext.usedExchangeZones;
+  s.pendingLearning.exchangedOutBlocks = updatedContext.exchangedOutBlocks;
   applyGains(s, [cmd.gain], events);
   s.pendingLearning.remaining-=1;
   s.pendingLearning.learningStep=s.history.length+1;
@@ -1937,9 +2014,19 @@ function useFoodEffect(s, cmd, events, random) {
     if (!Array.isArray(cmd.gains) || cmd.gains.length > 1) return '每步只能选择一项学习';
     const gainError = validateGains(s, cmd.gains, { min: 0, max: 3, eatLimit: 1 });
     if (gainError) return gainError;
+    const firstContext = nextLearningContext(s, cmd.gains);
     applyGains(s, cmd.gains, events);
     // 南非鲍是 “up to 3”，可随时停止，因此这一步之后仍允许提前结束。
-    if (cmd.gains.length === 1) s.pendingLearning = {remaining:2,eatLimit:1,optional:true,learningStep:s.history.length+1};
+    if (cmd.gains.length === 1) {
+      s.pendingLearning = {
+        remaining: 2,
+        eatLimit: 1,
+        optional: true,
+        usedExchangeZones: firstContext.usedExchangeZones,
+        exchangedOutBlocks: firstContext.exchangedOutBlocks,
+        learningStep: s.history.length + 1,
+      };
+    }
   }
 
   s.octopus.usedFoodEffects.push(food);
@@ -1967,6 +2054,30 @@ function consumePlacementDie(s, id) {
   s.shark.pool = s.shark.pool.filter(d => d.id !== id);
   const card = s.shark.cards.find(c => c.cardId === 'vigilant' && c.savedDie?.id === id && s.turn > c.savedTurn);
   if (card) card.savedDie = null;
+}
+
+function sharkVigilantStoreEnergy(s, cmd, events) {
+  if (s.activeRole !== 'shark' || (cmd.role !== undefined && cmd.role !== 'shark')) return '只有鲨鱼可以将警惕保存的骰子移入储能区';
+  if (s.pendingTrap || s.pendingFraud || s.confrontation?.active || s.shark.pendingAdventure) return '当前有待解决事项，不能将警惕骰移入储能区';
+  if (!['shark-actions', 'shark-energy'].includes(s.phase)) return '当前阶段不能将警惕保存的骰子移入储能区';
+  if (s.phase === 'shark-actions' && s.stagedActions?.length) return '必须先揭示已放置的行动骰';
+  if (s.phase === 'shark-energy' && (s.shark.energySpent > 0 || s.shark.energyPurchased > 0 || s.shark.marketRefreshUsed)) return '开始购买或刷新市场后不能再将警惕骰移入储能区';
+  if (s.shark.storedEnergy.length >= ENERGY_SLOTS) return '储能区已满，没有空位';
+  const card = s.shark.cards.find(c => c.id === cmd.cardId && c.cardId === 'vigilant' && c.savedDie && Number.isInteger(c.savedTurn) && s.turn > c.savedTurn);
+  if (!card) return '没有可移入储能区的警惕保存骰';
+  if (cmd.dieId !== undefined && cmd.dieId !== card.savedDie.id) return '指定骰子与警惕保存骰不匹配';
+  const die = card.savedDie;
+  card.savedDie = null;
+  s.shark.storedEnergy.push({ id: die.id, color: die.color, value: die.value });
+  if (s.phase === 'shark-energy') s.shark.energyBonus = energyBonusFor(s);
+  events.push({
+    type: 'VIGILANT_ENERGY_STORED',
+    cardId: card.id,
+    die: clone(die),
+    phase: s.phase,
+    message: `将警惕保存的 ${DIE_COLOR_NAMES[die.color]} ${die.value} 移入储能区。`,
+  });
+  return null;
 }
 
 
@@ -2014,34 +2125,23 @@ function sharkCunning(s, cmd, events) {
 }
 
 function takeSharkSupplyDice(s, card) {
-  if (!sharkSupplyEnough(s, card)) return null;
   const added = [];
-  for (const color of card.dice) {
+  for (const color of card?.dice ?? []) {
     const index = s.shark.supply.findIndex(die => die.color === color);
-    added.push(s.shark.supply.splice(index, 1)[0]);
+    if (index !== -1) added.push(s.shark.supply.splice(index, 1)[0]);
   }
   return added;
 }
 
-// 待使用牌在首次按其自身时点使用时才从 supply 获骰；正常购买牌没有 available 标记。
-function activateAvailableCard(s, card, events) {
+// 待使用牌仅保留一次性的牌面效果，不再发放牌面骰（B6-1）。
+function activateAvailableCard(s, card) {
   if (!card?.available) return null;
-  if (!sharkSupplyEnough(s, card)) return '待使用牌获骰的骰子供应不足';
-  const added = takeSharkSupplyDice(s, card);
-  s.shark.bag.push(...added);
-  card.diceGranted = true;
   card.available = false;
-  events.push({
-    type: 'AVAILABLE_CARD_ACTIVATED',
-    cardId: card.id,
-    dice: added.map(die => ({ ...die })),
-    message: `待使用牌 ${card.name} 开始使用：从供应取 ${added.length} 颗骰。`,
-  });
   return null;
 }
 
-function canOfferCard(s, card) {
-  return !card?.available || sharkSupplyEnough(s, card);
+function canOfferCard() {
+  return true;
 }
 
 function sharkAdventure(s, cmd, events) {
@@ -2054,7 +2154,7 @@ function sharkAdventure(s, cmd, events) {
   if (!s.shark.deck.length) return '鲨鱼牌库为空，不能使用冒险';
   card.used = true;
   const drawn = s.shark.deck.shift();
-  const canGainDice = sharkSupplyEnough(s, drawn);
+  const canGainDice = true;
   s.shark.pendingAdventure = {
     sourceCardId: card.id,
     card: clone(drawn),
@@ -2066,7 +2166,7 @@ function sharkAdventure(s, cmd, events) {
     cardId: drawn.id,
     sourceCardId: card.id,
     canGainDice,
-    message: `冒险抽到 ${drawn.name}；选择拿骰或留作待使用${canGainDice ? '' : '（当前供应不足，只能留牌）'}。`,
+    message: `冒险抽到 ${drawn.name}；选择拿骰或留作待使用。`,
   });
   return null;
 }
@@ -2085,7 +2185,6 @@ function sharkAdventureGain(s, cmd, events) {
   const stale = adventurePendingError(s, cmd);
   if (stale) return stale;
   const pending = s.shark.pendingAdventure;
-  if (!sharkSupplyEnough(s, pending.card)) return '骰子供应不足，不能选择拿骰';
   const added = takeSharkSupplyDice(s, pending.card);
   s.shark.bag.push(...added);
   s.shark.discard.push(pending.card);
@@ -2094,7 +2193,9 @@ function sharkAdventureGain(s, cmd, events) {
     type: 'ADVENTURE_DICE_TAKEN',
     cardId: pending.card.id,
     dice: added.map(die => ({ ...die })),
-    message: `冒险选择拿骰：${pending.card.name} 进公开弃牌堆，获得 ${added.length} 颗骰。`,
+    message: added.length
+      ? `冒险选择拿骰：${pending.card.name} 进公开弃牌堆，获得 ${added.length} 颗骰。`
+      : `冒险选择拿骰：${pending.card.name} 进公开弃牌堆（供应已无对应颜色骰，获得 0 颗骰）。`,
   });
   return null;
 }
@@ -2111,7 +2212,7 @@ function sharkAdventureKeep(s, cmd, events) {
   events.push({
     type: 'ADVENTURE_CARD_KEPT',
     cardId: pending.card.id,
-    message: `冒险选择留牌：${pending.card.name} 进入公开待使用区，本次不拿骰。`,
+    message: `冒险选择留牌：${pending.card.name} 进入公开待使用区（仅保留牌面效果，不拿骰）。`,
   });
   return null;
 }
@@ -2120,16 +2221,14 @@ function sharkHungry(s, cmd, events, random) {
   if (s.activeRole !== 'shark' || s.phase !== 'shark-move' || !s.shark.drawWindow || s.pendingTrap || s.confrontation?.active) return '当前不能使用 Hungry';
   const card = s.shark.cards.find(c => c.id === cmd.cardId && c.cardId === 'hungry' && !c.used);
   if (!card) return 'Hungry 的牌不可用';
-  if (card.available && !sharkSupplyEnough(s, card)) return '待使用牌获骰的骰子供应不足';
-  // 留牌饥饿的牌面骰会先进入 bag；因此空袋分支只在非 available 牌时适用，且须在激活前校验，避免激活后才发现参数非法。
-  const needsRecycle = !s.shark.bag.length && !card.available;
+  const needsRecycle = !s.shark.bag.length;
   let recycled = null;
   if (needsRecycle) {
     const space = s.currentSpaces.find(item => item.id === cmd.spaceId && item.value !== null);
     if (!space) return '骰袋为空：请选择一颗场上的水流骰';
     recycled = space;
   } else if (cmd.spaceId !== undefined) return '骰袋不为空，不能回收水流骰';
-  const activated = activateAvailableCard(s, card, events); if (activated) return activated;
+  const activated = activateAvailableCard(s, card); if (activated) return activated;
   if (recycled) {
     const die = recycled.die;
     recycled.die = null;
@@ -2243,9 +2342,10 @@ function rerollsAllowed(s) {
 }
 
 function sharkReroll(s, cmd, events, random) {
+  if (s.activeRole !== 'shark' || (cmd.role !== undefined && cmd.role !== 'shark')) return '只有鲨鱼可以重掷';
   const allowed = rerollsAllowed(s);
   if (allowed === 0) return '成长轨尚未解锁重掷';
-  if (!['shark-draw', 'shark-move', 'shark-actions'].includes(s.phase)) return '当前阶段不能重掷';
+  if (s.phase !== 'shark-move' || !s.shark.drawWindow || s.pendingTrap || s.pendingFraud || s.confrontation?.active) return '只能在掷骰后、放置或移动前的重掷窗口内重掷';
   const remaining = allowed - s.shark.rerollsUsed;
   if (remaining <= 0) return '本回合重掷次数已用完';
   const dieIds = Array.isArray(cmd.dieIds) ? cmd.dieIds : [];
@@ -2276,6 +2376,7 @@ function sharkPlaceCurrent(s, cmd, events) {
   if (die.color !== 'current') return '只有蓝色水流骰可以放置为水流';
   const space = s.currentSpaces.find((item) => item.id === cmd.spaceId);
   if (!space) return '没有该水流格';
+  if (space.index === s.shark.position.space) return '不能在鲨鱼当前所在的水流格放置水流骰';
   if (space.value !== null) return '该水流格已有骰子';
   s.shark.drawWindow = false;
   space.value = die.value;
@@ -2298,10 +2399,9 @@ function legalMovementPaths(s) {
   const currents=Object.fromEntries(s.currentSpaces.map(space=>[space.id,space.value]));
   let turns=DAY_V15_TURNS;
   if (position.reversed && position.incoming !== null) {
-    const ports=DAY_V15_PORTS[geometry.id], incoming=ports.find(p=>p.id===position.incoming);
-    if (!incoming?.vector) return {moves:[],fallback:[]};
-    const allowed=ports.filter(p=>p.vector && p.vector.x*incoming.vector.x+p.vector.y*incoming.vector.y > -1+1e-10).map(p=>p.id);
-    turns={...turns,[geometry.id]:{...turns[geometry.id],[position.incoming]:allowed}};
+    const incoming=DAY_V15_PORTS[geometry.id]?.find(p=>p.id===position.incoming);
+    if (!incoming) return {moves:[],fallback:[]};
+    turns={...turns,[geometry.id]:{...turns[geometry.id],[position.incoming]:[incoming.id]}};
   }
   return enumeratePortMoves(
     {spaces:CURRENT_SPACE_GEOMETRY.map(space=>space.id),ports:DAY_V15_PORTS,turns},
@@ -2309,8 +2409,7 @@ function legalMovementPaths(s) {
   );
 }
 
-// Compose two ordinary port moves, retaining the incoming direction at the
-// intermediate empty space. Two current segments have unresolved rules.
+// Swift：在两个正常移动阶段之间经过中间空水流格（B6-4 / 2B-2）；两段水流各自在 legalMovementPaths 内严格递减，跨段无需继续递减。
 function swiftMovementPaths(s, available) {
   const result=[];
   const currentValue=id=>s.currentSpaces.find(x=>x.id===id)?.value ?? null;
@@ -2320,9 +2419,6 @@ function swiftMovementPaths(s, available) {
       if (second.spaces.some(id=>id===`cur-${s.shark.position.space}` || first.spaces.includes(id))) continue;
       const firstCurrents=first.spaces.filter(id=>currentValue(id)!==null);
       const secondCurrents=second.spaces.filter(id=>currentValue(id)!==null);
-      // 整步跨过的所有水流必须严格递减；两段各自的合法已在 legalMovementPaths 内保证。
-      if (firstCurrents.length && secondCurrents.length
-        && !(currentValue(firstCurrents[firstCurrents.length-1])>currentValue(secondCurrents[0]))) continue;
       const skipped=[...firstCurrents,...secondCurrents];
       result.push({destination:second.destination,path:[...first.path,...second.path],
         spaces:[...first.spaces,...second.spaces],incoming:second.incoming,skipped});
@@ -2384,7 +2480,7 @@ function sharkMove(s, cmd, events) {
 }
 
 function sharkAdjacentZones(s) {
-  return CURRENT_SPACE_GEOMETRY[s.shark.position.space].adjacentZones;
+  return CURRENT_SPACE_GEOMETRY[s.shark.position.space]?.adjacentZones ?? [];
 }
 
 function zoneInRange(s, zoneId) {
@@ -2448,26 +2544,46 @@ function resolveSearch(s, die, zone, block, events) {
       zoneId: zone.id,
       message: `搜索到章鱼：现在知道它在 ${zone.id}；搜索不产生对峙。`,
     });
-    triggerFraudOnOctopusSearch(s, zone, block, events);
+    offerFraudOnOctopusSearch(s, zone, block, events);
   }
   return null;
 }
 
-// S2-2 欺诈：只在“搜索揭示章鱼”时自动触发；中央无方块或章鱼已在中央时无交换对象。
-function triggerFraudOnOctopusSearch(s, zone, block, events) {
+// S2-2 欺诈：搜索揭示不在中央的章鱼时提供可选发动窗口（B6-3）。
+function offerFraudOnOctopusSearch(s, zone, block, events) {
   if (block.type !== 'octopus') return;
   const center = findZone(s, 'center');
   if (!center || !center.blockId || center.blockId === block.id) return;
-  const card = s.shark.cards.find((item) => item.cardId === 'fraud' && !item.used);
-  if (!card) return;
-  const activated = activateAvailableCard(s, card, events);
-  if (activated) {
-    events.push({ type: 'ADVENTURE_CARD_BLOCKED', cardId: card.id, reason: activated, message: `待使用欺诈未能激活：${activated}` });
-    return;
+  const fraudCards = s.shark.cards.filter((item) => item.cardId === 'fraud' && !item.used && canOfferCard(s, item));
+  if (!fraudCards.length) return;
+  s.pendingFraud = { searchZoneId: zone.id };
+  if (s.phase !== 'gameover') s.phase = 'fraud';
+  events.push({
+    type: 'FRAUD_OFFERED',
+    zoneId: zone.id,
+    message: `搜索在 ${zone.id} 揭示章鱼：可选择使用「欺诈」将其与中央区域方块交换，或放弃。`,
+  });
+}
+
+function sharkFraud(s, cmd, events) {
+  const guard = guardPhase(s, ['fraud']);
+  if (guard) return guard;
+  if (s.activeRole !== 'shark' || (cmd.role !== undefined && cmd.role !== 'shark')) return '只有鲨鱼可以使用欺诈';
+  if (!s.pendingFraud) return '当前没有待处理的欺诈选择';
+  const card = s.shark.cards.find((item) => item.id === cmd.cardId && item.cardId === 'fraud' && !item.used);
+  if (!card) return '欺诈牌不可用';
+  const zone = findZone(s, s.pendingFraud.searchZoneId);
+  const center = findZone(s, 'center');
+  const block = zone?.blockId ? s.blocks[zone.blockId] : null;
+  if (!zone || !center || !center.blockId || !block || block.type !== 'octopus' || center.blockId === block.id) {
+    return '当前不满足欺诈交换条件';
   }
+  const activated = activateAvailableCard(s, card);
+  if (activated) return activated;
   const centerBlockId = center.blockId;
   swapBlocks(s, zone.id, 'center');
   card.used = true;
+  s.pendingFraud = null;
   events.push({
     type: 'SHARK_CARD_USED',
     cardId: card.id,
@@ -2475,13 +2591,31 @@ function triggerFraudOnOctopusSearch(s, zone, block, events) {
     octopusZone: 'center',
     searchZone: zone.id,
     centralBlockId: centerBlockId,
-    message: `使用欺诈：搜索揭示章鱼，将其与中央区域方块交换。`,
+    message: '使用欺诈：搜索揭示章鱼，将其与中央区域方块交换。',
   });
   events.push({
     type: 'BLOCKS_SWAPPED',
     zones: [zone.id, 'center'],
     message: `欺诈交换 ${zone.id} 与中央区域的方块。`,
   });
+  resumeStagedActions(s, events);
+  return null;
+}
+
+function sharkSkipFraud(s, cmd, events) {
+  const guard = guardPhase(s, ['fraud']);
+  if (guard) return guard;
+  if (s.activeRole !== 'shark' || (cmd.role !== undefined && cmd.role !== 'shark')) return '只有鲨鱼可以放弃欺诈';
+  if (!s.pendingFraud) return '当前没有待处理的欺诈选择';
+  const zoneId = s.pendingFraud.searchZoneId;
+  s.pendingFraud = null;
+  events.push({
+    type: 'FRAUD_SKIPPED',
+    zoneId,
+    message: '鲨鱼放弃使用欺诈。',
+  });
+  resumeStagedActions(s, events);
+  return null;
 }
 
 function sharkStrike(s, cmd, events) {
@@ -2604,6 +2738,14 @@ function endActionPlacement(s, cmd, events) {
   return null;
 }
 
+function isStagedActionValid(s, action) {
+  const zone = findZone(s, action?.zoneId);
+  const block = zone?.blockId ? s.blocks[zone.blockId] : null;
+  if (!block || !zoneInRange(s, zone.id)) return false;
+  const kind = action.type ?? (action.die?.color === 'strike' ? 'STRIKE' : 'SEARCH');
+  return kind === 'SEARCH' ? block.visibility === 'hidden' : canStrikeBlock(block);
+}
+
 function revealAction(s, cmd, events) {
   const guard = guardPhase(s, ['shark-reveal']);
   if (guard) return guard;
@@ -2612,11 +2754,12 @@ function revealAction(s, cmd, events) {
   if (index < 0) return '没有该待揭示骰子';
   const action = s.stagedActions.splice(index, 1)[0];
   const zone = findZone(s, action.zoneId);
-  const block = zone?.blockId && s.blocks[zone.blockId];
-  if (!block || !zoneInRange(s, zone.id)) {
+  const block = zone?.blockId ? s.blocks[zone.blockId] : null;
+  const kind = action.type ?? (action.die?.color === 'strike' ? 'STRIKE' : 'SEARCH');
+  if (!isStagedActionValid(s, action)) {
     s.shark.bag.push(action.die);
     events.push({type:'ACTION_DIE_RETURNED',zoneId:action.zoneId,dieId:action.die.id,message:'目标不再有效，骰子回袋。'});
-  } else if (action.type === 'SEARCH') resolveSearch(s, action.die, zone, block, events);
+  } else if (kind === 'SEARCH') resolveSearch(s, action.die, zone, block, events);
   else resolveStrike(s, action.die, zone, block, events);
   if (s.phase === 'shark-reveal' && !s.stagedActions.length) {
     s.phase = 'shark-actions';
@@ -2629,10 +2772,10 @@ function resumeStagedActions(s, events) {
   if (s.phase === 'gameover') return;
   const remaining = [];
   for (const action of s.stagedActions || []) {
-    if (zoneInRange(s, action.zoneId)) remaining.push(action);
+    if (isStagedActionValid(s, action)) remaining.push(action);
     else {
       s.shark.bag.push(action.die);
-      events.push({type:'ACTION_DIE_RETURNED',zoneId:action.zoneId,dieId:action.die.id,message:'鲨鱼已不相邻，骰子回袋。'});
+      events.push({type:'ACTION_DIE_RETURNED',zoneId:action.zoneId,dieId:action.die.id,message:'目标不再有效，骰子回袋。'});
     }
   }
   s.stagedActions = remaining;
@@ -2768,7 +2911,7 @@ function sharkSupplyEnough(s, card) {
   return Object.entries(need).every(([color,count])=>s.shark.supply.filter(d=>d.color===color).length>=count);
 }
 function sharkCardBuyable(s, card) {
-  return sharkCardPurchasable(card)&&sharkSupplyEnough(s,card);
+  return sharkCardPurchasable(card);
 }
 
 function chooseCombinations(items, count) {
@@ -2790,9 +2933,10 @@ function chooseCombinations(items, count) {
 }
 
 function affordableSharkCards(s) {
-  if (s.shark.storedEnergy.length === 0) return [];
   const remaining = energyBudget(s) - s.shark.energySpent;
-  return s.shark.market.filter((card) => sharkCardBuyable(s,card) && card.cost <= remaining);
+  return s.shark.market.filter(
+    (card) => sharkCardBuyable(s, card) && card.cost <= remaining && (card.cost === 0 || s.shark.storedEnergy.length > 0),
+  );
 }
 
 function energyBlockedReason(s) {
@@ -2806,29 +2950,40 @@ function energyBlockedReason(s) {
   return null;
 }
 
-// S3-3 敌视：购买后立即随机翻出一张剩余章鱼对峙牌并废弃，再废弃同色鲨鱼对峙牌。
-// 随机只经 state.rng；没有剩余章鱼牌或对应鲨鱼牌时不虚构实体。
-function resolveHostilePurchase(s, card, events, random) {
+const SHARK_TURN_HOSTILE_PHASES = [
+  'shark-draw',
+  'shark-draw-recycle',
+  'shark-pre-roll',
+  'shark-move',
+  'shark-actions',
+  'shark-reveal',
+  'shark-energy-store-choice',
+  'shark-energy',
+];
+
+function canActivateHostile(s) {
+  if (!s || s.phase === 'gameover' || s.activeRole !== 'shark') return false;
+  if (!SHARK_TURN_HOSTILE_PHASES.includes(s.phase)) return false;
+  if (s.pendingTrap || s.pendingFraud || s.confrontation?.active || s.shark?.pendingAdventure || s.pendingShuffle) return false;
   const remaining = s.confrontation?.remaining;
-  if (!remaining || !Array.isArray(remaining.octopus) || !remaining.octopus.length) {
-    card.used = true;
-    events.push({
-      type: 'HOSTILE_NO_EFFECT',
-      cardId: card.id,
-      message: '敌视：没有剩余章鱼对峙牌，无效果。',
-    });
-    return;
+  if (!remaining || !Array.isArray(remaining.octopus) || !remaining.octopus.length) return false;
+  if (isLastMatchingConfrontationPair(s)) return false;
+  return true;
+}
+
+// S3-3 敌视：主动在鲨鱼回合内任意时机发动，随机翻出并废弃一张剩余章鱼对峙牌及同色鲨鱼对峙牌（B6-2）。
+function sharkHostile(s, cmd, events, random) {
+  if (s.activeRole !== 'shark' || (cmd.role !== undefined && cmd.role !== 'shark')) return '只有鲨鱼可以使用敌视';
+  if (!SHARK_TURN_HOSTILE_PHASES.includes(s.phase) || s.pendingTrap || s.pendingFraud || s.confrontation?.active || s.shark.pendingAdventure || s.pendingShuffle) {
+    return '当前不能使用敌视';
   }
-  if (isLastMatchingConfrontationPair(s)) {
-    card.used = true;
-    events.push({
-      type: 'HOSTILE_NO_EFFECT',
-      cardId: card.id,
-      reason: 'last-pair-protected',
-      message: '敌视：仅剩最后 1 对同色对峙牌，禁用敌意移除效果（保留最后 1 对）。',
-    });
-    return;
-  }
+  const card = s.shark.cards.find((c) => c.id === cmd.cardId && c.cardId === 'hostile' && !c.used);
+  if (!card) return '敌视牌不可用';
+  const remaining = s.confrontation?.remaining;
+  if (!remaining || !Array.isArray(remaining.octopus) || !remaining.octopus.length) return '没有剩余章鱼对峙牌，不能使用敌视';
+  if (isLastMatchingConfrontationPair(s)) return '仅剩最后 1 对同色对峙牌，禁用敌视效果';
+  const activated = activateAvailableCard(s, card);
+  if (activated) return activated;
   const revealed = shuffleInPlace([...remaining.octopus], random)[0];
   remaining.octopus = remaining.octopus.filter((color) => color !== revealed);
   const sharkHadMatch = remaining.shark.includes(revealed);
@@ -2842,33 +2997,28 @@ function resolveHostilePurchase(s, card, events, random) {
     sharkTrashed: sharkHadMatch,
     message: `敌视：随机翻出并废弃章鱼${revealed}对峙牌${sharkHadMatch ? `，并废弃对应鲨鱼${revealed}对峙牌` : '；对应鲨鱼对峙牌已不存在'}。`,
   });
+  return null;
 }
 
-function sharkBuyCard(s, cmd, events, random) {
+function sharkBuyCard(s, cmd, events) {
   const guard = guardPhase(s, ['shark-energy']);
   if (guard) return guard;
-  if (s.shark.storedEnergy.length === 0) return '没有储能骰，购买后无法结算饥饿';
+  if (s.shark.pendingAdventure) return '请先完成当前的冒险选择';
   const index = s.shark.market.findIndex((card) => card.id === cmd.marketCardId);
   if (index < 0) return '市场中没有该鲨鱼牌';
   const card = s.shark.market[index];
   if (!sharkCardPurchasable(card)) return '该鲨鱼牌的数据尚未录入，不能购买';
-  if (!sharkSupplyEnough(s, card)) return '骰子供应中没有足够的骰子，不能购买该牌';
+  if (card.cost > 0 && s.shark.storedEnergy.length === 0) return '没有储能骰，不能购买非 0 费牌';
   if (card.cost > energyBudget(s) - s.shark.energySpent) return '储能点数不足以购买该牌';
 
-  // 固定事务顺序：校验支付 → 取实体与供应骰 → 加牌/骰 → 立即效果 → 从 deck 补市场。
+  // 固定事务顺序：校验支付 → 取可得供应骰（0..N）→ 加牌/骰 → 从 deck 补市场。
   s.shark.market.splice(index, 1);
-  const addedDice = [];
-  for (const color of card.dice) {
-    const supplyIndex=s.shark.supply.findIndex(die=>die.color===color);
-    if(supplyIndex<0)return '骰子供应中没有足够的骰子，不能购买该牌';
-    addedDice.push(s.shark.supply.splice(supplyIndex,1)[0]);
-  }
+  const addedDice = takeSharkSupplyDice(s, card);
   const purchased = { ...clone(card), used: false };
   s.shark.cards.push(purchased);
   s.shark.bag.push(...addedDice);
   s.shark.energySpent += card.cost;
   s.shark.energyPurchased += 1;
-  if (s.shark.marketRefreshMustBuy) s.shark.marketRefreshMustBuy = false;
   events.push({
     type: 'SHARK_CARD_BOUGHT',
     cardId: card.id,
@@ -2876,7 +3026,6 @@ function sharkBuyCard(s, cmd, events, random) {
     dice: addedDice.map((die) => ({ ...die })),
     message: `购买 ${card.name}（费用 ${card.cost}），${addedDice.length ? `新增 ${addedDice.length} 颗骰` : '未新增骰子'}。`,
   });
-  if (purchased.cardId === 'hostile') resolveHostilePurchase(s, purchased, events, random);
   if (s.shark.deck.length > 0) {
     s.shark.market.push(s.shark.deck.shift());
     events.push({ type: 'SHARK_MARKET_REFILLED', message: '鲨鱼牌列已从牌库补充。' });
@@ -2887,6 +3036,7 @@ function sharkBuyCard(s, cmd, events, random) {
 function sharkRefreshCard(s, cmd, events) {
   const guard = guardPhase(s, ['shark-energy']);
   if (guard) return guard;
+  if (s.shark.pendingAdventure) return '请先完成当前的冒险选择';
   if (s.shark.marketRefreshUsed) return '本次 ENERGY 阶段已经换过牌';
   if (s.shark.deck.length === 0) return '鲨鱼牌库没有可补充的牌';
   const cardIndex = s.shark.market.findIndex((card) => card.id === cmd.marketCardId);
@@ -2896,31 +3046,17 @@ function sharkRefreshCard(s, cmd, events) {
   if (die.value <= 1) return '换牌会使该骰低于 1 点';
   if (energyBudget(s) - 1 < s.shark.energySpent) return '剩余储能不足以支付换牌点数';
 
-  const affordable = affordableSharkCards(s);
-  if (affordable.length === 1 && affordable[0].id === cmd.marketCardId) {
-    return '不能弃掉唯一买得起的牌';
-  }
-  const remainingAfterRefresh = energyBudget(s) - s.shark.energySpent - 1;
-  const otherAffordable = s.shark.market.some((candidate) =>
-    candidate.id !== cmd.marketCardId
-      && sharkCardBuyable(s,candidate)
-      && candidate.cost <= remainingAfterRefresh,
-  );
-  if (!otherAffordable) {
-    return '无法依据公开市场保证换牌后仍可购买，不能换牌';
-  }
   die.value -= 1;
   const replaced = s.shark.market[cardIndex];
   s.shark.discard.push(replaced);
   s.shark.market[cardIndex] = s.shark.deck.shift();
   s.shark.marketRefreshUsed = true;
-  s.shark.marketRefreshMustBuy = true;
   events.push({
     type: 'SHARK_MARKET_CARD_REPLACED',
     discardedCardId: replaced.id,
     energyDieId: die.id,
     remainingEnergy: energyBudget(s) - s.shark.energySpent,
-    message: `降低储能骰 1 点并替换市场牌 ${replaced.name}；之后必须至少购买 1 张鲨鱼牌。`,
+    message: `降低储能骰 1 点并替换市场牌 ${replaced.name}。`,
   });
   return null;
 }
@@ -2928,7 +3064,7 @@ function sharkRefreshCard(s, cmd, events) {
 function sharkEndEnergy(s, cmd, events) {
   const guard = guardPhase(s, ['shark-energy']);
   if (guard) return guard;
-  if (s.shark.marketRefreshMustBuy) return '换牌后必须至少购买 1 张鲨鱼牌';
+  if (s.shark.pendingAdventure) return '请先完成当前的冒险选择';
 
   // 只有真正花费储能点数才需要把 1 颗骰放入饥饿轨（规则书 p.16）；0 费牌不算花费。
   if (s.shark.energyPurchased > 0 && s.shark.energySpent > 0) {
@@ -2994,6 +3130,14 @@ function sharkObservant(s, cmd, events) {
   return null;
 }
 
+function moveSharkDenCandidates(s) {
+  const otherDens = s.currentSpaces.filter(
+    (space) => CURRENT_SPACE_GEOMETRY[space.index].denZoneId && space.index !== s.shark.position.space,
+  );
+  const freeOtherDens = otherDens.filter((den) => den.value === null);
+  return freeOtherDens.length > 0 ? freeOtherDens : otherDens;
+}
+
 function resolveTrap(s, cmd, events) {
   const guard = guardPhase(s, ['trap']);
   if (guard) return guard;
@@ -3003,11 +3147,12 @@ function resolveTrap(s, cmd, events) {
   const trap = s.pendingTrap;
   if (!trap) return '没有待结算的陷阱';
   const choice = cmd.choice && typeof cmd.choice === 'object' ? cmd.choice : {};
-  const freeDens = s.currentSpaces.filter((space) => CURRENT_SPACE_GEOMETRY[space.index].denZoneId);
 
   if (trap.type === 'hide-2') {
+    if (choice.zoneIds !== undefined && !Array.isArray(choice.zoneIds)) return 'hide-2 需要区域数组参数';
     const zoneIds = Array.isArray(choice.zoneIds) ? choice.zoneIds : [];
     if (zoneIds.length > 2) return '至多隐藏 2 个方块';
+    if (new Set(zoneIds).size !== zoneIds.length) return '不能重复选择同一个区域';
     if (zoneIds.includes(trap.zoneId)) return '该陷阱方块不能被此效果隐藏';
     for (const zoneId of zoneIds) {
       const block = blockAtZone(s, zoneId);
@@ -3037,6 +3182,7 @@ function resolveTrap(s, cmd, events) {
     }
   } else if (trap.type === 'discard-2-currents') {
     const occupied = s.currentSpaces.filter((space) => space.value !== null);
+    if (choice.spaceIds !== undefined && !Array.isArray(choice.spaceIds)) return 'discard-2-currents 需要水流格数组参数';
     const spaceIds = Array.isArray(choice.spaceIds) ? choice.spaceIds : [];
     if (occupied.length > 0 && spaceIds.length < 1) return '场上存在水流骰时，至少弃 1 个水流';
     if (spaceIds.length > 2) return '至多弃 2 个水流';
@@ -3062,8 +3208,10 @@ function resolveTrap(s, cmd, events) {
     const space = s.currentSpaces.find((item) => item.id === choice.spaceId);
     if (!space) return '需要选择一个巢穴水流格';
     if (!CURRENT_SPACE_GEOMETRY[space.index].denZoneId) return '只能移动到巢穴格';
-    if (space.value !== null && freeDens.some(den => den.value === null)) return '存在空巢穴，不能选择有水流骰的巢穴';
-    // 规则书 p.11：四个巢穴都被水流骰占据时，移除其中一个并把这颗骰放回骰袋。
+    if (space.index === s.shark.position.space) return '不能选择鲨鱼当前所在的巢穴';
+    const denCandidates = moveSharkDenCandidates(s);
+    if (!denCandidates.some((den) => den.id === space.id)) return '存在其它空巢穴，不能选择有水流骰的巢穴';
+    // 规则书 p.11：其余巢穴都被水流骰占据时，移除其中一个并把这颗骰放回骰袋。
     if (space.value !== null) {
       s.shark.bag.push(space.die);
       space.die = null;
@@ -3071,13 +3219,14 @@ function resolveTrap(s, cmd, events) {
       events.push({
         type: 'CURRENT_RETURNED',
         spaceId: space.id,
-        message: `巢穴格被水流骰占据：${space.id} 的骰子放回骰袋。`,
+        message: `其余巢穴格均被水流骰占据：${space.id} 的骰子放回骰袋。`,
       });
     }
     const from = s.shark.position.space;
     s.shark.position.space = space.index;
     s.shark.position.facing = 'center';
     s.shark.position.incoming = null;
+    s.shark.position.reversed = false;
     events.push({
       type: 'SHARK_MOVED_TO_DEN',
       from,
@@ -3086,10 +3235,6 @@ function resolveTrap(s, cmd, events) {
     });
   } else {
     return '未知陷阱类型';
-  }
-
-  if (freeDens.length === 0 && trap.type !== 'move-shark-to-den') {
-    // 仅为可读性保留：其它陷阱与巢穴无关。
   }
 
   events.push({
@@ -3145,6 +3290,18 @@ function confrontationChoice(s, cmd, events) {
   if (winner === 'shark') {
     endGame(s, 'shark', 'confrontation', events);
   } else {
+    // B2-1：非同色逃脱先将本次打击骰放上饥饿轨；若放满（7 颗）则立即判章鱼赢并跳过生存策略。
+    const die = confrontation.die;
+    confrontation.die = null;
+    const over = die ? placeHungerDie(s, die, events) : false;
+    if (over) {
+      confrontation.remaining.octopus = confrontation.remaining.octopus.filter((item) => item !== octopusColor);
+      confrontation.remaining.shark = confrontation.remaining.shark.filter((item) => item !== octopusColor);
+      confrontation.round += 1;
+      confrontation.chosen = { octopus: null, shark: null };
+      events.push({ type: 'CONFRONTATION_STRATEGY_SKIPPED', reason: 'hunger-full', message: '饥饿轨已满，跳过生存策略。' });
+      return null;
+    }
     confrontation.pendingStrategy = { color: octopusColor, stage: 'execute' };
     s.phase = 'confrontation-strategy';
   }
@@ -3208,7 +3365,7 @@ function shufflePlace(s,cmd,events) {
   return null;
 }
 
-// 生存策略结算收尾：移除该颜色的双方对峙牌、把打击骰放入饥饿轨、继续鲨鱼行动。
+// 生存策略结算收尾：移除该颜色的双方对峙牌、清理残余打击骰（如构造态直接进策略阶段时）、继续鲨鱼行动。
 function finalizeConfrontationStrategy(s, events) {
   const confrontation = s.confrontation;
   const color = confrontation.pendingStrategy.color;
@@ -3217,12 +3374,16 @@ function finalizeConfrontationStrategy(s, events) {
   confrontation.pendingStrategy = null;
   confrontation.round += 1;
   confrontation.chosen = { octopus: null, shark: null };
-  events.push({ type: 'CONFRONTATION_STRATEGY_RESOLVED', message: '双方移除该颜色的对峙牌；本次打击骰进入饥饿轨。' });
-
   const die = confrontation.die;
   confrontation.die = null;
-  const over = placeHungerDie(s, die, events);
-  if (over) return null;
+  events.push({
+    type: 'CONFRONTATION_STRATEGY_RESOLVED',
+    message: die ? '双方移除该颜色的对峙牌；本次打击骰进入饥饿轨。' : '双方移除该颜色的对峙牌。',
+  });
+  if (die) {
+    const over = placeHungerDie(s, die, events);
+    if (over) return null;
+  }
   resumeStagedActions(s, events);
   return null;
 }
@@ -3285,17 +3446,18 @@ function confrontationStrategy(s, cmd, events, random) {
     const space = s.currentSpaces.find((item) => item.id === cmd.spaceId);
     if (!space) return '需要选择一个巢穴水流格';
     if (!CURRENT_SPACE_GEOMETRY[space.index].denZoneId) return '扼制鲨鱼只能把鲨鱼移到巢穴格';
-    const dens = strategyDens(s);
-    if (space.value !== null && dens.some((den) => den.value === null)) return '存在空巢穴，不能选择有水流骰的巢穴';
+    if (space.index === s.shark.position.space) return '不能选择鲨鱼当前所在的巢穴';
+    const dens = moveSharkDenCandidates(s);
+    if (!dens.some((den) => den.id === space.id)) return '存在其它空巢穴，不能选择有水流骰的巢穴';
     if (space.value !== null) {
-      // 规则书 p.19：四个巢穴都被水流占据时，移除其中一个并把骰子放回骰袋。
+      // 规则书 p.19：其余巢穴都被水流占据时，移除其中一个并把骰子放回骰袋。
       s.shark.bag.push(space.die);
       space.die = null;
       space.value = null;
-      events.push({ type: 'CURRENT_RETURNED', spaceId: space.id, message: `巢穴格被水流骰占据：${space.id} 的骰子放回骰袋。` });
+      events.push({ type: 'CURRENT_RETURNED', spaceId: space.id, message: `其余巢穴格均被水流骰占据：${space.id} 的骰子放回骰袋。` });
     }
     const from = s.shark.position.space;
-    s.shark.position = { space: space.index, facing: 'center', incoming: null };
+    s.shark.position = { space: space.index, facing: 'center', incoming: null, reversed: false };
     events.push({ type: 'CONFRONTATION_STRATEGY_EXECUTED', color: pending.color, name: def.name,
       message: `章鱼执行生存策略：${def.name}（鲨鱼被移到 cur-${space.index} 巢穴）。` });
     return finalizeConfrontationStrategy(s, events);
@@ -3343,9 +3505,7 @@ function strategyView(s, role) {
       if (findZone(s, zoneId)?.blockId) zones.push(zoneId);
     }
   } else if (pending.color === 'red') {
-    const all = strategyDens(s);
-    const hasFreeDen = all.some((den) => den.value === null);
-    for (const space of all) if (space.value === null || !hasFreeDen) dens.push(space.id);
+    for (const space of moveSharkDenCandidates(s)) dens.push(space.id);
   }
   return { ...view, candidates: { zones, dens } };
 }
@@ -3506,7 +3666,19 @@ export function getView(state, role) {
     role,
     turn: s.turn,
     activeRole: s.activeRole,
-    decisionRoles: s.pendingShuffle?[s.pendingShuffle.decisionRole]:(s.phase === 'gameover' || s.phase === 'confrontation-resolved') ? [] : s.phase === 'trap' ? (observantPending(s) ? ['shark'] : ['octopus']) : s.phase === 'confrontation-strategy' ? ['octopus'] : s.phase === 'confrontation' && s.confrontation?.active ? ['octopus', 'shark'].filter(r => !s.confrontation.chosen[r]) : [s.activeRole],
+    decisionRoles: s.pendingShuffle
+      ? [s.pendingShuffle.decisionRole]
+      : (s.phase === 'gameover' || s.phase === 'confrontation-resolved')
+        ? []
+        : s.phase === 'trap'
+          ? (observantPending(s) ? ['shark'] : ['octopus'])
+          : s.phase === 'fraud'
+            ? ['shark']
+            : s.phase === 'confrontation-strategy'
+              ? ['octopus']
+              : s.phase === 'confrontation' && s.confrontation?.active
+                ? ['octopus', 'shark'].filter(r => !s.confrontation.chosen[r])
+                : [s.activeRole],
     phase: s.phase,
     winner: s.winner,
     endReason: s.endReason,
@@ -3518,10 +3690,11 @@ export function getView(state, role) {
     shark: {
       position: {
         space: s.shark.position.space,
-        spaceId: `cur-${s.shark.position.space}`,
+        spaceId: s.shark.position.space !== null ? `cur-${s.shark.position.space}` : null,
         facing: s.shark.position.facing,
         incoming: s.shark.position.incoming,
-        onDen: Boolean(CURRENT_SPACE_GEOMETRY[s.shark.position.space].denZoneId),
+        reversed: Boolean(s.shark.position.reversed),
+        onDen: s.shark.position.space !== null && Boolean(CURRENT_SPACE_GEOMETRY[s.shark.position.space]?.denZoneId),
       },
       adjacentZones: [...sharkAdjacentZones(s)],
       hunger: clone(s.shark.hunger),
@@ -3534,7 +3707,7 @@ export function getView(state, role) {
       market: s.shark.market.map(sharkCardView),
       marketDeckCount: s.shark.deck.length,
       cards: s.shark.cards.filter(card => !card.available || card.used).map(sharkCardView),
-      availableCards: s.shark.cards.filter(card => card.available && !card.used).map(card => ({ ...sharkCardView(card), availableNoTiming: card.cardId === 'hostile' || card.cardId === 'none', availableSupplyBlocked: Boolean(card.dice?.length && !sharkSupplyEnough(s, card)) })),
+      availableCards: s.shark.cards.filter(card => card.available && !card.used).map(card => ({ ...sharkCardView(card), availableNoTiming: card.cardId === 'none', availableSupplyBlocked: false })),
       discard: s.shark.discard.map(sharkCardView),
       pendingAdventure: s.shark.pendingAdventure ? {
         sourceCardId: s.shark.pendingAdventure.sourceCardId,
@@ -3583,6 +3756,7 @@ export function getView(state, role) {
           text: TRAPS[s.pendingTrap.type].text,
         }
       : null,
+    pendingFraud: s.pendingFraud ? { searchZoneId: s.pendingFraud.searchZoneId } : null,
   };
 
   const options = s.pendingShuffle?{}:buildOptions(s, role);
@@ -3681,64 +3855,136 @@ function learnPileOptions(s) {
   });
 }
 
-function learnTargetOptions(s,max,eatLimit=1,revealCost=0,remaining=1) {
-  const legalGains=legalLearningGains(s,remaining,eatLimit);
+function afterRevealState(s, reveal) {
+  const probe = clone(s);
+  for (const id of reveal) blockAtZone(probe, id).visibility = 'revealed';
+  return probe;
+}
+
+function learnTargetOptions(s, max, eatLimit = 1, revealCost = 0, remaining = 1, context = {}) {
+  const legalGains = legalLearningGains(s, remaining, eatLimit, context);
+  const usedZones = new Set(context.usedExchangeZones || []);
+  const excludedBlocks = new Set(context.exchangedOutBlocks || []);
   return {
-    kind:'learn-gains',min:1,max,eatLimit,
+    kind: 'learn-gains',
+    min: 1,
+    max,
+    eatLimit,
     legalGains,
-    compositions:[{cards:1,blocks:0,allowed:legalGains.some(g=>g.kind==='card')},{cards:0,blocks:1,allowed:legalGains.some(g=>g.kind==='block')}],
-    piles:learnPileOptions(s),
-    reserveBlocks:learnableReserveBlockIds(s).map(id=>({blockId:id,type:s.blocks[id].type,subtype:s.blocks[id].subtype,label:blockLabel(s.blocks[id])})),
-    exchangeZones:[...exchangeZoneOptions(s), ...s.zones.flatMap(zone => {
-      const block=blockAtZone(s,zone.id);
-      if (!block || block.visibility !== 'hidden' || block.type === 'octopus' || block.type === 'food') return [];
-      if ((block.type === 'double-shell' ? 2 : 1) > revealCost) return [];
-      return [{zoneId:zone.id,label:`${zone.name}（须用于支付费用）`,requiresReveal:true}];
-    })],
+    compositions: [
+      { cards: 1, blocks: 0, allowed: legalGains.some(g => g.kind === 'card') },
+      { cards: 0, blocks: 1, allowed: legalGains.some(g => g.kind === 'block') },
+    ],
+    piles: learnPileOptions(s),
+    reserveBlocks: learnableReserveBlockIds(s)
+      .filter(id => !excludedBlocks.has(id))
+      .map(id => ({ blockId: id, type: s.blocks[id].type, subtype: s.blocks[id].subtype, label: blockLabel(s.blocks[id]) })),
+    exchangeZones: [
+      ...exchangeZoneOptions(s).filter(z => !usedZones.has(z.zoneId)),
+      ...s.zones.flatMap(zone => {
+        if (usedZones.has(zone.id)) return [];
+        const block = blockAtZone(s, zone.id);
+        if (!block || block.visibility !== 'hidden' || block.type === 'octopus' || block.type === 'food') return [];
+        if ((block.type === 'double-shell' ? 2 : 1) > revealCost) return [];
+        return [{ zoneId: zone.id, label: `${zone.name}（须用于支付费用）`, requiresReveal: true }];
+      }),
+    ],
   };
 }
 
 function playCardRequirements(s, card) {
   const reveal = {
     rule: 'hidden-blocks-sum-cost',
-    required: card.effect.type==='eat'?0:card.cost,
+    required: card.effect.type === 'eat' ? 0 : card.cost,
     candidates: hiddenZoneOptions(s),
   };
   const effect = card.effect;
-  if(effect.type==='reveal-trap')return {reveal,target:{kind:'trap-zone',candidates:hiddenTrapOptions(s)}};
-  if(effect.type==='reveal-octopus-if-hidden'||(effect.type==='shuffle'&&effect.includeCentralBlock)){
-    const payments=shufflePayments(s,card);
-    const allowed=new Set(payments.flatMap(p=>p.reveal));
-    reveal.candidates=reveal.candidates.filter(z=>allowed.has(z.zoneId));
-    return {reveal,target:payments[0]?.target??null,shufflePayments:payments};
-  }
-  if(effect.type==='shuffle')return {reveal,target:{kind:'shuffle-zones',count:2,candidates:hiddenZoneOptions(s)}};
-  if (effect.type === 'hide') {
-    if(effect.target==='all-revealed-kelp-blocks'){
-      const zones=revealedKelpZoneOptions(s);
-      return {reveal,target:null,autoHideKelpZones:zones.map(z=>z.zoneId)};
+  if (effect.type === 'reveal-trap') {
+    const allowed = new Set();
+    const trapMap = new Map();
+    for (const subset of validRevealSubsets(s, card.cost)) {
+      const traps = hiddenTrapOptions(afterRevealState(s, subset));
+      if (traps.length > 0) {
+        for (const z of subset) allowed.add(z);
+        for (const t of traps) if (!trapMap.has(t.zoneId)) trapMap.set(t.zoneId, t);
+      }
     }
-    if(effect.min!==undefined)return {reveal,target:{kind:'hide-zones',min:effect.min,count:effect.max,candidates:revealedZoneOptions(s)}};
-    const count=effect.count??1;
-    return { reveal, target: { kind: count===1?'hide-zone':'hide-zones',count,candidates: revealedZoneOptions(s) } };
+    reveal.candidates = reveal.candidates.filter(z => allowed.has(z.zoneId));
+    return { reveal, target: { kind: 'trap-zone', candidates: [...trapMap.values()] } };
+  }
+  if (effect.type === 'reveal-octopus-if-hidden' || effect.type === 'shuffle') {
+    const payments = shufflePayments(s, card);
+    const allowed = new Set(payments.flatMap(p => p.reveal));
+    reveal.candidates = reveal.candidates.filter(z => allowed.has(z.zoneId));
+    const candMap = new Map();
+    for (const p of payments) {
+      for (const c of p.target?.candidates ?? []) {
+        if (!candMap.has(c.zoneId)) candMap.set(c.zoneId, c);
+      }
+    }
+    const baseTarget = payments[0]?.target ?? null;
+    const target = baseTarget ? { ...baseTarget, candidates: [...candMap.values()] } : null;
+    return { reveal, target, shufflePayments: payments };
+  }
+  if (effect.type === 'hide') {
+    const minNeeded = effect.target === 'all-revealed-kelp-blocks' ? 1 : (effect.min ?? effect.count ?? 1);
+    const allowed = new Set();
+    const revealedMap = new Map();
+    for (const subset of validRevealSubsets(s, card.cost)) {
+      const probe = afterRevealState(s, subset);
+      const opts = effect.target === 'all-revealed-kelp-blocks'
+        ? revealedKelpZoneOptions(probe)
+        : revealedZoneOptions(probe);
+      if (opts.length >= minNeeded) {
+        for (const z of subset) allowed.add(z);
+        for (const o of opts) if (!revealedMap.has(o.zoneId)) revealedMap.set(o.zoneId, o);
+      }
+    }
+    reveal.candidates = reveal.candidates.filter(z => allowed.has(z.zoneId));
+    if (effect.target === 'all-revealed-kelp-blocks') {
+      return { reveal, target: null, autoHideKelpZones: [...revealedMap.values()].map(z => z.zoneId) };
+    }
+    if (effect.min !== undefined) {
+      return { reveal, target: { kind: 'hide-zones', min: effect.min, count: effect.max, candidates: [...revealedMap.values()] } };
+    }
+    const count = effect.count ?? 1;
+    return { reveal, target: { kind: count === 1 ? 'hide-zone' : 'hide-zones', count, candidates: [...revealedMap.values()] } };
   }
   if (effect.type === 'swap') {
-    if(effect.sequential)return {reveal,target:{kind:'swap-pairs',count:1,candidates:adjacentPairOptions(s),staged:{step:1,total:effect.pairs}}};
-    return { reveal, target: { kind: 'swap-pairs', count: effect.pairs, candidates: adjacentPairOptions(s) } };
+    const pairs = adjacentPairOptions(s);
+    const allowed = pairs.length > 0 ? new Set(validRevealSubsets(s, card.cost).flat()) : new Set();
+    reveal.candidates = reveal.candidates.filter(z => allowed.has(z.zoneId));
+    if (effect.sequential) return { reveal, target: { kind: 'swap-pairs', count: 1, candidates: pairs, staged: { step: 1, total: effect.pairs } } };
+    return { reveal, target: { kind: 'swap-pairs', count: effect.pairs, candidates: pairs } };
   }
   if (effect.type === 'learn') {
     // Learn 2 需分步：打出时只选第 1 项，拿走后先看新堆顶，再决定第 2 项。
     const stepMax = effect.amount > 1 ? 1 : effect.amount;
-    const payments=learningPayments(s,card);
+    const eatLimit = effect.eatLimit === undefined ? 1 : effect.eatLimit;
+    const payments = learningPayments(s, card);
     let target;
     if (card.cost === 0 && payments.length === 1) {
       target = clone(payments[0].target);
     } else {
-      target = learnTargetOptions(s,stepMax,effect.eatLimit===undefined?1:effect.eatLimit,card.cost);
-      if (effect.amount > 1) target.staged = { step: 1, total: effect.amount };
+      target = learnTargetOptions(s, stepMax, eatLimit, card.cost);
+      const gainMap = new Map();
+      for (const p of payments) {
+        for (const g of p.gains) {
+          const key = JSON.stringify(g);
+          if (!gainMap.has(key)) gainMap.set(key, g);
+        }
+      }
+      target.legalGains = [...gainMap.values()];
+      target.compositions = [
+        { cards: 1, blocks: 0, allowed: target.legalGains.some(g => g.kind === 'card') },
+        { cards: 0, blocks: 1, allowed: target.legalGains.some(g => g.kind === 'block') },
+      ];
+      if (effect.amount > 1 || payments.some(p => p.amount > 1)) {
+        target.staged = { step: 1, total: effect.amount };
+      }
     }
-    reveal.candidates=reveal.candidates.filter(z=>payments.some(p=>p.reveal.includes(z.zoneId)));
-    return {reveal,target,learningPayments:payments};
+    reveal.candidates = reveal.candidates.filter(z => payments.some(p => p.reveal.includes(z.zoneId)));
+    return { reveal, target, learningPayments: payments };
   }
   if (effect.type === 'eat') {
     return { reveal, target: { kind: 'eat-zone', food: card.food, candidates: eatTargetsForFood(s, card.food) } };
@@ -3823,13 +4069,11 @@ function buildOptions(s, role) {
     } else if (trap.type === 'move-shark-to-den') {
       options.trapChoices = {
         kind: 'move-shark-to-den',
-        spaces: CURRENT_SPACE_GEOMETRY.filter((space) => space.denZoneId)
-          .filter((space, _, dens) => s.currentSpaces[space.index].value === null || dens.every(den => s.currentSpaces[den.index].value !== null))
-          .map((space) => {
-          const state = s.currentSpaces[space.index];
+        spaces: moveSharkDenCandidates(s).map((state) => {
+          const geom = CURRENT_SPACE_GEOMETRY[state.index];
           return {
             spaceId: state.id,
-            label: `${space.denZoneName}（${state.id}）`,
+            label: `${geom.denZoneName}（${state.id}）`,
             occupied: state.value !== null,
           };
         }),
@@ -3847,6 +4091,7 @@ function buildOptions(s, role) {
       for (const die of placementDice(s)) {
         if (die.color !== 'current') continue;
         for (const space of s.currentSpaces) {
+          if (space.index === s.shark.position.space) continue;
           if (space.value !== null) continue;
           options.currentPlacements.push({
             dieId: die.id,
@@ -3867,7 +4112,7 @@ function buildOptions(s, role) {
       }
       const swiftCards=s.shark.cards.filter(c=>c.cardId==='swift' && !c.used && canOfferCard(s,c));
       if (swiftCards.length) {
-        options.swiftLimitation='Swift 额外1格遵循普通移动前提；可跨水流，整步跨多段水流仍须严格递减；成长轨只收本次移动越过的第一颗水流骰。';
+        options.swiftLimitation='Swift 额外1格遵循普通移动前提；可跨两段水流，两段水流各自严格递减，跨段无需继续递减；成长轨只收本次移动越过的第一颗水流骰。';
         for (const card of swiftCards) for (const route of swiftMovementPaths(s,available)) {
           options.moveSteps.push({path:[...route.path],destination:route.destination,skipped:route.skipped,
             fallback:false,swiftCardId:card.id,label:`Swift（${card.id}）额外移动 → ${route.destination}`});
@@ -3933,13 +4178,44 @@ function buildLegalCommands(s, role, options) {
         commands.push({type:'RESOLVE_LEARNING_TOPDECK',role:'octopus',learningStep:pending.learningStep,skip:true,label:'跳过置顶'});
         return commands;
       }
-      commands.push({type:'CONTINUE_LEARNING',role:'octopus',...(pending.learningStep!==undefined?{learningStep:pending.learningStep}:{}),label:'继续学习',requires:{gain:{...learnTargetOptions(s,1,pending.eatLimit),legalGains:legalLearningGains(s,pending.optional?1:pending.remaining,pending.eatLimit)}}});
+      const context = {
+        usedExchangeZones: pending.usedExchangeZones ?? [],
+        exchangedOutBlocks: pending.exchangedOutBlocks ?? [],
+      };
+      const stepRemaining = pending.optional ? 1 : pending.remaining;
+      const legalGains = legalLearningGains(s, stepRemaining, pending.eatLimit, context);
+      if (legalGains.length > 0) {
+        commands.push({
+          type: 'CONTINUE_LEARNING',
+          role: 'octopus',
+          ...(pending.learningStep !== undefined ? { learningStep: pending.learningStep } : {}),
+          label: '继续学习',
+          requires: {
+            gain: {
+              ...learnTargetOptions(s, 1, pending.eatLimit, 0, stepRemaining, context),
+              legalGains,
+            },
+          },
+        });
+      }
       if (s.pendingLearning.optional) commands.push({type:'END_LEARNING',role:'octopus',label:'结束学习'});
     }
     return commands;
   }
 
   if (phase === 'gameover' || phase === 'confrontation-resolved') return commands;
+  if (phase === 'setup-shark-den') {
+    if (role === 'octopus') {
+      for (const space of CURRENT_SPACE_GEOMETRY.filter((sp) => sp.denZoneId)) {
+        commands.push({
+          type: 'SETUP_SHARK_DEN',
+          spaceId: space.id,
+          label: `放置鲨鱼于 ${space.denZoneName}（${space.id}）`,
+        });
+      }
+    }
+    return commands;
+  }
   if (phase === 'octopus-search') {
     if (role === 'octopus' && s.pendingSnailSearch) {
       const mode=s.pendingSnailSearch.from;
@@ -3969,10 +4245,7 @@ function buildLegalCommands(s, role, options) {
             label:`牺牲触手：与 ${zone.name} 的方块交换`});
         }
       } else if (pending.color === 'red') {
-        const dens = strategyDens(s);
-        const hasFreeDen = dens.some((den) => den.value === null);
-        for (const space of dens) {
-          if (space.value !== null && hasFreeDen) continue;
+        for (const space of moveSharkDenCandidates(s)) {
           commands.push({type:'CONFRONTATION_STRATEGY',role:'octopus',spaceId:space.id,
             label:`扼制鲨鱼：把鲨鱼移到 ${space.id} 巢穴`});
         }
@@ -4042,6 +4315,21 @@ function buildLegalCommands(s, role, options) {
     return commands;
   }
 
+  if (s.pendingFraud) {
+    if (phase === 'fraud' && role === 'shark') {
+      for (const card of s.shark.cards.filter((c) => c.cardId === 'fraud' && !c.used && canOfferCard(s, c))) {
+        commands.push({
+          type: 'SHARK_FRAUD',
+          cardId: card.id,
+          role: 'shark',
+          label: `欺诈：将 ${s.pendingFraud.searchZoneId} 的章鱼与中央区域方块交换`,
+        });
+      }
+      commands.push({ type: 'SHARK_SKIP_FRAUD', role: 'shark', label: '放弃使用欺诈' });
+    }
+    return commands;
+  }
+
   if (phase === 'octopus' && role === 'octopus') {
     if (s.octopus.actionsRemaining > 0) {
     if (s.octopus.hand.length < s.octopus.handSize) {
@@ -4049,24 +4337,42 @@ function buildLegalCommands(s, role, options) {
     }
     for (const entry of s.octopus.hand) {
       const def = cardDef(entry);
-      if(runtimeSupport(entry)==='not-implemented')continue;
-      if(def.effect.type==='shuffle'){
-        const hidden=hiddenZoneOptions(s);
-        if(!hidden.some((a,i)=>hidden.some((b,j)=>j>i&&a.weight+b.weight===def.cost&&hidden.length-2>=2))&&!hidden.some(a=>a.weight===def.cost&&hidden.length-1>=2))continue;
+      if (runtimeSupport(entry) === 'not-implemented') continue;
+      const req = playCardRequirements(s, def);
+      if (def.effect.type === 'eat') {
+        const hasShell = reserveBlockIds(s).some((id) => s.blocks[id].type === 'shell');
+        if (!hasShell || !req.target?.candidates?.length) continue;
       }
-      if(def.effect.type==='hide'&&def.effect.target==='all-revealed-kelp-blocks'&&!revealedKelpZoneOptions(s).length)continue;
-      if(def.effect.type==='hide'&&def.effect.target!=='all-revealed-kelp-blocks'&&revealedZoneOptions(s).length<(def.effect.count??1))continue;
-      if((def.effect.type==='reveal-octopus-if-hidden'||(def.effect.type==='shuffle'&&def.effect.includeCentralBlock))&&!playCardRequirements(s,def).shufflePayments?.length)continue;
-      if(def.effect.type==='reveal-trap'&&!hiddenTrapOptions(s).length)continue;
+      if (def.effect.type === 'shuffle' || def.effect.type === 'reveal-octopus-if-hidden') {
+        if (!req.shufflePayments?.length) continue;
+      }
       // 规则书 p.7：打牌前必须能完成整张牌的效果；无法凑满 Learn 2 时不应作为可选行动列出。
-      if (def.effect.type==='learn'&&!learningPayments(s,def).length) continue;
+      if (def.effect.type === 'learn' && !req.learningPayments?.length) continue;
+      if (def.effect.type === 'hide') {
+        const feasibleHide = validRevealSubsets(s, def.cost).some((reveal) => {
+          const probe = afterRevealState(s, reveal);
+          return def.effect.target === 'all-revealed-kelp-blocks'
+            ? revealedKelpZoneOptions(probe).length > 0
+            : revealedZoneOptions(probe).length >= (def.effect.min ?? def.effect.count ?? 1);
+        });
+        if (!feasibleHide) continue;
+      }
+      if (def.effect.type === 'reveal-trap') {
+        const feasibleTrap = validRevealSubsets(s, def.cost).some(
+          (reveal) => hiddenTrapOptions(afterRevealState(s, reveal)).length > 0,
+        );
+        if (!feasibleTrap) continue;
+      }
+      if (def.effect.type === 'swap') {
+        if (!validRevealSubsets(s, def.cost).length || !adjacentPairOptions(s).length) continue;
+      }
       commands.push({
         type: 'OCTOPUS_PLAY_CARD',
         cardUid: entry.uid,
         cardId: def.id,
         cost: def.cost,
         effect: clone(def.effect),
-        requires: playCardRequirements(s, def),
+        requires: req,
         label: `打出 ${def.name}${def.cost > 0 ? `（费用 ${def.cost}）` : ''}`,
       });
     }
@@ -4101,6 +4407,16 @@ function buildLegalCommands(s, role, options) {
 
   if (role !== 'shark') return commands;
 
+  if (canActivateHostile(s)) {
+    for (const card of s.shark.cards.filter((c) => c.cardId === 'hostile' && !c.used && canOfferCard(s, c))) {
+      commands.push({
+        type: 'SHARK_HOSTILE',
+        cardId: card.id,
+        label: '敌视：随机废弃双方 1 张同色对峙牌',
+      });
+    }
+  }
+
   if (phase === 'shark-energy-store-choice') {
     const required = ENERGY_SLOTS - s.shark.storedEnergy.length;
     const names = { current: '水流骰', search: '搜索骰', strike: '打击骰' };
@@ -4126,7 +4442,7 @@ function buildLegalCommands(s, role, options) {
   if (phase === 'shark-energy') {
     if (s.shark.pendingAdventure) {
       const pending = s.shark.pendingAdventure;
-      if (sharkSupplyEnough(s, pending.card)) commands.push({
+      commands.push({
         type: 'SHARK_ADVENTURE_GAIN', cardId: pending.card.id, step: pending.step,
         label: `冒险拿骰：${pending.card.name}（${pending.card.dice.length} 颗）进弃牌`,
       });
@@ -4135,6 +4451,21 @@ function buildLegalCommands(s, role, options) {
         label: `冒险留牌：${pending.card.name} 进入待使用区`,
       });
       return commands;
+    }
+    if (
+      s.shark.energySpent === 0
+      && s.shark.energyPurchased === 0
+      && !s.shark.marketRefreshUsed
+      && s.shark.storedEnergy.length < ENERGY_SLOTS
+    ) {
+      for (const card of s.shark.cards.filter((c) => c.cardId === 'vigilant' && c.savedDie && Number.isInteger(c.savedTurn) && s.turn > c.savedTurn)) {
+        commands.push({
+          type: 'SHARK_VIGILANT_STORE_ENERGY',
+          cardId: card.id,
+          dieId: card.savedDie.id,
+          label: `将警惕保存的 ${DIE_COLOR_NAMES[card.savedDie.color]} ${card.savedDie.value} 移入储能区`,
+        });
+      }
     }
     for (const card of s.shark.cards.filter(c => c.cardId === 'adventure' && !c.used && canOfferCard(s,c))) {
       if (s.shark.deck.length) commands.push({
@@ -4156,16 +4487,8 @@ function buildLegalCommands(s, role, options) {
     if (!s.shark.marketRefreshUsed && s.shark.deck.length > 0) {
       for (const card of s.shark.market) {
         if (typeof card.id !== 'string') continue;
-        if (affordable.length === 1 && affordable[0].id === card.id) continue;
         for (const die of s.shark.storedEnergy) {
           if (die.value <= 1 || remaining < 1) continue;
-          const afterRefresh = remaining - 1;
-          const otherAffordable = s.shark.market.some((candidate) =>
-            candidate.id !== card.id
-              && sharkCardBuyable(s,candidate)
-              && candidate.cost <= afterRefresh,
-          );
-          if (!otherAffordable) continue;
           commands.push({
             type: 'SHARK_REFRESH_CARD',
             marketCardId: card.id,
@@ -4176,7 +4499,7 @@ function buildLegalCommands(s, role, options) {
       }
     }
 
-    if (s.shark.energyPurchased > 0 && s.shark.energySpent > 0 && !s.shark.marketRefreshMustBuy) {
+    if (s.shark.energyPurchased > 0 && s.shark.energySpent > 0) {
       for (const [index, die] of s.shark.storedEnergy.entries()) {
         const dieName = { current: '水流骰', search: '搜索骰', strike: '打击骰' }[die.color] ?? '储能骰';
         commands.push({
@@ -4188,7 +4511,6 @@ function buildLegalCommands(s, role, options) {
     } else if (
       s.shark.energyPurchased > 0
       && s.shark.energySpent === 0
-      && !s.shark.marketRefreshMustBuy
       && !energyBlockedReason(s)
       && (s.shark.storedEnergy.length < ENERGY_SLOTS || affordable.length === 0)
     ) {
@@ -4199,7 +4521,6 @@ function buildLegalCommands(s, role, options) {
       commands.push({ type: 'END_SHARK_ENERGY', label });
     } else if (
       s.shark.energyPurchased === 0
-      && !s.shark.marketRefreshMustBuy
       && !energyBlockedReason(s)
       && (s.shark.storedEnergy.length < ENERGY_SLOTS || affordable.length === 0)
     ) {
@@ -4212,7 +4533,7 @@ function buildLegalCommands(s, role, options) {
   }
 
   const rerollsLeft = rerollsAllowed(s) - s.shark.rerollsUsed;
-  if (['shark-draw', 'shark-move', 'shark-actions'].includes(phase) && rerollsLeft > 0) {
+  if (phase === 'shark-move' && s.shark.drawWindow && !s.pendingTrap && !s.pendingFraud && !s.confrontation?.active && rerollsLeft > 0) {
     for (const die of s.shark.pool) {
       commands.push({ type: 'REROLL', dieIds: [die.id], label: `重掷 1 颗骰（剩 ${rerollsLeft} 次）` });
     }
@@ -4261,7 +4582,7 @@ function buildLegalCommands(s, role, options) {
     }
     if (s.activeRole === 'shark' && s.shark.drawWindow) {
       for (const card of s.shark.cards.filter(c => c.cardId === 'hungry' && !c.used && canOfferCard(s,c))) {
-        const willHaveBag = s.shark.bag.length > 0 || (card.available && sharkSupplyEnough(s, card));
+        const willHaveBag = s.shark.bag.length > 0;
         if (willHaveBag) commands.push({type:'SHARK_HUNGRY',cardId:card.id,label:'Hungry：额外抽掷一颗骰'});
         else for (const space of s.currentSpaces.filter(item => item.value !== null))
           commands.push({type:'SHARK_HUNGRY',cardId:card.id,spaceId:space.id,label:`Hungry：回收 ${space.id} 并额外抽掷一颗骰`});
@@ -4309,6 +4630,16 @@ function buildLegalCommands(s, role, options) {
     if (s.stagedActions?.length) {
       commands.push({type:'END_ACTION_PLACEMENT',label:'结束放置并选择揭示'});
       return commands;
+    }
+    if (s.shark.storedEnergy.length < ENERGY_SLOTS) {
+      for (const card of s.shark.cards.filter((c) => c.cardId === 'vigilant' && c.savedDie && Number.isInteger(c.savedTurn) && s.turn > c.savedTurn)) {
+        commands.push({
+          type: 'SHARK_VIGILANT_STORE_ENERGY',
+          cardId: card.id,
+          dieId: card.savedDie.id,
+          label: `将警惕保存的 ${DIE_COLOR_NAMES[card.savedDie.color]} ${card.savedDie.value} 移入储能区`,
+        });
+      }
     }
     const freeSlots = ENERGY_SLOTS - s.shark.storedEnergy.length;
     const storeLabel = freeSlots > 0 && s.shark.pool.length > freeSlots

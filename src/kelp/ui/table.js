@@ -27,6 +27,7 @@ const DIE_LABEL = { current: '水流', search: '搜索', strike: '打击' };
 const COLOR_LABEL = { yellow: '黄色', red: '红色', turquoise: '青绿' };
 const BLOCK_GLYPH = { octopus: '章', shell: '壳', trap: '陷', food: '食', 'double-shell': '双' };
 const PHASE_LABEL = {
+  'setup-shark-den': '开局放置鲨鱼',
   'octopus': '章鱼行动',
   'octopus-search': '海螺搜索',
   'shark-draw': '鲨鱼抽骰',
@@ -38,6 +39,7 @@ const PHASE_LABEL = {
   'shark-energy-store-choice': '选择储能骰',
   'shark-energy': '能量阶段',
   'trap': '触发陷阱',
+  'fraud': '欺诈抉择',
   'confrontation': '秘密对峙',
   'confrontation-strategy': '对峙生存策略',
   'confrontation-resolved': '对峙结算',
@@ -248,6 +250,7 @@ function spacePoint(spaceId) {
 
 function sharkFacingAngleDeg(game, seat) {
   const pos = game.shark.position;
+  if (!pos || pos.space === null || !pos.spaceId) return 0;
   let vx = 1, vy = 0;
   const ports = DAY_V15_PORTS[pos.spaceId] || [];
   if (pos.incoming) {
@@ -265,6 +268,7 @@ function sharkFacingAngleDeg(game, seat) {
     }
   }
   let deg = Math.atan2(vy, vx) * 180 / Math.PI;
+  if (pos.reversed) deg += 180;
   if (seat === 'octopus') deg += 180;
   return deg;
 }
@@ -701,8 +705,8 @@ function renderBoard(iv) {
   }
 
   // 10. 雕塑感鲨鱼本体
-  const sharkNode = SPACE_NODE[g.shark.position.spaceId];
-  const sr = BOARD_RECTS[sharkNode];
+  const sharkNode = g.shark.position.spaceId ? SPACE_NODE[g.shark.position.spaceId] : null;
+  const sr = sharkNode ? BOARD_RECTS[sharkNode] : null;
   if (sr) {
     const sharkEl = document.createElement('div');
     sharkEl.className = 'b-pt shark-piece';
@@ -720,8 +724,9 @@ function renderBoard(iv) {
 
 function collectSpaceCommands(g) {
   const map = new Map();
-  // 单步水流格命令：RECYCLE_CURRENT / SHARK_HUNGRY(spaceId) / CONFRONTATION_STRATEGY(spaceId) / RESOLVE_TRAP(spaceId)
+  // 单步水流格命令：SETUP_SHARK_DEN / RECYCLE_CURRENT / SHARK_HUNGRY(spaceId) / CONFRONTATION_STRATEGY(spaceId) / RESOLVE_TRAP(spaceId)
   for (const c of g.legalCommands) {
+    if (c.type === 'SETUP_SHARK_DEN' && c.spaceId) map.set(c.spaceId, c);
     if (c.type === 'RECYCLE_CURRENT' && c.spaceId) map.set(c.spaceId, c);
     if (c.type === 'SHARK_HUNGRY' && c.spaceId) map.set(c.spaceId, c);
     if (c.type === 'CONFRONTATION_STRATEGY' && c.spaceId) map.set(c.spaceId, c);
@@ -1235,17 +1240,17 @@ function renderMarketsAndStatus(iv) {
     allSharkCards.forEach(c => {
       const cardCmds = g.legalCommands.filter(cmd => cmd.cardId === c.id);
       const chip = document.createElement('div');
-      chip.className = `acquired-chip ${c.used ? 'used' : (cardCmds.length ? 'ready' : '')} ${ui.pendingCardSkillId === c.id ? 'is-selected' : ''}`;
+      chip.className = `acquired-chip ${cardCmds.length ? 'ready' : (c.used ? 'used' : '')} ${ui.pendingCardSkillId === c.id ? 'is-selected' : ''}`;
       chip.tabIndex = 0;
       chip.innerHTML = `
         <div class="acquired-chip-top">
           <span>${esc(c.name)}</span>
-          ${c.savedDie ? `<span class="energy-slot filled ${c.savedDie.color}" style="width:20px;height:20px;font-size:11px">${c.savedDie.value}</span>` : `<span style="font-size:10px;color:${c.used ? 'var(--ink-muted)' : 'var(--accent-gold)'}">${c.used ? '已用' : (cardCmds.length ? '可触发' : '待机')}</span>`}
+          ${c.savedDie ? `<span class="energy-slot filled ${c.savedDie.color}" style="width:20px;height:20px;font-size:11px">${c.savedDie.value}</span>` : `<span style="font-size:10px;color:${cardCmds.length ? 'var(--accent-gold)' : (c.used ? 'var(--ink-muted)' : 'var(--accent-gold)')}">${cardCmds.length ? '可触发' : (c.used ? '已用' : '待机')}</span>`}
         </div>
         <small>${esc(sharkTimingText(c))}</small>
       `;
       bindInspector(chip, {
-        theme: 'shark', kicker: `鲨鱼已购 · ${sharkTimingText(c)}`, badge: c.used ? '已使用' : (cardCmds.length ? '可触发' : '未到时机'),
+        theme: 'shark', kicker: `鲨鱼已购 · ${sharkTimingText(c)}`, badge: cardCmds.length ? '可触发' : (c.used ? '已使用' : '未到时机'),
         title: c.name, text: c.text, foot: c.savedDie ? `<span>持有保留骰：${DIE_LABEL[c.savedDie.color]} ${c.savedDie.value}</span>` : '',
       });
       if (cardCmds.length && !isOct) {
@@ -1651,6 +1656,12 @@ function renderActionStrip(ivArg) {
       if (cont) btnsHtml += `<button id="btn-cont-learn" class="k-btn k-btn-primary">选择下一项学习</button>`;
       if (end) btnsHtml += `<button class="k-btn" data-cmd-type="END_LEARNING">${esc(end.label)}</button>`;
     }
+  } else if (g.phase === 'setup-shark-den') {
+    isPending = true;
+    badge = '开局布置';
+    title = '章鱼开局选巢穴：请在左侧版图点击一个巢穴，或点击下方按钮放置鲨鱼';
+    detail = detail || '鲨鱼将面朝中央放在所选巢穴格，随后开始章鱼第 1 回合。';
+    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'octopus-search') {
     isPending = true;
     badge = '海螺取牌';
@@ -1675,6 +1686,12 @@ function renderActionStrip(ivArg) {
         chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
       }
     }
+  } else if (g.phase === 'fraud') {
+    isPending = true;
+    badge = '欺诈抉择';
+    title = `搜索揭示章鱼（${g.pendingFraud?.searchZoneId || ''}）：可选择使用「欺诈」与中央方块交换，或放弃`;
+    detail = detail || '仅在黄骰搜索揭示不在中央的章鱼时提供此可选触发。';
+    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'confrontation') {
     isPending = true;
     badge = '秘密对峙';
@@ -1774,19 +1791,19 @@ function renderActionStrip(ivArg) {
     }
     if (endPlace) btnsHtml += `<button class="k-btn k-btn-primary" data-cmd-type="END_ACTION_PLACEMENT">${esc(endPlace.label)}</button>`;
     else if (endTurn) btnsHtml += `<button class="k-btn k-btn-primary" data-cmd-type="END_SHARK_TURN">${esc(endTurn.label)}</button>`;
-    const rerolls = cmds.filter(c => c.type === 'REROLL');
-    if (rerolls.length) chipsHtml += `<div class="choice-chips">${rerolls.map((c, idx) => `<button class="choice-chip" data-reroll-idx="${idx}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'shark-reveal') {
     isPending = true;
     badge = '揭示行动骰';
-    title = `请在左侧版图点击亮起的黄/红行动骰逐一揭示（余 ${cmds.length} 个）`;
+    const revealEntries = cmds.map((c, i) => ({ c, i })).filter(({ c }) => c.type === 'REVEAL_ACTION');
+    title = `请在左侧版图点击亮起的黄/红行动骰逐一揭示（余 ${revealEntries.length} 个）`;
     detail = detail || '也可以直接点击下方快捷按钮按序揭示：';
-    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+    chipsHtml = `<div class="choice-chips">${revealEntries.map(({ c, i }) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'shark-energy-store-choice') {
     isPending = true;
     badge = '选择储能骰';
-    title = cmds[0]?.requires?.count ? `请选择要存入储能槽的 ${cmds[0].requires.count} 颗骰子组合：` : '选择存入储能槽的骰子：';
-    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+    const storeEntries = cmds.map((c, i) => ({ c, i })).filter(({ c }) => c.type === 'STORE_ENERGY_DICE');
+    title = storeEntries[0]?.c.requires?.count ? `请选择要存入储能槽的 ${storeEntries[0].c.requires.count} 颗骰子组合：` : '选择存入储能槽的骰子：';
+    chipsHtml = `<div class="choice-chips">${storeEntries.map(({ c, i }) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'shark-energy') {
     isPending = true;
     if (g.shark.pendingAdventure) {

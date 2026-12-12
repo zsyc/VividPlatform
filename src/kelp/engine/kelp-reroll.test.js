@@ -6,22 +6,30 @@ function stateFor(phase) {
   const s = createGame(17);
   s.phase = phase;
   s.activeRole = 'shark';
+  s.shark.drawWindow = phase === 'shark-move';
   s.shark.growth[0].active = true;
   s.shark.rerollsUsed = 0;
   s.shark.pool = [{id:'test-die',color:'current',value:1}];
   return s;
 }
-for (const phase of ['shark-draw','shark-move','shark-actions']) {
-  test(`${phase}: 已解锁时提供可执行的单骰重掷，耗尽后不再提供`, () => {
+test('shark-move drawWindow: 已解锁时提供可执行的单骰重掷，耗尽后不再提供', () => {
+  const s = stateFor('shark-move');
+  const before = getView(s, 'shark');
+  assert.equal(before.shark.rerollsLeft, 1);
+  const rerolls = before.legalCommands.filter(c => c.type === 'REROLL');
+  assert.equal(rerolls.length, 1);
+  assert.deepEqual(rerolls[0].dieIds, ['test-die']);
+  const next = applyCommand(s, rerolls[0]);
+  assert.ok(next.events.some(e => e.type === 'DICE_REROLLED'));
+  assert.equal(getView(next.state, 'shark').legalCommands.filter(c => c.type === 'REROLL').length, 0);
+});
+for (const phase of ['shark-draw', 'shark-actions']) {
+  test(`${phase}: 非移动重掷窗口不提供且拒绝 REROLL`, () => {
     const s = stateFor(phase);
-    const before = getView(s, 'shark');
-    assert.equal(before.shark.rerollsLeft, 1);
-    const rerolls = before.legalCommands.filter(c => c.type === 'REROLL');
-    assert.equal(rerolls.length, 1);
-    assert.deepEqual(rerolls[0].dieIds, ['test-die']);
-    const next = applyCommand(s, rerolls[0]);
-    assert.ok(next.events.some(e => e.type === 'DICE_REROLLED'));
-    assert.equal(getView(next.state, 'shark').legalCommands.filter(c => c.type === 'REROLL').length, 0);
+    assert.ok(!getView(s, 'shark').legalCommands.some(c => c.type === 'REROLL'));
+    const rej = applyCommand(s, { type: 'REROLL', dieIds: ['test-die'] });
+    assert.equal(rej.events[0]?.type, 'COMMAND_REJECTED');
+    assert.deepEqual(rej.state, s);
   });
 }
 test('无解锁、空骰池及非鲨鱼视角不提供重掷', () => {
@@ -60,7 +68,7 @@ test('规则 14：成长板 1+3 均解锁后可对同一颗骰连掷 2 次，第
 });
 
 test('规则 14：成长板 1+3 均解锁后可对两颗不同骰各重掷 1 次，且拒绝单次 3 颗骰', () => {
-  const s = stateFor('shark-actions');
+  const s = stateFor('shark-move');
   s.shark.growth[2].active = true;
   s.shark.pool = [
     { id: 'die-a', color: 'current', value: 1 },

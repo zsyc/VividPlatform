@@ -4,6 +4,7 @@ import {createGame,applyCommand,getView} from './kelp-engine.js';
 import {createInteraction} from '../interaction/interaction.js';
 
 const payment=s=>[s.zones.find(z=>s.blocks[z.blockId].type==='shell'&&s.blocks[z.blockId].visibility==='hidden').id];
+const startTurn1=(seed=17,spaceId='cur-0')=>applyCommand(createGame(seed),{type:'SETUP_SHARK_DEN',spaceId}).state;
 const nextLearning=(view,gain)=>({type:'CONTINUE_LEARNING',learningStep:view.legalCommands.find(c=>c.type==='CONTINUE_LEARNING').learningStep,gain:gain.kind==='card'?view.legalCommands.find(c=>c.type==='CONTINUE_LEARNING').requires.gain.legalGains.find(g=>g.kind==='card'&&g.pile===gain.pile):gain});
 
 function b2Hand(s,id) {
@@ -30,7 +31,7 @@ function b5Conserved(s,blockIds,dieIds){
  assert.deepEqual(dice.map(d=>d.id).sort(),dieIds);assert.equal(new Set(dice.map(d=>d.id)).size,dice.length);
 }
 test('B5裁定O2-1必须至少一个海藻区目标，有目标时隐藏全部并自废弃',()=>{
- const s=createGame(17);b2Hand(s,'octopus-O2-1');
+ const s=startTurn1(17);b2Hand(s,'octopus-O2-1');
  const blockIds=Object.keys(s.blocks).sort(),dieIds=s.shark.bag.map(d=>d.id).sort();b5Conserved(s,blockIds,dieIds);
  for(const z of s.zones)s.blocks[z.blockId].visibility='hidden';
  const noTargetView=getView(s,'octopus');
@@ -81,7 +82,7 @@ test('B5裁定O2-1必须至少一个海藻区目标，有目标时隐藏全部�
 });
 const payZones=(t,exclude=[])=>{let total=0,ids=[];for(const c of t.requires.reveal.candidates){if(total>=t.cost)break;if(exclude.includes(c.zoneId))continue;if(c.weight<=t.cost-total){ids.push(c.zoneId);total+=c.weight;}}return ids;};
 test('B12足智多谋学满后只可隐藏本次新得且在版图上的任意子集',()=>{
- const s=createGame(17);for(const z of s.zones.slice(0,2))s.blocks[z.blockId].visibility='revealed';b2Hand(s,'octopus-O2-7');const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O2-7');assert.ok(t);
+ const s=startTurn1(17);for(const z of s.zones.slice(0,2))s.blocks[z.blockId].visibility='revealed';b2Hand(s,'octopus-O2-7');const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O2-7');assert.ok(t);
  const pay=t.requires.learningPayments.find(p=>p.gains.filter(g=>g.kind==='block').length>=1);assert.ok(pay);
  const firstGain=pay.gains.find(g=>g.kind==='block');
  let r=applyCommand(s,{type:t.type,cardUid:t.cardUid,reveal:pay.reveal,target:{gains:[firstGain]}});assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));let cur=r.state;
@@ -99,7 +100,7 @@ test('B12足智多谋学满后只可隐藏本次新得且在版图上的任意�
  assert.ok(all.state.pendingCardEffect.stage==='hide-gained-blocks');
 });
 test('B12这是陷阱！只能选当前隐藏陷阱，揭示后任意交换且不触发鲨鱼陷阱',()=>{
- const s=createGame(17);b2Hand(s,'octopus-O3-1');
+ const s=startTurn1(17);b2Hand(s,'octopus-O3-1');
  const trapZone=s.zones.find(z=>s.blocks[z.blockId]?.type==='trap'&&s.blocks[z.blockId].visibility==='hidden');assert.ok(trapZone);
  const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O3-1');assert.ok(t);
  b2Reject(s,{type:t.type,cardUid:t.cardUid,reveal:[],target:{zoneId:'center'}},'只能选择当前隐藏的陷阱');
@@ -115,7 +116,7 @@ test('B12这是陷阱！只能选当前隐藏陷阱，揭示后任意交换且�
  assert.equal(done.state.octopus.actionsRemaining,1);b5Conserved(done.state,Object.keys(s.blocks).sort(),s.shark.bag.map(d=>d.id).sort());
 });
 test('F1三混洗牌只提供支付后仍能完成目标的支付与目标',()=>{
- const make=(id,hidden)=>{const s=createGame(17);b2Hand(s,id);for(const z of s.zones)s.blocks[z.blockId].visibility=hidden.includes(z.id)?'hidden':'revealed';return s;};
+ const make=(id,hidden)=>{const s=startTurn1(17);b2Hand(s,id);for(const z of s.zones)s.blocks[z.blockId].visibility=hidden.includes(z.id)?'hidden':'revealed';return s;};
  const noPlay=(s,id)=>assert.ok(!getView(s,'octopus').legalCommands.some(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid===id));
  noPlay(make('octopus-O3-3',[]),'octopus-O3-3');
  noPlay(make('octopus-O3-3',['center','kelp-n','kelp-e']),'octopus-O3-3');
@@ -137,7 +138,7 @@ test('F1三混洗牌只提供支付后仍能完成目标的支付与目标',()=>
  assert.ok(t3.requires.shufflePayments.some(p=>p.reveal.includes(oct)),'章鱼作为费用不应被误筛');
 });
 test('B10突然闪避按更新后状态依次交换两次',()=>{
- const s=createGame(17);b2Hand(s,'octopus-O3-2');const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O3-2');assert.ok(t);
+ const s=startTurn1(17);b2Hand(s,'octopus-O3-2');const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O3-2');assert.ok(t);
  const pay=payZones(t),firstPair=t.requires.target.candidates[0];assert.equal(pay.length>0,true);
  const cmd={type:t.type,cardUid:t.cardUid,reveal:pay,target:{pairs:[[firstPair.a,firstPair.b]]}};
  const r=applyCommand(s,cmd);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'),JSON.stringify(r.events));
@@ -150,7 +151,7 @@ test('B10突然闪避按更新后状态依次交换两次',()=>{
  assert.deepEqual(applyCommand(JSON.parse(JSON.stringify(r.state)),{type:second.type,sourcePhysicalId:second.sourcePhysicalId,effectStep:second.effectStep,pairs:second.pairs}),done);
 });
 test('B11墨汁云雾支付3后章鱼与另两隐藏块三混洗',()=>{
- const s=createGame(17);b2Hand(s,'octopus-O3-3');const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O3-3');assert.ok(t);
+ const s=startTurn1(17);b2Hand(s,'octopus-O3-3');const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O3-3');assert.ok(t);
  const targets=t.requires.target.candidates.slice(0,2).map(z=>z.zoneId),pay=payZones(t,targets);assert.equal(pay.length>0,true);
  const oct=s.blocks['blk-octopus'].zoneId;
  b2Reject(s,{type:t.type,cardUid:t.cardUid,reveal:pay,target:{zoneIds:[oct,targets[0]]}},'另外两个方块不能包含章鱼');
@@ -161,7 +162,7 @@ test('B11墨汁云雾支付3后章鱼与另两隐藏块三混洗',()=>{
  assert.equal(cur.pendingShuffle??null,null);for(const z of [oct,...targets])assert.equal(cur.blocks[cur.zones.find(x=>x.id===z).blockId].visibility,'hidden');
 });
 test('B11铤而走险两隐藏块加中央块三混洗且中央可揭示',()=>{
- const s=createGame(17);b2Hand(s,'octopus-O3-4');s.blocks[s.zones.find(z=>z.id==='center').blockId].visibility='revealed';
+ const s=startTurn1(17);b2Hand(s,'octopus-O3-4');s.blocks[s.zones.find(z=>z.id==='center').blockId].visibility='revealed';
  const t=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O3-4');assert.ok(t);
  const targets=t.requires.target.candidates.filter(z=>z.zoneId!=='center').slice(0,2).map(z=>z.zoneId),pay=payZones(t,targets);assert.equal(pay.length>0,true);
  b2Reject(s,{type:t.type,cardUid:t.cardUid,reveal:pay,target:{zoneIds:[targets[0],'center']}},'中央方块单独计入，不能重复选择');
@@ -171,7 +172,7 @@ test('B11铤而走险两隐藏块加中央块三混洗且中央可揭示',()=>{
  assert.equal(cur.pendingShuffle??null,null);for(const z of ['center',...targets])assert.equal(cur.blocks[cur.zones.find(x=>x.id===z).blockId].visibility,'hidden');
 });
 test('B6 O2-3遁入暗影藏恰好两块后仅这两块进入双角色混洗',()=>{
- const s=createGame(17);b2Hand(s,'octopus-O2-3');
+ const s=startTurn1(17);b2Hand(s,'octopus-O2-3');
  const blockIds=Object.keys(s.blocks).sort(),dieIds=s.shark.bag.map(d=>d.id).sort();b5Conserved(s,blockIds,dieIds);
  const zones=s.zones.slice(0,2).map(z=>z.id);
  for(const z of zones)s.blocks[s.zones.find(x=>x.id===z).blockId].visibility='revealed';
@@ -237,7 +238,7 @@ test('B6 O2-3遁入暗影藏恰好两块后仅这两块进入双角色混洗',()
 });
 test('B5两实体藏一或二后进入对应可选后续',()=>{
  for(const id of ['octopus-O2-2','octopus-O2-4'])for(const count of [1,2]){
-  const s=createGame(17);b2Hand(s,id);
+  const s=startTurn1(17);b2Hand(s,id);
   const blockIds=Object.keys(s.blocks).sort(),dieIds=s.shark.bag.map(d=>d.id).sort();b5Conserved(s,blockIds,dieIds);
   const zones=s.zones.slice(0,2).map(z=>z.id);for(const z of zones)s.blocks[s.zones.find(x=>x.id===z).blockId].visibility='revealed';
   const cmd={type:'OCTOPUS_PLAY_CARD',cardUid:id,reveal:[],target:{zoneIds:zones.slice(0,count)}};
@@ -286,7 +287,7 @@ test('B5两实体藏一或二后进入对应可选后续',()=>{
 });
 test('B4龙虾隐藏全部揭示块且蟹补至5不丢超额手牌，一次性效果不耗行动',()=>{
  for(const food of ['cape-rock-lobster','red-rock-crab'])for(const extra of food==='red-rock-crab'?[0,2]:[0]){
-  const s=createGame(17),block=s.blocks[`blk-food-${food}`];
+  const s=startTurn1(17),block=s.blocks[`blk-food-${food}`];
   s.reserve=s.reserve.filter(id=>id!==block.id);if(s.octopus.eatPileFoodId===block.id)s.octopus.eatPileFoodId=null;
   block.location='food-track';s.foodTrack=[food];
   for(const z of s.zones.slice(0,3))s.blocks[z.blockId].visibility='revealed';
@@ -301,7 +302,7 @@ test('B4龙虾隐藏全部揭示块且蟹补至5不丢超额手牌，一次性�
 });
 test('B3两张瞒天过海各自支付后进入双角色盲抽混洗',()=>{
  for(const id of ['octopus-O1-1','octopus-O1-8']) {
-  const s=createGame(17);b2Hand(s,id);
+  const s=startTurn1(17);b2Hand(s,id);
   const pay=s.zones.filter(z=>s.blocks[z.blockId].visibility==='hidden'&&s.blocks[z.blockId].type==='shell').slice(0,2).map(z=>z.id);
   assert.equal(pay.length,2,'夹具须有两个可支付贝壳');
   const targets=s.zones.filter(z=>!pay.includes(z.id)&&s.blocks[z.blockId].visibility==='hidden').slice(0,2).map(z=>z.id);
@@ -353,12 +354,12 @@ test('B3两张瞒天过海各自支付后进入双角色盲抽混洗',()=>{
  }
 });
 test('B2隐藏伪装恰好藏两个不同已揭示实体，非法目标不扣费不复制',()=>{
- const s=createGame(17);b2Hand(s,'octopus-O1-2');
+ const s=startTurn1(17);b2Hand(s,'octopus-O1-2');
  const zones=s.zones.filter(z=>s.blocks[z.blockId].type==='shell').slice(0,2).map(z=>z.id);
  for(const id of zones)s.blocks[s.zones.find(z=>z.id===id).blockId].visibility='revealed';
  const cmd={type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O1-2',reveal:[],target:{zoneIds:zones}};
  const r=applyCommand(s,cmd);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));
- assert.equal(r.state.version,'kelp-day-v15-graph-25-v13-faq');
+ assert.equal(r.state.version,'kelp-day-v15-graph-26-blind-review');
  assert.equal(r.state.octopus.actionsRemaining,1);assert.equal(r.state.rng,s.rng);
  for(const id of zones)assert.equal(r.state.blocks[r.state.zones.find(z=>z.id===id).blockId].visibility,'hidden');
  b2Conserved(r.state);assert.equal(r.state.octopus.played.at(-1).physicalId,'octopus-O1-2');
@@ -369,14 +370,14 @@ test('B2隐藏伪装恰好藏两个不同已揭示实体，非法目标不扣费
 });
 test('B2隐藏伪装不足两个目标不能打出，隐藏1不冒充隐藏2',()=>{
  for(const count of [0,1]) {
-  const s=createGame(17);b2Hand(s,'octopus-O1-2');for(const z of s.zones.slice(0,count))s.blocks[z.blockId].visibility='revealed';
+  const s=startTurn1(17);b2Hand(s,'octopus-O1-2');for(const z of s.zones.slice(0,count))s.blocks[z.blockId].visibility='revealed';
   assert.ok(!getView(s,'octopus').legalCommands.some(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid==='octopus-O1-2'));
   b2Reject(s,{type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O1-2',target:{zoneIds:s.zones.slice(0,count).map(z=>z.id)}},'需要选择 2 个不同的已揭示方块');
  }
 });
 test('B2两张灵活躲避真实实体各支付1，交换保持状态且不能重复提交',()=>{
  for(const id of ['octopus-O1-3','octopus-O1-4']) {
-  const s=createGame(17);b2Hand(s,id);const a=s.zones.find(z=>z.id==='center').blockId,b=s.zones.find(z=>z.id==='kelp-n').blockId;
+  const s=startTurn1(17);b2Hand(s,id);const a=s.zones.find(z=>z.id==='center').blockId,b=s.zones.find(z=>z.id==='kelp-n').blockId;
   s.blocks[b].visibility='revealed';
   const cmd={type:'OCTOPUS_PLAY_CARD',cardUid:id,reveal:['kelp-e'],target:{pairs:[['center','kelp-n']]}};
   const r=applyCommand(s,cmd);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));
@@ -407,7 +408,7 @@ function b2PendingChecks(s) {
 }
 test('B2全新战术Learn1后进入废弃后续，手牌/刚所得/旧弃牌可选且不重复支付',()=>{
  for(const from of ['hand','gained','discard','skip']) {
-  const s=createGame(17),cmd=b2Tactics(s);
+  const s=startTurn1(17),cmd=b2Tactics(s);
   const old=s.octopus.draw.pop();s.octopus.discard.push(old);
   const gained=s.octopus.market.hide[0].physicalId,before=structuredClone(s),r=applyCommand(s,cmd);
   assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));assert.deepEqual(s,before);
@@ -431,7 +432,7 @@ test('B2全新战术Learn1后进入废弃后续，手牌/刚所得/旧弃牌可�
  }
 });
 test('B2全新战术必须Learn1，空来源不能只执行废弃，刚支付块可作为学习替换位',()=>{
- const s=createGame(17),cmd=b2Tactics(s);
+ const s=startTurn1(17),cmd=b2Tactics(s);
  b2Reject(s,{...cmd,target:{gains:[]}},'每步只能选择一项学习');
  const block=s.reserve.find(id=>s.blocks[id].type==='shell');
  const r=applyCommand(s,{...cmd,target:{gains:[{kind:'block',blockId:block,exchangeZoneId:cmd.reveal[0]}]}});
@@ -442,7 +443,7 @@ test('B2全新战术必须Learn1，空来源不能只执行废弃，刚支付块
 });
 test('B2融入环境只交换本次刚藏实体，显式跳过保留隐藏，JSON后续不重扣',()=>{
  for(const skip of [false,true]) {
-  const s=createGame(17);b2Hand(s,'octopus-O1-7');const zone='kelp-n',blockId=s.zones.find(z=>z.id===zone).blockId;
+  const s=startTurn1(17);b2Hand(s,'octopus-O1-7');const zone='kelp-n',blockId=s.zones.find(z=>z.id===zone).blockId;
   s.blocks[blockId].visibility='revealed';
   const cmd={type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O1-7',reveal:[],target:{zoneId:zone}},first=applyCommand(s,cmd);
   assert.ok(!first.events.some(e=>e.type==='COMMAND_REJECTED'));
@@ -461,7 +462,7 @@ test('B2融入环境只交换本次刚藏实体，显式跳过保留隐藏，JSO
 });
 
 test('第二次行动后仍可使用食物，然后显式结束且不可再行动',()=>{
- const s=createGame(17); s.foodTrack=['cape-rock-lobster'];
+ const s=startTurn1(17); s.foodTrack=['cape-rock-lobster'];
  const app=createInteraction(s,'octopus');
  assert.throws(()=>app.execute({type:'END_OCTOPUS_TURN'}));
  for(let i=0;i<2;i++) {const c=app.view().game.legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');app.execute({type:c.type,cardUid:c.cardUid});}
@@ -473,7 +474,7 @@ test('第二次行动后仍可使用食物，然后显式结束且不可再行�
 });
 
 test('交换隐藏与揭示方块时各自保持状态，候选也包含此对',()=>{
- const s=createGame(17);b2Hand(s,'octopus-O1-3');
+ const s=startTurn1(17);b2Hand(s,'octopus-O1-3');
  const center=s.zones.find(z=>z.id==='center').blockId,north=s.zones.find(z=>z.id==='kelp-n').blockId;
  s.blocks[north].visibility='revealed';
  const template=getView(s,'octopus').legalCommands.find(c=>c.cardUid==='octopus-O1-3');
@@ -485,7 +486,7 @@ test('交换隐藏与揭示方块时各自保持状态，候选也包含此对',
 });
 
 test('学习牌可交换刚用于付费的隐藏方块，候选标记须先揭示',()=>{
-  const s=createGame(17);
+  const s=startTurn1(17);
  const zone='kelp-n',block=s.zones.find(z=>z.id===zone).blockId;
  const app=createInteraction(s,'octopus');
   const template=app.view().game.legalCommands.find(c=>c.cardUid==='octopus-O1-5');
@@ -499,14 +500,14 @@ test('学习牌可交换刚用于付费的隐藏方块，候选标记须先揭�
 });
 
 test('未付费用的隐藏交换目标拒绝且支付无副作用',()=>{
-  const s=createGame(17);
+  const s=startTurn1(17);
  const snapshot=JSON.stringify(s);
   const r=applyCommand(s,{type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O1-5',reveal:['kelp-e'],target:{gains:[{kind:'block',blockId:'blk-double-shell',exchangeZoneId:'kelp-n'}]}});
  assert.ok(r.events.some(e=>e.type==='COMMAND_REJECTED'));assert.equal(JSON.stringify(r.state),snapshot);assert.equal(JSON.stringify(s),snapshot);
 });
 
 test('两个行动后直接调用不能绕过限制，结束后才弃掉已打出的牌',()=>{
- let s=createGame(17);s.octopus.actionsRemaining=0;s.octopus.played=[{uid:'played',cardId:'hide'}];
+ let s=startTurn1(17);s.octopus.actionsRemaining=0;s.octopus.played=[{uid:'played',cardId:'hide'}];
  for(const cmd of [{type:'OCTOPUS_DRAW'},{type:'OCTOPUS_DISCARD_HIDE',cardUid:s.octopus.hand[0].uid},{type:'OCTOPUS_PLAY_CARD',cardUid:s.octopus.hand[0].uid}]){
   const r=applyCommand(s,cmd);assert.ok(r.events.some(e=>e.type==='COMMAND_REJECTED'));assert.deepEqual(r.state,s);
  }
@@ -518,14 +519,14 @@ test('旧版本存档拒绝，当前命令历史可确定性重放',()=>{
  const old=createGame(17);old.version='kelp-day-v15-graph-10-growth-timing';
  assert.ok(applyCommand(old,{type:'OCTOPUS_DRAW'}).events.some(e=>e.type==='COMMAND_REJECTED'));
  assert.throws(()=>getView(old,'octopus'),/旧版存档/);
- let s=createGame(17);for(let i=0;i<2;i++)s=applyCommand(s,{type:'OCTOPUS_DISCARD_HIDE',cardUid:s.octopus.hand[0].uid}).state;
+ let s=startTurn1(17);for(let i=0;i<2;i++)s=applyCommand(s,{type:'OCTOPUS_DISCARD_HIDE',cardUid:s.octopus.hand[0].uid}).state;
  s=applyCommand(s,{type:'END_OCTOPUS_TURN'}).state;
  let replay=createGame(17);for(const h of s.history){const r=applyCommand(replay,h.command);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));replay=r.state;}
  assert.deepEqual(replay,s);
 });
 
 test('Fast Learning 拒绝重复获取同一备用方块且无副作用',()=>{
- const s=createGame(17), card=s.octopus.hand.find(c=>c.cardId==='fast-learning');
+ const s=startTurn1(17), card=s.octopus.hand.find(c=>c.cardId==='fast-learning');
  const zones=s.zones.filter(z=>s.blocks[z.blockId].type==='shell').slice(0,2).map(z=>z.id);
  for(const zone of zones)s.blocks[s.zones.find(z=>z.id===zone).blockId].visibility='revealed';
  const snapshot=structuredClone(s);
@@ -534,7 +535,7 @@ test('Fast Learning 拒绝重复获取同一备用方块且无副作用',()=>{
 });
 
 test('市场仅公开堆顶和数量且海螺模板不泄露抽牌堆顺序或组成',()=>{
- const s=createGame(17);s.foodTrack=['sea-snail'];
+ const s=startTurn1(17);s.foodTrack=['sea-snail'];
  const other=structuredClone(s);other.octopus.market.eat.splice(1,2,...other.octopus.market.eat.slice(1,3).reverse());
  other.octopus.draw[0]={uid:'secret-card',cardId:'sharp-senses'};
  for(const role of ['octopus','shark']){
@@ -550,7 +551,7 @@ test('市场仅公开堆顶和数量且海螺模板不泄露抽牌堆顺序或�
 });
 
 test('学习交互拒绝重复备用方块，两个不同备用方块可正常交换',()=>{
- const s=createGame(17),card=s.octopus.hand.find(c=>c.cardId==='fast-learning');
+ const s=startTurn1(17),card=s.octopus.hand.find(c=>c.cardId==='fast-learning');
  const zones=s.zones.filter(z=>s.blocks[z.blockId].type==='shell').slice(0,2).map(z=>z.id);
  for(const zone of zones)s.blocks[s.zones.find(z=>z.id===zone).blockId].visibility='revealed';
  const app=createInteraction(s,'octopus'); const template=app.view().game.legalCommands.find(c=>c.cardUid===card.uid);
@@ -567,7 +568,7 @@ test('学习交互拒绝重复备用方块，两个不同备用方块可正常�
 });
 
 test('本回合学过 Eat 后未翻开的下一张不出现在市场或学习候选',()=>{
- const s=createGame(17);s.octopus.eatLearnedThisTurn=1;
+ const s=startTurn1(17);s.octopus.eatLearnedThisTurn=1;
  const a=getView(s,'octopus');const alt=structuredClone(s);alt.octopus.market.eat.reverse();
  const b=getView(alt,'octopus');
  assert.deepEqual(a.octopus.market.eat,{count:s.octopus.market.eat.length,top:null});
@@ -576,7 +577,7 @@ test('本回合学过 Eat 后未翻开的下一张不出现在市场或学习候
 });
 
 test('同堆重复预选不得越界或预知牌，顺序学习需先翻出新堆顶',()=>{
- const s=createGame(17), card=s.octopus.hand.find(c=>c.cardId==='fast-learning');
+ const s=startTurn1(17), card=s.octopus.hand.find(c=>c.cardId==='fast-learning');
   const cmd={type:'OCTOPUS_PLAY_CARD',cardUid:card.uid,reveal:payment(s),target:{gains:[{kind:'card',pile:'move'},{kind:'card',pile:'move'}]}};
  for(const count of [0,1,2]){
   const state=structuredClone(s);state.octopus.market.move=state.octopus.market.move.slice(0,count);

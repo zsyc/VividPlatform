@@ -41,9 +41,10 @@ function activate(state, command, card) {
   const supplyBefore = state.shark.supply.length;
   const r = applyCommand(state, command);
   assert.ok(!r.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(r.events));
+  assert.ok(!r.events.some(e => e.type === 'AVAILABLE_CARD_ACTIVATED'));
   assert.equal(r.state.shark.cards.find(c => c.id === card.id).available, false);
   assert.equal(r.state.shark.cards.find(c => c.id === card.id).used, true);
-  assert.equal(r.state.shark.supply.length, supplyBefore - card.dice.length, 'granted dice must come from real supply');
+  assert.equal(r.state.shark.supply.length, supplyBefore, 'B6-1: available cards grant no dice from supply');
   assertDice(r.state);
   return r.state;
 }
@@ -58,7 +59,7 @@ function poolFromBag(s, colors) {
   return picked;
 }
 
-test('retained Reactive activation keeps all 35 dice (regression for bag snapshot overwrite)', () => {
+test('retained Reactive activation keeps all 35 dice without granting supply dice (B6-1)', () => {
   const { state, card } = kept(17, 'shark-S1-1');
   state.phase = 'shark-pre-roll';
   state.activeRole = 'shark';
@@ -71,7 +72,7 @@ test('retained Reactive activation keeps all 35 dice (regression for bag snapsho
   activate(state, command, card);
 });
 
-test('retained Hungry activation grants its real dice before drawing', () => {
+test('retained Hungry activation draws from bag without granting supply dice (B6-1)', () => {
   const { state, card } = kept(17, 'shark-S2-5');
   state.phase = 'shark-move';
   state.activeRole = 'shark';
@@ -83,8 +84,8 @@ test('retained Hungry activation grants its real dice before drawing', () => {
   const before = state.shark.bag.length + state.shark.pool.length;
   const r = applyCommand(state, command);
   assert.ok(!r.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(r.events));
-  assert.equal(r.state.shark.supply.length, supplyBefore - card.dice.length);
-  assert.equal(r.state.shark.bag.length + r.state.shark.pool.length, before + card.dice.length);
+  assert.equal(r.state.shark.supply.length, supplyBefore);
+  assert.equal(r.state.shark.bag.length + r.state.shark.pool.length, before);
   assert.equal(r.state.shark.cards.find(c => c.id === card.id).available, false);
   assert.equal(r.state.shark.cards.find(c => c.id === card.id).used, true);
   assertDice(r.state);
@@ -95,11 +96,11 @@ for (const [label, id, setup, type] of [
   ['Daring', 'shark-S1-3', s => { s.phase='shark-move'; s.activeRole='shark'; s.shark.drawWindow=true; poolFromBag(s,['current','strike']); }, 'SHARK_DARING'],
   ['Cunning', 'shark-S3-4', s => { s.phase='shark-move'; s.activeRole='shark'; s.shark.drawWindow=true; poolFromBag(s,['current','search']); }, 'SHARK_CUNNING'],
   ['Vigilant', 'shark-S1-2', s => { s.phase='shark-move'; s.activeRole='shark'; s.shark.drawWindow=true; poolFromBag(s,['current']); }, 'SHARK_VIGILANT'],
-  ['Agile', 'shark-S3-1', s => { s.phase='shark-move'; s.activeRole='shark'; const move=getView(s,'shark').legalCommands.find(c=>c.type==='MOVE'); Object.assign(s,applyCommand(s,move).state); s.phase='shark-move'; s.activeRole='shark'; }, 'SHARK_AGILE'],
+  ['Agile', 'shark-S3-1', s => { s.shark.position={space:0,facing:'center',incoming:null}; s.phase='shark-move'; s.activeRole='shark'; const move=getView(s,'shark').legalCommands.find(c=>c.type==='MOVE'); Object.assign(s,applyCommand(s,move).state); s.phase='shark-move'; s.activeRole='shark'; }, 'SHARK_AGILE'],
   ['Observant', 'shark-S1-5', s => { s.phase='trap'; s.activeRole='shark'; s.pendingTrap={type:'hide-2',zoneId:'center'}; }, 'SHARK_OBSERVANT'],
   ['Ruthless', 'shark-S1-6', s => { s.phase='shark-move'; s.activeRole='shark'; s.shark.drawWindow=true; poolFromBag(s,['search']); }, 'SHARK_RUTHLESS'],
 ]) {
-  test(`retained ${label} activation grants real supply dice and keeps conservation`, () => {
+  test(`retained ${label} activation resolves card effect without supply dice and keeps conservation`, () => {
     const { state, card } = kept(17, id);
     setup(state);
     const command = getView(state, 'shark').legalCommands.find(c => c.type === type && c.cardId === card.id);
@@ -108,11 +109,11 @@ for (const [label, id, setup, type] of [
   });
 }
 
-test('retained Fraud activation grants real supply dice when search reveals the octopus', () => {
+test('retained Fraud activation offers optional window on octopus search without supply dice (B6-1/B6-3)', () => {
   const { state, card } = kept(17, 'shark-S2-2');
   state.phase = 'shark-actions';
   state.activeRole = 'shark';
-  state.shark.position.space = 2;
+  state.shark.position = { space: 2, facing: 'center', incoming: null };
   const die = state.shark.bag.splice(state.shark.bag.findIndex(d => d.color === 'search'), 1)[0];
   die.value = 6;
   state.shark.pool = [die];
@@ -130,17 +131,22 @@ test('retained Fraud activation grants real supply dice when search reveals the 
   const supplyBefore = state.shark.supply.length;
   let out = applyCommand(state, search).state;
   out = applyCommand(out, { type: 'END_ACTION_PLACEMENT' }).state;
-  const result = applyCommand(out, { type: 'REVEAL_ACTION', dieId: search.dieId, zoneId: search.zoneId });
+  const revealed = applyCommand(out, { type: 'REVEAL_ACTION', dieId: search.dieId, zoneId: search.zoneId });
+  assert.equal(revealed.state.phase, 'fraud');
+  const fraudCmd = getView(revealed.state, 'shark').legalCommands.find(c => c.type === 'SHARK_FRAUD' && c.cardId === card.id);
+  assert.ok(fraudCmd);
+  const result = applyCommand(revealed.state, fraudCmd);
   assert.ok(!result.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(result.events));
-  assert.equal(result.state.shark.supply.length, supplyBefore - card.dice.length);
+  assert.equal(result.state.shark.supply.length, supplyBefore);
+  assert.equal(result.state.blocks['blk-octopus'].zoneId, 'center');
   assert.equal(result.state.shark.cards.find(c => c.id === card.id).available, false);
   assert.equal(result.state.shark.cards.find(c => c.id === card.id).used, true);
   assertDice(result.state);
 });
 
-test('retained Hungry with empty bag and insufficient supply offers no doomed command and rejects with the true reason', () => {
+test('retained Hungry with empty bag and empty supply still allows current recycle under B6-1', () => {
   const { state, card } = kept(17, 'shark-S2-5');
-  const removed=state.shark.supply.filter(d => card.dice.includes(d.color));
+  const removed = state.shark.supply.filter(d => card.dice.includes(d.color));
   state.shark.supply = state.shark.supply.filter(d => !card.dice.includes(d.color));
   state.shark.hunger.push(...removed);
   state.shark.hunger.push(...state.shark.bag.splice(0));
@@ -153,19 +159,19 @@ test('retained Hungry with empty bag and insufficient supply offers no doomed co
   state.activeRole = 'shark';
   state.shark.drawWindow = true;
   const view = getView(state, 'shark');
-  assert.equal(view.legalCommands.filter(c => c.type === 'SHARK_HUNGRY' && c.cardId === card.id).length, 0);
-  assert.equal(view.shark.availableCards.find(c => c.id === card.id).availableSupplyBlocked, true);
-  const before = structuredClone(state);
-  const r = applyCommand(state, { type: 'SHARK_HUNGRY', cardId: card.id, spaceId: 'cur-0' });
-  assert.equal(r.events[0]?.type, 'COMMAND_REJECTED');
-  assert.equal(r.events[0]?.reason, '待使用牌获骰的骰子供应不足');
-  assert.deepEqual(r.state, before);
+  const hungry = view.legalCommands.find(c => c.type === 'SHARK_HUNGRY' && c.cardId === card.id && c.spaceId === 'cur-0');
+  assert.ok(hungry);
+  assert.equal(view.shark.availableCards.find(c => c.id === card.id).availableSupplyBlocked, false);
+  const r = applyCommand(state, hungry);
+  assert.ok(!r.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(r.events));
+  assert.equal(r.state.currentSpaces[0].value, null);
+  assert.equal(r.state.shark.pool.length, 1);
   assertDice(r.state);
 });
 
-test('retained Reactive with insufficient supply offers no doomed command and rejects with the true reason', () => {
+test('retained Reactive with empty supply is never blocked under B6-1', () => {
   const { state, card } = kept(17, 'shark-S1-1');
-  const removed=state.shark.supply.filter(d => card.dice.includes(d.color));
+  const removed = state.shark.supply.filter(d => card.dice.includes(d.color));
   state.shark.supply = state.shark.supply.filter(d => !card.dice.includes(d.color));
   state.shark.hunger.push(...removed);
   const a = state.shark.bag.splice(state.shark.bag.findIndex(d => d.color === 'current'), 1)[0];
@@ -175,12 +181,8 @@ test('retained Reactive with insufficient supply offers no doomed command and re
   state.phase = 'shark-pre-roll';
   state.activeRole = 'shark';
   const view = getView(state, 'shark');
-  assert.equal(view.legalCommands.filter(c => c.type === 'SHARK_REACTIVE' && c.cardId === card.id).length, 0);
-  assert.equal(view.shark.availableCards.find(c => c.id === card.id).availableSupplyBlocked, true);
-  const before = structuredClone(state);
-  const r = applyCommand(state, { type: 'SHARK_REACTIVE', cardId: card.id, returnDieIds: [a.id, b.id], replacementDieId: a.id });
-  assert.equal(r.events[0]?.type, 'COMMAND_REJECTED');
-  assert.equal(r.events[0]?.reason, '待使用牌获骰的骰子供应不足');
-  assert.deepEqual(r.state, before);
-  assertDice(r.state);
+  const cmd = view.legalCommands.find(c => c.type === 'SHARK_REACTIVE' && c.cardId === card.id);
+  assert.ok(cmd);
+  assert.equal(view.shark.availableCards.find(c => c.id === card.id).availableSupplyBlocked, false);
+  activate(state, cmd, card);
 });

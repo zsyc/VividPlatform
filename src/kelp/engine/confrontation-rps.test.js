@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createGame,applyCommand,getView} from './kelp-engine.js';
 
 const choices=['yellow','red','turquoise'];
-function setup(){const s=createGame(17);s.phase='confrontation';s.activeRole='shark';s.confrontation={active:true,round:3,remaining:{octopus:[...choices],shark:[...choices]},chosen:{octopus:null,shark:null},die:{id:'fixture-confrontation',color:'strike',value:1},lastResult:null};return s;}
+function setup(){const s=createGame(17);s.shark.position={space:0,facing:'center',incoming:null};s.phase='confrontation';s.activeRole='shark';s.confrontation={active:true,round:3,remaining:{octopus:[...choices],shark:[...choices]},chosen:{octopus:null,shark:null},die:{id:'fixture-confrontation',color:'strike',value:1},lastResult:null};return s;}
 test('三色九组合：同色鲨鱼胜，异色章鱼逃脱',()=>{
  for(let i=0;i<3;i++) for(let j=0;j<3;j++) {
   let s=setup(); s=applyCommand(s,{type:'CONFRONTATION_CHOICE',role:'octopus',color:choices[i]}).state;
@@ -21,7 +21,7 @@ test('三色九组合：同色鲨鱼胜，异色章鱼逃脱',()=>{
   }
   if(winner==='shark'){assert.equal(r.state.winner,'shark');assert.equal(r.state.phase,'gameover');}
   else if(winner==='octopus'){
-   assert.equal(r.state.phase,'confrontation-strategy'); assert.equal(r.state.shark.hunger.length,0);
+   assert.equal(r.state.phase,'confrontation-strategy'); assert.equal(r.state.shark.hunger.length,1);
    r.state=applyCommand(r.state,{type:'CONFRONTATION_SKIP_STRATEGY',role:'octopus'}).state;
    assert.equal(r.state.phase,'shark-actions'); assert.equal(r.state.shark.hunger.length,1);
    for(const role of ['octopus','shark']) assert.equal(getView(r.state,role).confrontation.lastResult.octopusColor,choices[i]);
@@ -41,12 +41,11 @@ test('已有五颗时逃脱放入第六颗并继续鲨鱼回合',()=>{
  assert.equal(r.state.phase,'shark-actions'); assert.equal(r.state.activeRole,'shark');
  assert.equal(r.state.winner,null);
 });
-test('章鱼获胜时第七颗饥饿骰结束游戏，鲨鱼获胜优先',()=>{
+test('章鱼获胜时第七颗饥饿骰立即结束游戏跳过生存策略，鲨鱼获胜优先',()=>{
  for(const [color,winner] of [['red','octopus'],['yellow','shark']]){
   let s=setup();s.shark.hunger=[1,2,3,4,5,6].map((value,i)=>({id:`fixture-hunger-${i}`,color:'strike',value}));
   s=applyCommand(s,{type:'CONFRONTATION_CHOICE',role:'octopus',color:'yellow'}).state;
-  let r=applyCommand(s,{type:'CONFRONTATION_CHOICE',role:'shark',color});
-  if(winner==='octopus') r=applyCommand(r.state,{type:'CONFRONTATION_SKIP_STRATEGY',role:'octopus'});
+  const r=applyCommand(s,{type:'CONFRONTATION_CHOICE',role:'shark',color});
   assert.equal(r.state.winner,winner); assert.equal(r.state.phase,'gameover');
   assert.equal(r.state.shark.hunger.length,winner==='octopus'?7:6);
   for(const role of ['octopus','shark']) assert.equal(getView(r.state,role).confrontation.lastResult.winner,winner);

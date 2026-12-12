@@ -8,6 +8,7 @@ import { DAY_V15_PORTS } from '../geometry/day-v15-ports.js';
 // Constructed card/dice states: no printed cost or granted dice are asserted.
 function fixture() {
   const s = createGame(7);
+  s.shark.position = { space: 0, facing: 'center', incoming: null };
   s.activeRole = 'shark'; s.phase = 'shark-move'; s.shark.drawWindow = true;
   s.shark.cards = [{ id: 'fixture-daring', cardId: 'daring', name: 'Daring', used: false, dataStatus: 'test-fixture' }];
   s.shark.pool = [{ id:'red', color:'strike', value:2 }, { id:'blue', color:'current', value:3 }];
@@ -203,20 +204,23 @@ test('Agile reverses heading before moving, once, through command-template inter
   assert.ok(applyCommand(late,cmd).events.some(e=>e.type==='COMMAND_REJECTED'));
 });
 
-// The existing turn model excludes only an exact 180-degree turn, not all obtuse turns.
-test('Agile uses the same turn policy for the reversed heading', () => {
+// B1-1: Agile 180-degree reversal restricts exit strictly to incoming port.
+test('Agile reversal exits ONLY via incoming port and forbids forward exits (B1-1)', () => {
  let checked=0;
  for(let seed=1;seed<=30;seed++) {
   let s=fixture(); s.rng=seed;
   for(const move of getView(s,'shark').legalCommands.filter(c=>c.type==='MOVE')) {
    let a=applyCommand(s,move).state; a.phase='shark-move'; a.shark.cards=[{id:'ag',cardId:'agile',used:false}];
    const ports=DAY_V15_PORTS[`cur-${a.shark.position.space}`], incoming=ports.find(p=>p.id===a.shark.position.incoming);
-   const candidate=ports.find(p=>p.id!==incoming.id && p.vector.x*incoming.vector.x+p.vector.y*incoming.vector.y<0 && p.vector.x*incoming.vector.x+p.vector.y*incoming.vector.y>-1+1e-10);
-   if(!candidate) continue;
-   const cmd=getView(a,'shark').legalCommands.find(c=>c.type==='SHARK_AGILE'); a=applyCommand(a,cmd).state;
+   const cmd=getView(a,'shark').legalCommands.find(c=>c.type==='SHARK_AGILE');
+   if(!cmd) continue;
+   a=applyCommand(a,cmd).state;
    const paths=getView(a,'shark').legalCommands.filter(c=>c.type==='MOVE');
-   if(paths.some(c=>c.path[0]===candidate.id)) {checked++; break;}
-   assert.fail('non-opposite exit incorrectly excluded after reversal');
+   if(paths.length) {
+     assert.ok(paths.every(c=>c.path[0]===incoming.id), 'every reversed move must exit via incoming port only');
+     checked++;
+     break;
+   }
   }
   if(checked) break;
  }

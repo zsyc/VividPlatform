@@ -110,8 +110,8 @@ test('Adventure keep moves the card to the public available area and uses its di
   const supplyBefore = move.shark.supply.length;
   const result = applyCommand(move, use);
   assert.ok(!result.events.some(e => e.type === 'COMMAND_REJECTED'), JSON.stringify(result.events));
-  assert.ok(result.events.some(e => e.type === 'AVAILABLE_CARD_ACTIVATED'));
-  assert.equal(result.state.shark.supply.length, supplyBefore - available.dice.length);
+  assert.ok(!result.events.some(e => e.type === 'AVAILABLE_CARD_ACTIVATED'));
+  assert.equal(result.state.shark.supply.length, supplyBefore);
   assert.equal(diceInventory(result.state).length, inventoryBefore);
   assert.equal(result.state.shark.cards.find(c => c.id === available.id).available, false);
   assert.equal(result.state.shark.cards.find(c => c.id === available.id).used, true);
@@ -135,7 +135,7 @@ test('Adventure rejects outside energy, empty deck, wrong role, stale and repeat
   assert.equal(kept.shark.pendingAdventure, null);
 });
 
-test('Adventure gain is not offered and is rejected exactly when supply is insufficient; keep remains legal', () => {
+test('Adventure gain stays legal when supply is insufficient and takes 0..N available dice without rejection (2B-4)', () => {
   const s = adventureState();
   const top = s.shark.deck[0];
   const moved = s.shark.supply.filter(d => top.dice.includes(d.color));
@@ -143,16 +143,16 @@ test('Adventure gain is not offered and is rejected exactly when supply is insuf
   s.shark.bag.push(...moved);
   const command = getView(s, 'shark').legalCommands.find(c => c.type === 'SHARK_ADVENTURE');
   const drawn = applyCommand(s, command).state;
-  assert.equal(drawn.shark.pendingAdventure.canGainDice, false);
+  assert.equal(drawn.shark.pendingAdventure.canGainDice, true);
   const legal = getView(drawn, 'shark').legalCommands;
-  assert.ok(!legal.some(c => c.type === 'SHARK_ADVENTURE_GAIN'));
+  const gainCmd = legal.find(c => c.type === 'SHARK_ADVENTURE_GAIN');
+  assert.ok(gainCmd);
   assert.ok(legal.some(c => c.type === 'SHARK_ADVENTURE_KEEP'));
-  const forged = { type: 'SHARK_ADVENTURE_GAIN', cardId: top.id, step: drawn.shark.pendingAdventure.step };
-  rejectedExactly(drawn, forged);
-  const keep = legal.find(c => c.type === 'SHARK_ADVENTURE_KEEP');
-  const kept = applyCommand(drawn, keep).state;
-  assert.equal(kept.shark.pendingAdventure, null);
-  assertInventory(kept);
+  const gained = applyCommand(drawn, gainCmd);
+  assert.ok(!gained.events.some(e => e.type === 'COMMAND_REJECTED'));
+  assert.equal(gained.state.shark.pendingAdventure, null);
+  assert.ok(gained.state.shark.discard.some(c => c.id === top.id));
+  assertInventory(gained.state);
 });
 
 test('Adventure pending and available cards are public to the octopus view but deck order is not', () => {
@@ -172,7 +172,7 @@ test('Adventure pending and available cards are public to the octopus view but d
 });
 
 
-test('Adventure keeping an immediate/no-timing card leaves the energy turn playable (idle card, not a lock)', () => {
+test('Adventure keeping Hostile (manual on Shark turn) or no-timing Fierce leaves energy turn playable (B6-1/B6-2)', () => {
   for (const id of ['shark-S3-3','shark-S1-4']) {
     const s=adventureState();
     const card=takeRealShark(s,id);
@@ -187,8 +187,8 @@ test('Adventure keeping an immediate/no-timing card leaves the energy turn playa
     assert.equal(keep.shark.pendingAdventure,null);
     const view=getView(keep,'shark');
     const availableView=view.shark.availableCards.find(c=>c.id===card.id);
-    assert.equal(availableView.availableNoTiming,true);
-    assert.ok(!view.legalCommands.some(c=>c.cardId===card.id),'immediate/none card has no later play command');
+    assert.equal(availableView.availableNoTiming, id === 'shark-S1-4');
+    assert.equal(view.legalCommands.some(c=>c.cardId===card.id), id === 'shark-S3-3');
     assert.ok(view.legalCommands.some(c=>c.type==='END_SHARK_ENERGY'),'energy can still end');
     const next=applyCommand(keep,view.legalCommands.find(c=>c.type==='END_SHARK_ENERGY')).state;
     assert.equal(next.phase,'octopus');

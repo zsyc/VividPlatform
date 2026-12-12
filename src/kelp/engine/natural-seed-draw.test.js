@@ -5,7 +5,7 @@ import { applyCommand, createGame, getView } from './kelp-engine.js';
 // 预览页用 ?seed= 复现自然局；这些用例把「哪个 seed 第 1 次抽骰抽到什么」钉住，
 // 免得 RNG 调整后 scripts/e2e-natural.mjs 的假设静默失效。
 function firstSharkDraw(seed) {
-  let state = createGame(seed);
+  let state = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
   const legal = (role) => getView(state, role).legalCommands;
   for (let i = 0; i < 2; i += 1) {
     const discard = legal('octopus').find((c) => c.type === 'OCTOPUS_DISCARD_HIDE');
@@ -25,11 +25,11 @@ function firstSharkDraw(seed) {
   return state;
 }
 
-test('seed 17 第 1 次抽骰固定为真实市场版本骰序', () => {
+test('seed 17 第 1 次抽骰固定为真实市场版本骰序（61 次 setup RNG 后含 search 分支）', () => {
   const state = firstSharkDraw(17);
   assert.deepEqual(
     state.shark.pool.map((die) => `${die.color}:${die.value}`),
-    ['search:1', 'strike:2'],
+    ['current:4', 'search:1'],
   );
 });
 
@@ -37,12 +37,12 @@ test('B1 seed 1 第1次抽骰为真实市场版本固定骰序', () => {
   const state = firstSharkDraw(1);
   assert.deepEqual(
     state.shark.pool.map((die) => `${die.color}:${die.value}`),
-    ['current:4', 'strike:4'],
+    ['current:4', 'current:4'],
   );
 });
 
-test('B1 seed 4 第1次抽骰保留搜索分支且不自我降级',()=>{
- assert.deepEqual(firstSharkDraw(4).shark.pool.map(d=>`${d.color}:${d.value}`),['search:6','current:3']);
+test('B1 seed 4 第1次抽骰为真实市场版本固定骰序', () => {
+  assert.deepEqual(firstSharkDraw(4).shark.pool.map(d => `${d.color}:${d.value}`), ['current:2', 'current:6']);
 });
 
 test('同一 seed 重复开局得到相同骰序', () => {

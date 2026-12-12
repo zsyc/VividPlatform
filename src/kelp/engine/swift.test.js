@@ -41,7 +41,7 @@ test('Swift 两段水流严格递减时生成路线且成长轨只收第一颗',
  const s=createGame(17);s.phase='shark-move';s.activeRole='shark';s.shark.position={space:0,facing:'center',incoming:null};const card=takeRealShark(s,'shark-S2-4');s.shark.cards=[card];
  for(const [index,value] of [[16,3],[17,2]]){s.currentSpaces[index].value=value;s.currentSpaces[index].die={id:`d${index}`,color:'current',value};}
  const view=getView(s,'shark');
- assert.match(view.options.swiftLimitation,/整步跨多段水流仍须严格递减/);
+ assert.match(view.options.swiftLimitation,/两段水流各自严格递减/);
  const step=view.options.moveSteps.find(x=>x.swiftCardId===card.id&&x.skipped.length===2);
  assert.ok(step,'strictly decreasing two-current route should be generated');
  for(const candidate of view.options.moveSteps.filter(x=>x.swiftCardId===card.id)) assert.equal(s.currentSpaces.find(space=>space.id===candidate.destination).value,null,'Swift 终点必须是空 Current');
@@ -53,9 +53,13 @@ test('Swift 两段水流严格递减时生成路线且成长轨只收第一颗',
  assert.equal(result.state.currentSpaces[17].value,2,'the second crossed current stays on the board');
  assert.equal(result.state.currentSpaces[17].die.id,'d17');
 
- const reversed=createGame(17);reversed.phase='shark-move';reversed.activeRole='shark';reversed.shark.position={space:0,facing:'center',incoming:null};reversed.shark.cards=[takeRealShark(reversed,'shark-S2-4')];
- for(const [index,value] of [[16,2],[17,3]]){reversed.currentSpaces[index].value=value;reversed.currentSpaces[index].die={id:`d${index}`,color:'current',value};}
- assert.ok(!getView(reversed,'shark').options.moveSteps.some(x=>x.swiftCardId&&x.skipped.length===2));
+ const crossNonDec=createGame(17);crossNonDec.phase='shark-move';crossNonDec.activeRole='shark';crossNonDec.shark.position={space:0,facing:'center',incoming:null};crossNonDec.shark.cards=[takeRealShark(crossNonDec,'shark-S2-4')];
+ for(const [index,value] of [[16,2],[17,3]]){crossNonDec.currentSpaces[index].value=value;crossNonDec.currentSpaces[index].die={id:`d${index}`,color:'current',value};}
+ assert.ok(getView(crossNonDec,'shark').options.moveSteps.some(x=>x.swiftCardId&&x.skipped.length===2&&x.skipped[0]==='cur-16'&&x.skipped[1]==='cur-17'),'跨中间空水流格的两段各自递减允许跨段不递减 (B6-4/2B-2)');
+
+ const sameSegNonDec=createGame(17);sameSegNonDec.phase='shark-move';sameSegNonDec.activeRole='shark';sameSegNonDec.shark.position={space:0,facing:'center',incoming:null};sameSegNonDec.shark.cards=[takeRealShark(sameSegNonDec,'shark-S2-4')];
+ for(const [index,value] of [[1,2],[2,3]]){sameSegNonDec.currentSpaces[index].value=value;sameSegNonDec.currentSpaces[index].die={id:`d${index}`,color:'current',value};}
+ assert.ok(!getView(sameSegNonDec,'shark').options.moveSteps.some(x=>x.swiftCardId&&x.skipped.includes('cur-1')&&x.skipped.includes('cur-2')),'单段内相邻水流非严格递减仍禁止');
 
  const forged={type:'MOVE',swiftCardId:'missing',path:view.legalCommands.find(x=>x.swiftCardId)?.path??[]};
  assert.ok(applyCommand(s,forged).events.some(e=>e.type==='COMMAND_REJECTED'));
