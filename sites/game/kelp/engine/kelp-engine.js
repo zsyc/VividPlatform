@@ -1326,14 +1326,36 @@ function candidateLearningGains(s) {
   return gains;
 }
 
+function cloneLearningProbe(s) {
+  const blocks = {};
+  for (const [id, b] of Object.entries(s.blocks)) blocks[id] = { ...b };
+  return {
+    activeRole: s.activeRole,
+    zones: s.zones.map((z) => ({ ...z })),
+    blocks,
+    reserve: [...s.reserve],
+    octopus: {
+      market: {
+        move: [...s.octopus.market.move],
+        hide: [...s.octopus.market.hide],
+        learn: [...s.octopus.market.learn],
+        eat: [...s.octopus.market.eat],
+      },
+      discard: [],
+      eatLearnedThisTurn: s.octopus.eatLearnedThisTurn,
+      eatPileFoodId: s.octopus.eatPileFoodId,
+    },
+  };
+}
+
 /**
  * 规则书 p.7：打牌前必须能完成整张牌的效果；p.9 的 Learn 2 是“获得 2 项”，
  * 不像南非鲍食物效果的 “up to 3” 可以少做，因此必须能凑满 amount 项。
- * 在克隆状态上按实际校验规则逐项推演，避免只凭数量粗略判断。
+ * 在轻量克隆状态上按实际校验规则逐项推演，避免只凭数量粗略判断或深拷贝 history/shark。
  */
 function canCompleteLearning(s, firstGains, remaining, eatLimit, context = {}) {
   if (remaining <= 0) return true;
-  const probe = JSON.parse(JSON.stringify(s));
+  const probe = cloneLearningProbe(s);
   const firstError = validateGains(probe, firstGains, { max: firstGains.length + remaining, eatLimit, ...context });
   if (firstError) return false;
   const nextContext = nextLearningContext(probe, firstGains, context);
@@ -1344,6 +1366,7 @@ function canCompleteLearning(s, firstGains, remaining, eatLimit, context = {}) {
 }
 
 function validRevealSubsets(s, cost) {
+  if (cost === 0) return [[]];
   const hidden = hiddenZoneOptions(s);
   const subsets = [];
   for (let mask = 0; mask < 2 ** hidden.length; mask += 1) {
@@ -1363,20 +1386,22 @@ function learningAmount(card, reveal, s) {
 // 每一候选都对应实际支付后的状态；不假设其他隐藏块已揭示。
 function learningPayments(s, card) {
   const payments=[];
+  const eatLimit = card.effect.eatLimit ?? 1;
   for(const reveal of validRevealSubsets(s,card.cost)) {
-    const probe=clone(s);
+    const probe=cloneLearningProbe(s);
     for(const id of reveal)blockAtZone(probe,id).visibility='revealed';
     const amount=learningAmount(card,reveal,probe);
-    const gains=legalLearningGains(probe,amount,card.effect.eatLimit??1);
-    const target=learnTargetOptions(probe,1,card.effect.eatLimit??1,0,amount);
+    const gains=legalLearningGains(probe,amount,eatLimit);
+    if(!gains.length) continue;
+    const target=learnTargetOptions(probe,1,eatLimit,0,amount,{},[...gains]);
     if(amount>1)target.staged={step:1,total:amount};
-    if(gains.length)payments.push({reveal,gains,amount,target});
+    payments.push({reveal,gains,amount,target});
   }
   return payments;
 }
 
 function shuffleTargetOptions(s,card,reveal) {
-  const probe=clone(s);
+  const probe=cloneLearningProbe(s);
   for(const id of reveal)blockAtZone(probe,id).visibility='revealed';
   if(card.effect.type==='reveal-octopus-if-hidden') {
     const octopus=blockByType(probe,'octopus');
@@ -3549,13 +3574,16 @@ function sharkSupportMatrix() {
     return { physicalId: face.physicalId, name: face.name, status: sharkRuntimeSupport(card) };
   });
 }
+let cachedSharkSupportNotice = null;
 function sharkSupportNotice() {
+  if (cachedSharkSupportNotice !== null) return cachedSharkSupportNotice;
   const matrix = sharkSupportMatrix();
   const group = (status) => matrix.filter((item) => item.status === status).map((item) => item.physicalId);
   const implemented = group('shark-implemented');
   const partial = group('shark-partial');
   const missing = group('shark-not-implemented');
-  return `章鱼24张牌效已验收；鲨鱼真实市场与购买已接入；已实现 ${implemented.length} 张：${implemented.join('、')}；部分实现 ${partial.length} 张：${partial.join('、')}；未接入 ${missing.length} 张：${missing.join('、')}；非整局验收。`;
+  cachedSharkSupportNotice = `章鱼24张牌效已验收；鲨鱼真实市场与购买已接入；已实现 ${implemented.length} 张：${implemented.join('、')}；部分实现 ${partial.length} 张：${partial.join('、')}；未接入 ${missing.length} 张：${missing.join('、')}；非整局验收。`;
+  return cachedSharkSupportNotice;
 }
 
 function cardView(entry) {
@@ -3574,25 +3602,29 @@ function cardView(entry) {
   };
 }
 
+let cachedGeometryTemplate = null;
 function geometryView() {
-  return {
-    board: clone(BOARD),
-    viewBox: BOARD.viewBox,
-    perimeter: CURRENT_SPACE_GEOMETRY.map((space) => ({ x: space.x, y: space.y })),
-    currentOrder: CURRENT_SPACE_GEOMETRY.map((space) => space.id),
-    zones: ZONE_GEOMETRY.map((zone) => clone(zone)),
-    currentSpaces: CURRENT_SPACE_GEOMETRY.map((space) => clone(space)),
-    dens: CURRENT_SPACE_GEOMETRY
-      .filter((space) => space.denZoneId)
-      .map((space) => ({
-        spaceId: space.id,
-        index: space.index,
-        zoneId: space.denZoneId,
-        zoneName: space.denZoneName,
-        x: space.x,
-        y: space.y,
-      })),
-  };
+  if (!cachedGeometryTemplate) {
+    cachedGeometryTemplate = {
+      board: clone(BOARD),
+      viewBox: BOARD.viewBox,
+      perimeter: CURRENT_SPACE_GEOMETRY.map((space) => ({ x: space.x, y: space.y })),
+      currentOrder: CURRENT_SPACE_GEOMETRY.map((space) => space.id),
+      zones: ZONE_GEOMETRY.map((zone) => clone(zone)),
+      currentSpaces: CURRENT_SPACE_GEOMETRY.map((space) => clone(space)),
+      dens: CURRENT_SPACE_GEOMETRY
+        .filter((space) => space.denZoneId)
+        .map((space) => ({
+          spaceId: space.id,
+          index: space.index,
+          zoneId: space.denZoneId,
+          zoneName: space.denZoneName,
+          x: space.x,
+          y: space.y,
+        })),
+    };
+  }
+  return structuredClone(cachedGeometryTemplate);
 }
 
 function octopusPublicView(s) {
@@ -3856,13 +3888,13 @@ function learnPileOptions(s) {
 }
 
 function afterRevealState(s, reveal) {
-  const probe = clone(s);
+  const probe = cloneLearningProbe(s);
   for (const id of reveal) blockAtZone(probe, id).visibility = 'revealed';
   return probe;
 }
 
-function learnTargetOptions(s, max, eatLimit = 1, revealCost = 0, remaining = 1, context = {}) {
-  const legalGains = legalLearningGains(s, remaining, eatLimit, context);
+function learnTargetOptions(s, max, eatLimit = 1, revealCost = 0, remaining = 1, context = {}, precomputedLegalGains = null) {
+  const legalGains = precomputedLegalGains ?? legalLearningGains(s, remaining, eatLimit, context);
   const usedZones = new Set(context.usedExchangeZones || []);
   const excludedBlocks = new Set(context.exchangedOutBlocks || []);
   return {
