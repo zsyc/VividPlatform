@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createGame, applyCommand, getView} from './kelp-engine.js';
 
 test('full growth track returns the actual search die to the bag', () => {
- let s=createGame(17); s.phase='shark-actions'; s.activeRole='shark'; s.shark.position.space=2;
+ let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state; s.pendingSetup=null; s.phase='shark-actions'; s.activeRole='shark'; s.shark.position.space=2;
  const index=s.shark.bag.findIndex(d=>d.color==='search'); const die=s.shark.bag.splice(index,1)[0]; die.value=6; s.shark.pool=[die];
  s.shark.growth.forEach(t=>t.active=true);
  const cmd=getView(s,'shark').legalCommands.find(c=>c.type==='SEARCH'); assert.ok(cmd);
@@ -51,8 +51,8 @@ test('Vigilant preserves every physical die while a die is saved',()=>{
  assert.deepEqual(s.shark.cards[0].savedDie,die);conserved(s,ids);
 });
 for (const color of ['current','search','strike']) test(`Vigilant ${color} die keeps its identity across turns and placement`,()=>{
- let s=createGame(17),ids=s.shark.bag.map(d=>d.id).sort();
- s.phase='shark-move';s.activeRole='shark';s.shark.drawWindow=true;s.shark.position.space=2;
+ let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state,ids=s.shark.bag.map(d=>d.id).sort();
+ s.pendingSetup=null; s.phase='shark-move';s.activeRole='shark';s.shark.drawWindow=true;s.shark.position.space=2;
  const die=s.shark.bag.splice(s.shark.bag.findIndex(d=>d.color===color),1)[0];die.value=6;s.shark.pool=[die];
  s.shark.cards=[{id:'v',cardId:'vigilant',used:false}];
  const step=cmd=>{const r=applyCommand(JSON.parse(JSON.stringify(s)),cmd);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'),JSON.stringify(r.events));s=r.state;conserved(s,ids);};
@@ -77,8 +77,8 @@ for (const color of ['current','search','strike']) test(`Vigilant ${color} die k
  }
 });
 test('initial dice, growth flip and draw preserve all physical dice through JSON',()=>{
- let s=createGame(17); const ids=s.shark.bag.map(d=>d.id).sort(); conserved(s,ids);
- s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
+ let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state; const ids=s.shark.bag.map(d=>d.id).sort(); conserved(s,ids);
+ s.pendingSetup=null; s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
  const selected=s.shark.bag.filter(d=>d.color==='search');
  for (const d of selected) s.shark.bag.splice(s.shark.bag.findIndex(x=>x.id===d.id),1);
  s.shark.growth[0].dice=selected.slice(0,2).map((d,i)=>({...d,value:i+1}));s.shark.growth[0].filled=2;
@@ -104,7 +104,7 @@ test('current placement and empty bag recycle return identical die through inter
 });
 
 test('confrontation retains the actual strike die until escape, then moves it to hunger',()=>{
- let s=createGame(17), ids=s.shark.bag.map(d=>d.id).sort();s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
+ let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state, ids=s.shark.bag.map(d=>d.id).sort();s.pendingSetup=null;s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
  const d=s.shark.bag.splice(s.shark.bag.findIndex(x=>x.color==='strike'),1)[0];d.value=6;s.shark.pool=[d];
  const cmd=getView(s,'shark').legalCommands.find(c=>c.type==='STRIKE');assert.ok(cmd);
  const zone=s.zones.find(z=>z.id===cmd.zoneId);s.blocks[zone.blockId].type='octopus';
@@ -187,8 +187,8 @@ test('all 35 physical dice stay unique through Vigilant, purchase, refresh and E
 });
 
 test('all 35 physical dice stay unique through a real confrontation gameover',()=>{
- let s=createGame(17);const baseIds=s.shark.bag.map(d=>d.id).sort();
- s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
+ let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;const baseIds=s.shark.bag.map(d=>d.id).sort();
+ s.pendingSetup=null; s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
  const strike=s.shark.bag.splice(s.shark.bag.findIndex(d=>d.color==='strike'),1)[0];strike.value=6;s.shark.pool=[strike];
  const cmd=getView(s,'shark').legalCommands.find(c=>c.type==='STRIKE');assert.ok(cmd);
  const zone=s.zones.find(z=>z.id===cmd.zoneId);s.blocks[zone.blockId].type='octopus';s.blocks[zone.blockId].subtype=null;s.blocks[zone.blockId].visibility='hidden';

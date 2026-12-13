@@ -39,7 +39,8 @@ function moveOctopusTo(s, targetZoneId) {
   octopus.visibility = 'hidden';
 }
 function searchSetup(seed = 7) {
-  const s = createGame(seed);
+  const s = applyCommand(createGame(seed), { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  s.pendingSetup = null;
   s.shark.position = { space: 2, facing: 'center', incoming: null };
   s.phase = 'shark-actions';
   s.activeRole = 'shark';
@@ -147,7 +148,8 @@ test('Fraud does not offer again after it has already been used', () => {
 });
 
 test('Fraud does not trigger on a strike reveal or on a rejected/stale reveal', () => {
-  const s = createGame(7);
+  const s = applyCommand(createGame(7), { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  s.pendingSetup = null;
   s.shark.position = { space: 2, facing: 'center', incoming: null };
   s.phase = 'shark-actions';
   s.activeRole = 'shark';

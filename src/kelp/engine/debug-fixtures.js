@@ -61,7 +61,8 @@ function ensureSharkMarketSize(state) {
 }
 
 function setupSharkReady(seed, spaceId = 'cur-0') {
-  const state = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', role: 'octopus', spaceId }).state;
+  let state = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', role: 'octopus', spaceId }).state;
+  state = applyCommand(state, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
   return state;
 }
 
@@ -93,8 +94,8 @@ const EDGE_FIXTURES = [
   {
     id: 'fresh-setup',
     group: 'edge',
-    label: '开局章鱼择巢 (setup-shark-den)',
-    description: 'createGame(seed) 初始态：turn 0，由章鱼选择 4 个巢穴之一放置鲨鱼。',
+    label: '开局并行布置 (setup)',
+    description: 'createGame(seed) 初始态：turn 0，章鱼选鲨鱼巢穴与鲨鱼盲摆 9 枚方块并行进行，均完成后开局。',
     build(seed) {
       return createGame(seed);
     },

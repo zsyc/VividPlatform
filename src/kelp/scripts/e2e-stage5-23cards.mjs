@@ -256,6 +256,16 @@ function assertCleanTabs(tabOct, tabShk, label) {
   assert.equal(tabShk.exceptions.length, 0, `${label} shark uncaught exceptions: ${tabShk.exceptions}`);
 }
 
+async function assertCleanPlayerText(tab, label) {
+  const txt = await tab.cdp.evalJs(`(() => {
+    const c = document.body.cloneNode(true);
+    c.querySelector('#kelp-debug-root')?.remove();
+    return c.innerText || c.textContent || '';
+  })()`);
+  const bad = txt.match(/\bcur-\d+\b|\brock-(?:nw|ne|se|sw)\b|\bkelp-[nesw]\b|\bedge-[0-9a-f-]+|\bundefined\b|\bNaN\b|凹口/g);
+  assert.equal(bad, null, `${label} 玩家可见文案包含内部 ID 或禁用词: ${JSON.stringify(bad)}`);
+}
+
 async function assertDomPrivacy(tabOct, tabShk, baseState, label) {
   const [octHtml, shkData] = await Promise.all([
     tabOct.cdp.evalJs(`(() => {
@@ -730,13 +740,31 @@ try {
     }
   }
 
-  // 2.11 octopus-fast-learning-two-steps：快速学习桌面 UI 完整两步学习（含 CONTINUE_LEARNING 市场/备用池高亮与 topdeck 收尾）
+  // 2.11 octopus-fast-learning-two-steps：快速学习桌面 UI 完整两步学习 + 弃牌查看 + 玩家视角门禁
   {
     const learnTab = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?seed=1`);
     try {
-      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.querySelector('#action-strip [data-eff-idx="0"]'))`), 6000, 20, 'b11 setup-shark-den ready');
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.querySelector('#action-strip [data-eff-idx="0"]'))`), 6000, 20, 'b11 setup ready');
       await learnTab.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b11 switch to shark for setup');
+      await learnTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]'))`), 5000, 20, 'b11 shark auto place blocks');
+      await learnTab.cdp.evalJs(`document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]').click()`);
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b11 switch back to octopus');
+      await learnTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
       await waitFor(() => learnTab.cdp.evalJs(`Boolean([...document.querySelectorAll('#hand-dock .oct-card')].find(el => el.querySelector('.oct-card-title')?.textContent?.trim() === '快速学习'))`), 5000, 20, 'b11 fast-learning in hand');
+
+      // 玩家视角门禁：进食牌有食物块不得显示「缺食物」；悬停手牌不弹出冗余浮窗
+      const eatText = await learnTab.cdp.evalJs(`document.querySelector('[data-pile-key="eat"]')?.textContent || ''`);
+      assert.equal(eatText.includes('含食物块'), true, `进食堆应显示「含食物块」，实际：${eatText}`);
+      assert.equal(eatText.includes('缺食物'), false, `进食堆不应误显示「缺食物」，实际：${eatText}`);
+      const hoverInspectorVisible = await learnTab.cdp.evalJs(`(() => {
+        const card = document.querySelector('#hand-dock .oct-card');
+        card.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+        card.dispatchEvent(new FocusEvent('focus', { bubbles: true }));
+        return document.getElementById('card-inspector')?.classList.contains('visible') || false;
+      })()`);
+      assert.equal(hoverInspectorVisible, false, '手牌悬停不应再弹出冗余 #card-inspector');
 
       const clickedPlay = await learnTab.cdp.evalJs(`(() => {
         const card = [...document.querySelectorAll('#hand-dock .oct-card.is-actionable')].find(el => el.querySelector('.oct-card-title')?.textContent?.trim() === '快速学习');
@@ -802,10 +830,98 @@ try {
       await learnTab.cdp.evalJs(`document.getElementById('btn-close-pile-modal').click()`);
       await waitFor(() => learnTab.cdp.evalJs(`!document.getElementById('pile-modal')?.classList.contains('open')`), 5000, 20, 'b11 pile modal closed');
 
+      await assertCleanPlayerText(learnTab, 'octopus-fast-learning-two-steps');
       assert.equal(learnTab.exceptions.length, 0, `octopus-fast-learning-two-steps uncaught exceptions: ${learnTab.exceptions}`);
       summary.boundaries.push({ id: 'octopus-fast-learning-two-steps', ok: true });
     } finally {
       await learnTab.close();
+    }
+  }
+
+  // 2.12 parallel-setup-dual：双窗并行开局（鲨鱼逐格盲摆 1 枚 -> 章鱼选巢 -> 鲨鱼一键盲摆剩余 8 枚 -> 进入第 1 回合）
+  {
+    const { tabOct, tabShk } = await openDualFixture(chrome.port, srcServer.port, 'fresh-setup', 's5-b12', 17);
+    try {
+      const freshState = buildDebugFixture('fresh-setup', 17);
+      await waitFor(() => tabShk.cdp.evalJs(`document.querySelectorAll('.is-empty-setup-slot').length === 9`), 5000, 20, 'b12 9 empty setup slots');
+      await tabShk.cdp.evalJs(`document.querySelector('.is-empty-setup-slot').click()`);
+      await waitFor(async () => parseRev((await readDomSummary(tabOct)).revPill) === 1, 5000, 20, 'b12 shark place 1 sync');
+      await assertDomPrivacy(tabOct, tabShk, freshState, 'parallel-setup-step1');
+
+      await tabOct.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
+      await waitFor(async () => parseRev((await readDomSummary(tabShk)).revPill) === 2, 5000, 20, 'b12 oct den sync');
+      const shkMid = await readDomSummary(tabShk);
+      assert.equal(shkMid.stripBadge, '开局并行布置');
+
+      await tabShk.cdp.evalJs(`document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]').click()`);
+      await waitFor(async () => parseRev((await readDomSummary(tabOct)).revPill) === 3, 5000, 20, 'b12 shark finish setup sync');
+      const octStarted = await readDomSummary(tabOct);
+      assert.ok(octStarted.phaseBadge.includes('章鱼行动'), `双方完成开局后应进入章鱼第 1 回合，实际：${octStarted.phaseBadge}`);
+      await assertCleanPlayerText(tabOct, 'parallel-setup-dual-oct');
+      await assertCleanPlayerText(tabShk, 'parallel-setup-dual-shk');
+      assertCleanTabs(tabOct, tabShk, 'parallel-setup-dual');
+      summary.boundaries.push({ id: 'parallel-setup-dual', ok: true });
+    } finally {
+      await tabOct.close();
+      await tabShk.close();
+    }
+  }
+
+  // 2.13 shark-growth-color-and-pending：游过水流格实时 pendingGrowth 预览 + 回合末蓝骰进成长、未用黄骰进储能 + 无内部 ID 文案
+  {
+    const growthTab = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?seed=8`);
+    try {
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('#action-strip [data-eff-idx="0"]'))`), 6000, 20, 'b13 setup oct');
+      await growthTab.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b13 switch shark setup');
+      await growthTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]'))`), 5000, 20, 'b13 shark auto setup');
+      await growthTab.cdp.evalJs(`document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]').click()`);
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b13 switch oct turn 1');
+      await growthTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
+
+      for (let i = 0; i < 2; i += 1) {
+        await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('#hand-dock .discard-mini-btn'))`), 5000, 20, `b13 discard ${i}`);
+        await growthTab.cdp.evalJs(`document.querySelector('#hand-dock .discard-mini-btn').click()`);
+        const hasNoHide = await growthTab.cdp.evalJs(`Boolean(document.getElementById('btn-discard-no-hide'))`);
+        if (hasNoHide) await growthTab.cdp.evalJs(`document.getElementById('btn-discard-no-hide').click()`);
+        await sleep(50);
+      }
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="END_OCTOPUS_TURN"]'))`), 5000, 20, 'b13 end oct turn');
+      await growthTab.cdp.evalJs(`document.querySelector('[data-cmd-type="END_OCTOPUS_TURN"]').click()`);
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b13 switch shark turn');
+      await growthTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
+
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-draw-idx="0"]'))`), 5000, 20, 'b13 shark draw');
+      await growthTab.cdp.evalJs(`document.querySelector('[data-draw-idx="0"]').click()`);
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="ROLL_DRAWN_DICE"]'))`), 5000, 20, 'b13 shark roll');
+      await growthTab.cdp.evalJs(`document.querySelector('[data-cmd-type="ROLL_DRAWN_DICE"]').click()`);
+
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('.die-actor[data-die-color="current"]'))`), 5000, 20, 'b13 current die');
+      await growthTab.cdp.evalJs(`document.querySelector('.die-actor[data-die-color="current"]').click()`);
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('.current-spot.empty-invite[data-space-id="cur-1"]'))`), 5000, 20, 'b13 cur-1 invite');
+      await growthTab.cdp.evalJs(`document.querySelector('.current-spot.empty-invite[data-space-id="cur-1"]').click()`);
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('.current-spot.move-dest[data-space-id="cur-2"]'))`), 5000, 20, 'b13 cur-2 dest');
+      await assertCleanPlayerText(growthTab, 'shark-place-current-toast');
+
+      await growthTab.cdp.evalJs(`document.querySelector('.current-spot.move-dest[data-space-id="cur-2"]').click()`);
+      await waitFor(() => growthTab.cdp.evalJs(`document.querySelectorAll('.growth-pips i.pending.current').length >= 1`), 5000, 20, 'b13 pendingGrowth current preview');
+
+      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="END_SHARK_TURN"]'))`), 5000, 20, 'b13 end shark turn');
+      await growthTab.cdp.evalJs(`document.querySelector('[data-cmd-type="END_SHARK_TURN"]').click()`);
+      await waitFor(() => growthTab.cdp.evalJs(`document.querySelectorAll('.growth-pips i.filled.current').length === 1`), 5000, 20, 'b13 filled current in growth');
+
+      const growthStats = await growthTab.cdp.evalJs(`({
+        filledCurrent: document.querySelectorAll('.growth-pips i.filled.current').length,
+        filledSearch: document.querySelectorAll('.growth-pips i.filled.search').length,
+        energySearch: document.querySelectorAll('.energy-slot.filled.search').length,
+      })`);
+      assert.deepEqual(growthStats, { filledCurrent: 1, filledSearch: 0, energySearch: 1 }, `成长轨应为蓝骰、储能槽应为未用黄骰，实际：${JSON.stringify(growthStats)}`);
+      await assertCleanPlayerText(growthTab, 'shark-growth-color-and-pending');
+      assert.equal(growthTab.exceptions.length, 0, `shark-growth-color-and-pending uncaught exceptions: ${growthTab.exceptions}`);
+      summary.boundaries.push({ id: 'shark-growth-color-and-pending', ok: true });
+    } finally {
+      await growthTab.close();
     }
   }
 
@@ -856,7 +972,7 @@ try {
   const pkgHasDbg = await pkgTab.cdp.evalJs(`Boolean(document.getElementById('kelp-debug-root'))`);
   assert.equal(pkgHasDbg, false);
   assert.equal(pkgTab.exceptions.length, 0);
-  assert.equal(pkgUi.stripBadge, '开局布置');
+  assert.equal(pkgUi.stripBadge, '开局并行布置');
   summary.packagedOptionA = { ok: true, badge: pkgUi.stripBadge, exceptions: 0 };
   await pkgTab.close();
 

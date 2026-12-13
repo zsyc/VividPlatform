@@ -12,7 +12,9 @@ import {
 import { runFuzzGame, formatBattleReport } from '../scripts/fuzz-invariants.mjs';
 
 function startTurn1(seed = 17, spaceId = 'cur-0') {
-  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+  let state = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+  state = applyCommand(state, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  return state;
 }
 
 function hasCode(result, code) {
@@ -40,13 +42,13 @@ test('18 方块守恒：缺失、重复 reserve、区域不一致、章鱼进 re
   assert.equal(r2.ok, false);
   assert.ok(hasCode(r2, 'BLOCKS_CONSERVATION'));
 
-  const s3 = createGame(17);
+  const s3 = startTurn1(17);
   s3.zones[0].blockId = s3.zones[1].blockId;
   const r3 = checkStateInvariants(s3);
   assert.equal(r3.ok, false);
   assert.ok(hasCode(r3, 'BLOCKS_CONSERVATION'));
 
-  const s4 = createGame(17);
+  const s4 = startTurn1(17);
   const octoZone = s4.zones.find((z) => z.blockId === 'blk-octopus');
   const reserveShellId = s4.reserve.find((id) => s4.blocks[id].type === 'shell');
   octoZone.blockId = reserveShellId;

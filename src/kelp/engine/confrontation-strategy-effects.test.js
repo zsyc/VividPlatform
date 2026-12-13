@@ -29,7 +29,8 @@ function relocate(state, blockId, zoneId) {
 }
 
 function strategyFixture(color, mutate) {
-  const state = createGame(17);
+  const state = applyCommand(createGame(17), { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  state.pendingSetup = null;
   state.shark.position = { space: 0, facing: 'center', incoming: null };
   state.phase = 'confrontation-strategy';
   state.activeRole = 'shark';

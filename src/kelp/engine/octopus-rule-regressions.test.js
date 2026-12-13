@@ -4,7 +4,7 @@ import {createGame,applyCommand,getView} from './kelp-engine.js';
 import {createInteraction} from '../interaction/interaction.js';
 
 const payment=s=>[s.zones.find(z=>s.blocks[z.blockId].type==='shell'&&s.blocks[z.blockId].visibility==='hidden').id];
-const startTurn1=(seed=17,spaceId='cur-0')=>applyCommand(createGame(seed),{type:'SETUP_SHARK_DEN',spaceId}).state;
+const startTurn1=(seed=17,spaceId='cur-0')=>{let s=applyCommand(createGame(seed),{type:'SETUP_SHARK_DEN',spaceId}).state;return applyCommand(s,{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;};
 const nextLearning=(view,gain)=>({type:'CONTINUE_LEARNING',learningStep:view.legalCommands.find(c=>c.type==='CONTINUE_LEARNING').learningStep,gain:gain.kind==='card'?view.legalCommands.find(c=>c.type==='CONTINUE_LEARNING').requires.gain.legalGains.find(g=>g.kind==='card'&&g.pile===gain.pile):gain});
 
 function b2Hand(s,id) {
@@ -359,7 +359,7 @@ test('B2隐藏伪装恰好藏两个不同已揭示实体，非法目标不扣费
  for(const id of zones)s.blocks[s.zones.find(z=>z.id===id).blockId].visibility='revealed';
  const cmd={type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O1-2',reveal:[],target:{zoneIds:zones}};
  const r=applyCommand(s,cmd);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));
- assert.equal(r.state.version,'kelp-day-v15-graph-26-blind-review');
+ assert.equal(r.state.version,'kelp-day-v15-graph-27-parallel-setup');
  assert.equal(r.state.octopus.actionsRemaining,1);assert.equal(r.state.rng,s.rng);
  for(const id of zones)assert.equal(r.state.blocks[r.state.zones.find(z=>z.id===id).blockId].visibility,'hidden');
  b2Conserved(r.state);assert.equal(r.state.octopus.played.at(-1).physicalId,'octopus-O1-2');

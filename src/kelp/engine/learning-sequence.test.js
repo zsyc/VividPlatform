@@ -4,7 +4,10 @@ import {createGame, applyCommand, getView} from './kelp-engine.js';
 import {createInteraction} from '../interaction/interaction.js';
 
 const gain = pile => ({kind:'card',pile});
-const startTurn1 = (seed=17, spaceId='cur-0') => applyCommand(createGame(seed), {type:'SETUP_SHARK_DEN', spaceId}).state;
+const startTurn1 = (seed=17, spaceId='cur-0') => {
+  let s = applyCommand(createGame(seed), {type:'SETUP_SHARK_DEN', spaceId}).state;
+  return applyCommand(s, {type:'SETUP_AUTO_PLACE_BLOCKS', role:'shark'}).state;
+};
 const command = s => ({type:'OCTOPUS_PLAY_CARD',cardUid:s.octopus.hand.find(c=>c.cardId==='fast-learning').uid,reveal:[s.zones.find(z=>s.blocks[z.blockId].type==='shell'&&s.blocks[z.blockId].visibility==='hidden').id],target:{gains:[gain('move'),gain('move')]}});
 const nextCommand = (view,pile,zone) => {const c=view.legalCommands.find(c=>c.type==='CONTINUE_LEARNING');return {type:c.type,learningStep:c.learningStep,gain:c.requires.gain.legalGains.find(g=>g.kind==='card'&&g.pile===pile&&(zone===undefined||g.exchangeZoneId===zone))};};
 

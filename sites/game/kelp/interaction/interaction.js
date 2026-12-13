@@ -15,6 +15,8 @@ function arrivalHeading(destination,path) {
 
 const COMMAND_IDENTITY = {
   SETUP_SHARK_DEN: ['spaceId'],
+  SETUP_PLACE_BLOCK: ['zoneId'],
+  SETUP_AUTO_PLACE_BLOCKS: [],
   SHUFFLE_DRAW: ['role', 'source', 'step'],
   SHUFFLE_PLACE: ['role', 'source', 'step', 'zoneId'],
   RESOLVE_CARD_EFFECT: ['sourcePhysicalId', 'effectStep', 'from', 'physicalId', 'blockId', 'zoneId', 'skip', 'draw', 'pairs'],
@@ -68,6 +70,8 @@ const COMMAND_IDENTITY = {
 
 const ROLE_GUARDED_COMMANDS = new Set([
   'SETUP_SHARK_DEN',
+  'SETUP_PLACE_BLOCK',
+  'SETUP_AUTO_PLACE_BLOCKS',
   'OCTOPUS_PLAY_CARD',
   'CONTINUE_LEARNING',
   'RESOLVE_LEARNING_TOPDECK',

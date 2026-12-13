@@ -4,7 +4,8 @@ import {createGame,applyCommand,getView} from '../engine/kelp-engine.js';
 import {encodeSave,decodeSave,createSaveStore} from './local-save.js';
 
 test('本地存档自然状态往返且不泄漏引用',()=>{
-  const start=applyCommand(createGame(1),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
+  let start=applyCommand(createGame(1),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
+  start=applyCommand(start,{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;
   const command=getView(start,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
   const state=applyCommand(start,command).state;
   const restored=decodeSave(encodeSave(state,'octopus'));
@@ -25,6 +26,7 @@ test('非法JSON、旧档、伪造状态和错误角色明确拒绝',()=>{
 
 test('自然对峙单方暗选后可重放恢复并确定下一结果',()=>{
   let state=applyCommand(createGame(10),{type:'SETUP_SHARK_DEN',spaceId:'cur-4'}).state;
+  state=applyCommand(state,{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;
   const command=(role,type,filter=()=>true)=>getView(state,role).legalCommands.find(c=>c.type===type&&filter(c));
   const run=c=>{assert.ok(c);const r=applyCommand(state,c);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));state=r.state;};
   for(const id of ['octopus-O1-5','octopus-O1-8'])run(command('octopus','OCTOPUS_DISCARD_HIDE',c=>c.cardUid===id));

@@ -7,7 +7,8 @@ import { DAY_V15_SPACES } from '../geometry/day-v15-map.js';
 const CENTER='node-1a7edfed-e875-41b1-8a9a-16d5a8752f10';
 
 function startTurn1(seed=17, spaceId='cur-0') {
-  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+  let s = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+  return applyCommand(s, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
 }
 
 test('本地存档快照只含已提交状态，草稿不恢复且不共享引用',()=>{
@@ -103,7 +104,7 @@ test('B1置顶交互确认取消、错误角色及陈旧步骤拒绝且视图不
  assert.ok(app.view().game.legalCommands.some(c=>c.type==='OCTOPUS_DRAW'));
 });
 function makeState() {
-  const s=createGame(17); s.phase='shark-actions'; s.activeRole='shark';
+  const s=startTurn1(17); s.phase='shark-actions'; s.activeRole='shark';
   s.shark.position.space=2; s.shark.pool=[{id:'probe',color:'search',value:6}];
   return s;
 }
@@ -358,8 +359,11 @@ test('ENERGY 购牌经交互层选择、取消与确认，随后只把所选骰�
 
 test('自然开局完成章鱼两行动、鲨鱼掷骰和放置，再进入移动/行动阶段',()=>{
   const app=createInteraction(createGame(1),'octopus');
-  assert.equal(app.view().game.phase,'setup-shark-den');
+  assert.equal(app.view().game.phase,'setup');
   app.execute({type:'SETUP_SHARK_DEN',spaceId:'cur-0'});
+  app.setRole('shark');
+  app.execute({type:'SETUP_AUTO_PLACE_BLOCKS'});
+  app.setRole('octopus');
   completeFast(app);
   assert.equal(app.view().game.octopus.actionsRemaining,1);
   app.execute({type:'OCTOPUS_DRAW'});
@@ -384,6 +388,9 @@ test('自然开局完成章鱼两行动、鲨鱼掷骰和放置，再进入移�
 test('自然开局的已洗混骰袋可经鲨鱼行动进入 ENERGY',()=>{
   const app=createInteraction(createGame(8),'octopus');
   app.execute({type:'SETUP_SHARK_DEN',spaceId:'cur-0'});
+  app.setRole('shark');
+  app.execute({type:'SETUP_AUTO_PLACE_BLOCKS'});
+  app.setRole('octopus');
   completeFast(app);
   app.execute({type:'OCTOPUS_DRAW'});
   app.execute({type:'END_OCTOPUS_TURN'});

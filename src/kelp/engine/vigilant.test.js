@@ -41,7 +41,7 @@ test('Vigilant enforces ownership, timing, role and saved dice cannot be rerolle
 
 test('Vigilant search and strike dice are placed directly from the card, never into the pool',()=>{
   for(const color of ['search','strike']) {
-    const s=createGame(31);s.activeRole='shark';s.phase='shark-actions';s.turn=3;s.shark.position.space=2;s.shark.pool=[];
+    const s=applyCommand(createGame(31),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;s.pendingSetup=null;s.activeRole='shark';s.phase='shark-actions';s.turn=3;s.shark.position.space=2;s.shark.pool=[];
     s.shark.cards=[{id:'v',cardId:'vigilant',used:true,savedTurn:1,savedDie:{id:'saved',color,value:6}}];
     const type=color==='search'?'SEARCH':'STRIKE';
     const cmd=getView(s,'shark').legalCommands.find(c=>c.type===type&&c.dieId==='saved');assert.ok(cmd);

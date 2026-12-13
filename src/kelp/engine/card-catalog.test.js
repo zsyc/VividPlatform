@@ -104,7 +104,7 @@ test('A06历史隔离契约由B1实体接入取代：导入无副作用与鲨鱼
   const first = createGame(17);
   await import('./card-catalog.js');
   assert.deepEqual(createGame(17), first);
-  assert.equal(first.version, 'kelp-day-v15-graph-26-blind-review');
+  assert.equal(first.version, 'kelp-day-v15-graph-27-parallel-setup');
   assert.equal(first.octopus.hand.length, 4);
   assert.equal(first.octopus.draw.length, 4, 'B1修复为实物8起始：手4抽4');
   assert.equal(first.shark.market.length,4);assert.equal(first.shark.deck.length,19);assert.equal(first.shark.marketDataComplete,true);
@@ -122,7 +122,7 @@ test('B1实体初始化：八起始与四市场各四独立实体，导入无副
   const first = createGame(17);
   const { CARD_CATALOG } = await import('./card-catalog.js');
   assert.deepEqual(createGame(17), first);
-  assert.equal(first.version, 'kelp-day-v15-graph-26-blind-review');
+  assert.equal(first.version, 'kelp-day-v15-graph-27-parallel-setup');
   assert.equal(first.octopus.hand.length, 4);
   assert.equal(first.octopus.hand[0].physicalId, 'octopus-O1-5');
   assert.equal(first.octopus.draw.length, 4);
@@ -143,7 +143,9 @@ test('B1实体初始化：八起始与四市场各四独立实体，导入无副
 
 test('B1支持状态与静态核实分开，未支持实体不可伪执行且拒绝graph16', async () => {
   const { getView, applyCommand } = await import('./kelp-engine.js');
-  const s=applyCommand(createGame(17),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state,view=getView(s,'octopus');
+  let s=applyCommand(createGame(17),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
+  s=applyCommand(s,{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;
+  const view=getView(s,'octopus');
   assert.match(view.octopus.supportNotice,/24张牌效已验收/);
   const starterIds=view.octopus.hand.map(c=>c.physicalId);
   assert.deepEqual(starterIds.sort(),['octopus-O1-2','octopus-O1-5','octopus-O1-7','octopus-O1-8'].sort());

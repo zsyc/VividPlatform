@@ -65,6 +65,7 @@ test('seed9自然购买至第七饥饿终局逐步实体守恒', () => {
     state=result.state;events.push(...result.events);conserved(state);
   }
   run(commands('octopus').find(c=>c.type==='SETUP_SHARK_DEN'&&c.spaceId==='cur-0'));
+  run(commands('shark').find(c=>c.type==='SETUP_AUTO_PLACE_BLOCKS'));
   for(let turn=0;turn<50&&state.phase!=='gameover';turn++){
     for(let i=0;i<2;i++){
       const cs=commands('octopus');
@@ -100,6 +101,7 @@ test('seed10自然同色对峙鲨胜逐步实体守恒', () => {
     state=result.state;events.push(...result.events);conserved(state);
   }
   run(commands('octopus').find(c=>c.type==='SETUP_SHARK_DEN'&&c.spaceId==='cur-4'));
+  run(commands('shark').find(c=>c.type==='SETUP_AUTO_PLACE_BLOCKS'));
   for(const id of ['octopus-O1-5','octopus-O1-8'])run(commands('octopus').find(c=>c.type==='OCTOPUS_DISCARD_HIDE'&&c.cardUid===id));
   run(commands('octopus').find(c=>c.type==='END_OCTOPUS_TURN'));
   run(commands('shark').find(c=>c.type==='DRAW_AND_ROLL'));
@@ -123,7 +125,7 @@ test('seed1自然成长四格全翻后已用骰回袋并继续到终局', () => 
     assert.ok(role,`无决策方 ${state.phase}`);
     const view=getView(state,role),cs=view.legalCommands,by=t=>cs.find(c=>c.type===t);
     let command;
-    if(state.phase==='setup-shark-den')command=cs[0];
+    if(state.phase==='setup')command=by('SETUP_SHARK_DEN')??by('SETUP_AUTO_PLACE_BLOCKS');
     else if(state.phase==='octopus')command=by('OCTOPUS_DRAW')??by('OCTOPUS_DISCARD_HIDE')??by('END_OCTOPUS_TURN');
     else if(state.phase==='shark-draw')command=by('DRAW_AND_ROLL')??by('RECYCLE_CURRENT');
     else if(state.phase==='shark-pre-roll')command=by('ROLL_DRAWN_DICE');

@@ -199,7 +199,11 @@ test('HELLO 后入补追：后打开的标签页自动同步领先端的场景�
   const denCmd = getView(host.getSnapshot().state, 'octopus').legalCommands.find(
     (c) => c.type === 'SETUP_SHARK_DEN',
   );
+  const autoBlockCmd = getView(host.getSnapshot().state, 'shark').legalCommands.find(
+    (c) => c.type === 'SETUP_AUTO_PLACE_BLOCKS',
+  );
   assert.equal(host.commitCommand(denCmd).ok, true);
+  assert.equal(host.commitCommand(autoBlockCmd).ok, true);
   assert.equal(host.commitCommand({ type: 'OCTOPUS_DISCARD_HIDE', role: 'octopus', cardUid: host.getSnapshot().state.octopus.hand[0].uid }).ok, true);
 
   const late = createDebugSync({
@@ -211,7 +215,7 @@ test('HELLO 后入补追：后打开的标签页自动同步领先端的场景�
   late.start();
 
   assert.equal(late.getSnapshot().epochSeq, 1);
-  assert.equal(late.getSnapshot().rev, 2);
+  assert.equal(late.getSnapshot().rev, 3);
   assert.deepEqual(late.getSnapshot().base, host.getSnapshot().base);
   assert.deepEqual(late.getSnapshot().state, host.getSnapshot().state);
   assertCleanWireLogs(hub.wireLog);

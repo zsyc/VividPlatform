@@ -25,7 +25,8 @@ function assertDice(s) {
   assert.equal(new Set(cards.map(c => c.id)).size, 23);
 }
 function kept(seed, physicalId) {
-  const s = createGame(seed);
+  const s = applyCommand(createGame(seed), { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  s.pendingSetup = null;
   s.phase = 'shark-energy';
   s.activeRole = 'shark';
   s.shark.cards = [takeRealShark(s, 'shark-S3-5')];

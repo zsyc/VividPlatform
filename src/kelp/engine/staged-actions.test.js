@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createGame, getView, applyCommand } from './kelp-engine.js';
 
 test('放置搜索骰不会立即揭示方块，必须先结束放置', () => {
-  const state = createGame(17);
+  const state = applyCommand(createGame(17), { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  state.pendingSetup = null;
   state.phase = 'shark-actions';
   state.activeRole = 'shark';
   state.shark.position.space = 2;
@@ -18,7 +19,7 @@ test('放置搜索骰不会立即揭示方块，必须先结束放置', () => {
 });
 
 test('多个骰先放置，再按鲨鱼所选顺序逐个揭示，禁止越权和重复占位', () => {
-  let s=createGame(17); s.phase='shark-actions'; s.activeRole='shark'; s.shark.position.space=2;
+  let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state; s.pendingSetup=null; s.phase='shark-actions'; s.activeRole='shark'; s.shark.position.space=2;
   s.shark.pool=[{id:'a',color:'search',value:6},{id:'b',color:'search',value:6}];
   const targets=getView(s,'shark').legalCommands.filter(c=>c.type==='SEARCH'&&c.dieId==='a');
   assert.ok(targets.length>=2);
@@ -40,7 +41,7 @@ test('多个骰先放置，再按鲨鱼所选顺序逐个揭示，禁止越权�
 });
 
 test('陷阱打断揭示后恢复剩余骰；鲨鱼移动后不相邻骰回袋', () => {
-  let s=createGame(17); s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
+  let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state; s.pendingSetup=null; s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
   s.shark.pool=[{id:'a',color:'search',value:6},{id:'b',color:'search',value:6}];
   const targets=getView(s,'shark').legalCommands.filter(c=>c.type==='SEARCH'&&c.dieId==='a');
   const [a,b]=targets;
@@ -68,7 +69,7 @@ test('陷阱打断揭示后恢复剩余骰；鲨鱼移动后不相邻骰回袋',
 });
 
 test('对峙逃脱后恢复尚未揭示的骰子，且不能重新放置', () => {
-  let s=createGame(17);s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
+  let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;s.pendingSetup=null;s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
   s.shark.pool=[{id:'red',color:'strike',value:6},{id:'yellow',color:'search',value:6},{id:'extra',color:'search',value:6}];
   const targets=getView(s,'shark').legalCommands.filter(c=>c.type==='SEARCH'&&c.dieId==='yellow');
   const [a,b]=targets;

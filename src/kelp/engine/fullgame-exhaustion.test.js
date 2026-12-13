@@ -17,6 +17,7 @@ function conserved(s){
 test('seed176自然市场及牌库耗尽不终局，269步事件与实体守恒',()=>{
  assert.equal(exhaustionSeed176.length,269);assert.equal(exhaustionUi176.length,269);
  let state=createGame(176);const events=[];conserved(state);
+ state=applyCommand(state,{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;conserved(state);
  for(let i=0;i<269;i++){
   const plan=exhaustionSeed176[i],role=plan.type==='SETUP_SHARK_DEN'||plan.type.startsWith('OCTOPUS_')||plan.type==='END_OCTOPUS_TURN'?'octopus':'shark';
   const command={...plan,role};if(plan.type==='SHARK_ADVENTURE_KEEP')command.step=state.shark.pendingAdventure.step;

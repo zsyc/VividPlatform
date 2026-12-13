@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { createGame, applyCommand, getView } from './kelp-engine.js';
 import { CARD_CATALOG } from './card-catalog.js';
 
-const startTurn1 = (seed = 17, spaceId = 'cur-0') => applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+const startTurn1 = (seed = 17, spaceId = 'cur-0') => {
+  let s = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+  return applyCommand(s, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+};
 
 test('B6遁入暗影袋序、抽中身份与内部方块ID不直泄',()=>{
  const s=startTurn1(17),pile=s.octopus.market.hide,index=pile.findIndex(c=>c.physicalId==='octopus-O2-3');assert.ok(index>=0);

@@ -4,7 +4,10 @@ import {createGame,applyCommand,getView} from './kelp-engine.js';
 import {createInteraction} from '../interaction/interaction.js';
 
 const b1Rejected = result => result.events.some(e=>e.type==='COMMAND_REJECTED');
-const startTurn1 = (seed=17, spaceId='cur-0') => applyCommand(createGame(seed), {type:'SETUP_SHARK_DEN', spaceId}).state;
+const startTurn1 = (seed=17, spaceId='cur-0') => {
+  let s = applyCommand(createGame(seed), {type:'SETUP_SHARK_DEN', spaceId}).state;
+  return applyCommand(s, {type:'SETUP_AUTO_PLACE_BLOCKS', role:'shark'}).state;
+};
 const takeMarket=(s,id)=>{for(const pile of Object.values(s.octopus.market)){const i=pile.findIndex(c=>c.physicalId===id);if(i>=0){s.octopus.hand.push(pile.splice(i,1)[0]);return;}}throw new Error(`市场缺少 ${id}`);};
 const learnTemplate=(s,id)=>getView(s,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid===id);
 const continueWith=(s,gain)=>applyCommand(s,{type:'CONTINUE_LEARNING',learningStep:getView(s,'octopus').legalCommands.find(c=>c.type==='CONTINUE_LEARNING').learningStep,gain});

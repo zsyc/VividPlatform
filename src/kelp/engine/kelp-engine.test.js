@@ -13,7 +13,9 @@ import { createGame, applyCommand, getView } from './kelp-engine.js';
 const SEED = 17;
 
 function startTurn1(seed = SEED, spaceId = 'cur-0') {
-  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+  let state = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+  state = applyCommand(state, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  return state;
 }
 
 test('海螺从抽牌堆召回时引擎事件隐藏身份但状态和本人视图保留卡牌',()=>{
@@ -243,7 +245,7 @@ test('状态只含 JSON 值且 rng 为 uint32', () => {
   assert.ok(!serializer(initial).includes('undefined'));
   assert.ok(!/NaN|Infinity/.test(serializer(initial)));
   assert.equal(initial.turn, 0);
-  assert.equal(initial.phase, 'setup-shark-den');
+  assert.equal(initial.phase, 'setup');
   assert.equal(initial.activeRole, 'octopus');
   const state = startTurn1(SEED);
   assert.equal(state.turn, 1);
@@ -261,9 +263,10 @@ test('开局组件数量符合规则书 p.5', () => {
   assert.equal(count((block) => block.type === 'trap'), 4);
   assert.equal(count((block) => block.type === 'double-shell'), 1);
   assert.equal(count((block) => block.type === 'shell'), 8);
-  assert.equal(count((block) => block.location === 'zone'), 9);
+  assert.equal(count((block) => block.location === 'setup-bag'), 9);
   assert.equal(count((block) => block.location === 'reserve'), 8);
   assert.equal(count((block) => block.location === 'eat-pile'), 1);
+  assert.equal(Object.values(startTurn1(SEED).blocks).filter((block) => block.location === 'zone').length, 9);
   assert.equal(state.shark.bag.length, 11);
   assert.equal(state.octopus.hand.length, 4);
   assert.equal(state.octopus.hand[0].cardId, 'fast-learning');
@@ -311,7 +314,7 @@ test('视图可序列化：两个角色', () => {
 });
 
 test('视图隔离：鲨鱼视图不泄漏隐藏方块与章鱼私密信息', () => {
-  const shark = getView(createGame(SEED), 'shark');
+  const shark = getView(startTurn1(SEED), 'shark');
   let hidden = 0;
   for (const zone of shark.board.zones) {
     if (!zone.block || zone.block.visibility !== 'hidden') continue;
