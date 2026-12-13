@@ -17,7 +17,8 @@ function addPoolDie(s, color, value) {
   return die;
 }
 function cunningState() {
-  const s = createGame(17);
+  const s = applyCommand(createGame(17), { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  s.pendingSetup = null;
   s.activeRole = 'shark';
   s.phase = 'shark-move';
   s.shark.drawWindow = true;

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {createGame,applyCommand,getView} from './kelp-engine.js';
 
 function startGame(seed) {
- return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+ let s = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+ return applyCommand(s, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
 }
 
 test('B4海螺三来源保留实体，超上限取回，私密抽堆与拒绝无副作用',()=>{

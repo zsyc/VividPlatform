@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {createGame, applyCommand, getView} from './kelp-engine.js';
 
 const gain = pile => ({kind:'card',pile});
-const startTurn1 = (seed=17, spaceId='cur-0') => applyCommand(createGame(seed), {type:'SETUP_SHARK_DEN', spaceId}).state;
+const startTurn1 = (seed=17, spaceId='cur-0') => {
+  let s = applyCommand(createGame(seed), {type:'SETUP_SHARK_DEN', spaceId}).state;
+  return applyCommand(s, {type:'SETUP_AUTO_PLACE_BLOCKS', role:'shark'}).state;
+};
 const rejected = r => r.events.some(e=>e.type==='COMMAND_REJECTED');
 const payment = s => [s.zones.find(z=>s.blocks[z.blockId].visibility==='hidden'&&s.blocks[z.blockId].type==='shell').id];
 const continuation = (s,pile) => {const c=getView(s,'octopus').legalCommands.find(c=>c.type==='CONTINUE_LEARNING');return {type:c.type,...(c.learningStep!==undefined?{learningStep:c.learningStep}:{}),gain:c.requires.gain.legalGains.find(g=>g.kind==='card'&&g.pile===pile)};};

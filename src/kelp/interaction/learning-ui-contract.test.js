@@ -4,7 +4,8 @@ import { applyCommand, createGame, getView } from '../engine/kelp-engine.js';
 import { createInteraction } from './interaction.js';
 
 function startTurn1(seed = 1, spaceId = 'cur-0') {
-  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+  let s = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+  return applyCommand(s, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
 }
 
 test('S5-R12 契约：快速学习第 2 项通过 CONTINUE_LEARNING.requires.gain 完成全流程并进入 topdeck', () => {

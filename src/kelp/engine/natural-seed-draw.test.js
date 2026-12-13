@@ -6,6 +6,7 @@ import { applyCommand, createGame, getView } from './kelp-engine.js';
 // 免得 RNG 调整后 scripts/e2e-natural.mjs 的假设静默失效。
 function firstSharkDraw(seed) {
   let state = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+  state = applyCommand(state, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
   const legal = (role) => getView(state, role).legalCommands;
   for (let i = 0; i < 2; i += 1) {
     const discard = legal('octopus').find((c) => c.type === 'OCTOPUS_DISCARD_HIDE');

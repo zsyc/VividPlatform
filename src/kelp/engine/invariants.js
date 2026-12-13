@@ -27,6 +27,7 @@ const EXPECTED_ZONE_IDS = new Set(BASELINE_STATE.zones.map((z) => z.id));
 const VALID_ROLES = new Set(['octopus', 'shark']);
 const CONFRONTATION_COLORS = new Set(['yellow', 'red', 'turquoise']);
 const VALID_BLOCK_LOCATIONS = new Set([
+  'setup-bag',
   'zone',
   'reserve',
   'eat-pile',
@@ -237,6 +238,9 @@ export function checkViewPrivacy(state, octoView, sharkView) {
         }
       }
     }
+    if (view.pendingSetup && Object.hasOwn(view.pendingSetup, 'blockBag')) {
+      addViolation(violations, 'VIEW_PRIVACY', `${role} 视图在 pendingSetup 泄露 blockBag`, { role });
+    }
     for (const pid of hiddenSharkDeckIds) {
       if (tokens.has(pid)) {
         addViolation(violations, 'VIEW_PRIVACY', `${role} 视图泄露鲨鱼暗牌库牌身份 ${pid}`, { role, pid });
@@ -395,6 +399,7 @@ function checkBlocksConservation(state, violations) {
 
   const typeCounts = { octopus: 0, food: 0, trap: 0, 'double-shell': 0, shell: 0 };
   const byLocation = {
+    'setup-bag': new Set(),
     zone: new Set(),
     reserve: new Set(),
     'eat-pile': new Set(),
@@ -526,37 +531,57 @@ function checkBlocksConservation(state, violations) {
     }
   }
 
-  // pendingShuffle 双向一致性
-  if (!state.pendingShuffle) {
-    if (emptyZoneIds.length > 0) {
-      addViolation(violations, 'BLOCKS_CONSERVATION', `非混洗期间存在空区域：${emptyZoneIds.join(',')}`);
+  // pendingSetup / pendingShuffle 双向一致性
+  if (state.phase === 'setup' && state.pendingSetup) {
+    const setupBag = Array.isArray(state.pendingSetup.blockBag) ? state.pendingSetup.blockBag : [];
+    const setupBagSet = new Set(setupBag);
+    if (setupBagSet.size !== setupBag.length || setupBagSet.size !== byLocation['setup-bag'].size || ![...byLocation['setup-bag']].every((id) => setupBagSet.has(id))) {
+      addViolation(violations, 'BLOCKS_CONSERVATION', 'pendingSetup.blockBag 与 setup-bag 方块不双向一致');
+    }
+    if (emptyZoneIds.length !== setupBag.length) {
+      addViolation(violations, 'BLOCKS_CONSERVATION', `开局待摆方块数 (${setupBag.length}) 与空区域数 (${emptyZoneIds.length}) 不一致`);
     }
     if (byLocation['shuffle-bag'].size > 0 || byLocation['shuffle-drawn'].size > 0) {
-      addViolation(violations, 'BLOCKS_CONSERVATION', '非混洗期间存在 shuffle-bag 或 shuffle-drawn 方块');
+      addViolation(violations, 'BLOCKS_CONSERVATION', '开局布置期间不得存在 shuffle-bag 或 shuffle-drawn 方块');
     }
   } else {
-    const p = state.pendingShuffle;
-    const shuffleEmpty = Array.isArray(p.emptyZones) ? p.emptyZones : [];
-    const bagIds = Array.isArray(p.bag) ? p.bag : [];
-    const drawnIds = p.drawn ? [p.drawn] : [];
-    if (new Set(shuffleEmpty).size !== shuffleEmpty.length || emptyZoneIds.length !== shuffleEmpty.length) {
-      addViolation(violations, 'BLOCKS_CONSERVATION', 'pendingShuffle.emptyZones 与版图实际空位数量不匹配');
+    if (state.pendingSetup) {
+      addViolation(violations, 'BLOCKS_CONSERVATION', `非 setup 阶段 (${state.phase}) 仍残留 pendingSetup`);
+    }
+    if (byLocation['setup-bag'].size > 0) {
+      addViolation(violations, 'BLOCKS_CONSERVATION', '非 setup 阶段仍残留 setup-bag 方块');
+    }
+    if (!state.pendingShuffle) {
+      if (emptyZoneIds.length > 0) {
+        addViolation(violations, 'BLOCKS_CONSERVATION', `非混洗期间存在空区域：${emptyZoneIds.join(',')}`);
+      }
+      if (byLocation['shuffle-bag'].size > 0 || byLocation['shuffle-drawn'].size > 0) {
+        addViolation(violations, 'BLOCKS_CONSERVATION', '非混洗期间存在 shuffle-bag 或 shuffle-drawn 方块');
+      }
     } else {
-      for (const zId of shuffleEmpty) {
-        if (!emptyZoneIds.includes(zId)) {
-          addViolation(violations, 'BLOCKS_CONSERVATION', `pendingShuffle.emptyZones 包含非空区域 ${zId}`);
+      const p = state.pendingShuffle;
+      const shuffleEmpty = Array.isArray(p.emptyZones) ? p.emptyZones : [];
+      const bagIds = Array.isArray(p.bag) ? p.bag : [];
+      const drawnIds = p.drawn ? [p.drawn] : [];
+      if (new Set(shuffleEmpty).size !== shuffleEmpty.length || emptyZoneIds.length !== shuffleEmpty.length) {
+        addViolation(violations, 'BLOCKS_CONSERVATION', 'pendingShuffle.emptyZones 与版图实际空位数量不匹配');
+      } else {
+        for (const zId of shuffleEmpty) {
+          if (!emptyZoneIds.includes(zId)) {
+            addViolation(violations, 'BLOCKS_CONSERVATION', `pendingShuffle.emptyZones 包含非空区域 ${zId}`);
+          }
         }
       }
-    }
-    if (bagIds.length + drawnIds.length !== emptyZoneIds.length) {
-      addViolation(violations, 'BLOCKS_CONSERVATION', '混洗袋+手头抽取块数不等于版图空位数');
-    }
-    const bagSet = new Set(bagIds);
-    if (bagSet.size !== bagIds.length || bagSet.size !== byLocation['shuffle-bag'].size || ![...byLocation['shuffle-bag']].every((id) => bagSet.has(id))) {
-      addViolation(violations, 'BLOCKS_CONSERVATION', 'pendingShuffle.bag 与 shuffle-bag 方块不双向一致');
-    }
-    if (drawnIds.length !== byLocation['shuffle-drawn'].size || !drawnIds.every((id) => byLocation['shuffle-drawn'].has(id))) {
-      addViolation(violations, 'BLOCKS_CONSERVATION', 'pendingShuffle.drawn 与 shuffle-drawn 方块不双向一致');
+      if (bagIds.length + drawnIds.length !== emptyZoneIds.length) {
+        addViolation(violations, 'BLOCKS_CONSERVATION', '混洗袋+手头抽取块数不等于版图空位数');
+      }
+      const bagSet = new Set(bagIds);
+      if (bagSet.size !== bagIds.length || bagSet.size !== byLocation['shuffle-bag'].size || ![...byLocation['shuffle-bag']].every((id) => bagSet.has(id))) {
+        addViolation(violations, 'BLOCKS_CONSERVATION', 'pendingShuffle.bag 与 shuffle-bag 方块不双向一致');
+      }
+      if (drawnIds.length !== byLocation['shuffle-drawn'].size || !drawnIds.every((id) => byLocation['shuffle-drawn'].has(id))) {
+        addViolation(violations, 'BLOCKS_CONSERVATION', 'pendingShuffle.drawn 与 shuffle-drawn 方块不双向一致');
+      }
     }
   }
 }

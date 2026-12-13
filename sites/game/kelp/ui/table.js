@@ -28,6 +28,7 @@ const DIE_LABEL = { current: '水流', search: '搜索', strike: '打击' };
 const COLOR_LABEL = { yellow: '黄色', red: '红色', turquoise: '青绿' };
 const BLOCK_GLYPH = { octopus: '章', shell: '壳', trap: '陷', food: '食', 'double-shell': '双' };
 const PHASE_LABEL = {
+  'setup': '开局并行布置',
   'setup-shark-den': '开局放置鲨鱼',
   'octopus': '章鱼行动',
   'octopus-search': '海螺搜索',
@@ -58,7 +59,8 @@ function moveTargetRectKey(mt) {
   return sid ? SPACE_NODE[sid] : null;
 }
 function describeMoveTarget(mt, g) {
-  return describeMove({ ...mt, destination: moveTargetSpaceId(mt) }, g, mt?.arrivalHeading);
+  const raw = describeMove({ ...mt, destination: moveTargetSpaceId(mt) }, g, mt?.arrivalHeading);
+  return humanizeUiText(raw.replace(/；路径\s+[^；]+$/, ''), g);
 }
 
 const ZONE_META = {
@@ -72,6 +74,56 @@ const ZONE_META = {
   'kelp-s':  { where: '海藻区·南',   valueText: '4+' },
   'rock-sw': { where: '岩礁区·西南', valueText: '5+' },
 };
+
+const SPACE_ZH_NAME = {
+  'cur-0': '西北岩礁巢穴',
+  'cur-1': '西北内侧水流格',
+  'cur-2': '北侧中央水流格',
+  'cur-3': '东北内侧水流格',
+  'cur-4': '东北岩礁巢穴',
+  'cur-5': '东北侧水流格',
+  'cur-6': '东侧中央水流格',
+  'cur-7': '东南侧水流格',
+  'cur-8': '东南岩礁巢穴',
+  'cur-9': '东南内侧水流格',
+  'cur-10': '南侧中央水流格',
+  'cur-11': '西南内侧水流格',
+  'cur-12': '西南岩礁巢穴',
+  'cur-13': '西南侧水流格',
+  'cur-14': '西侧中央水流格',
+  'cur-15': '西北侧水流格',
+  'cur-16': '北外侧水流格',
+  'cur-17': '东外侧水流格',
+  'cur-18': '南外侧水流格',
+  'cur-19': '西外侧水流格',
+};
+
+const FOOD_NAME = {
+  'cape-rock-lobster': '南非龙虾',
+  'sea-snail': '海螺',
+  'south-african-abalone': '南非鲍鱼',
+  'red-rock-crab': '红黄道蟹',
+};
+
+function spaceDisplayName(spaceId, g) {
+  if (!spaceId) return '水流格';
+  if (SPACE_ZH_NAME[spaceId]) return SPACE_ZH_NAME[spaceId];
+  const sp = g?.board?.currentSpaces?.find(x => x.id === spaceId);
+  if (sp?.denZoneId && ZONE_META[sp.denZoneId]) return `${ZONE_META[sp.denZoneId].where}巢穴`;
+  if (sp?.adjacentZones?.length) {
+    const names = sp.adjacentZones.map(z => ZONE_META[z]?.where).filter(Boolean);
+    if (names.length) return `${names.slice(0, 2).join('·')}水流格`;
+  }
+  return '水流格';
+}
+
+function humanizeUiText(text, g) {
+  if (!text) return '';
+  return String(text)
+    .replace(/[（(]cur-\d+[）)]/g, '')
+    .replace(/\bcur-\d+\b/g, m => spaceDisplayName(m, g))
+    .replace(/\b(rock-nw|rock-ne|rock-se|rock-sw|kelp-n|kelp-e|kelp-s|kelp-w|center)\b/g, m => ZONE_META[m]?.where || m);
+}
 
 // 57 号抽牌堆原图凹口对齐轮廓（完整竖版卡牌比例，与 53/54/55 等大）
 const DECK_57_PATH =
@@ -473,14 +525,7 @@ function renderBoard(iv) {
     </svg>
     <div class="deck-57-copy">抽牌堆<b>${g.octopus.drawCount} 张</b></div>
   `;
-  bindInspector(deckEl, {
-    theme: 'octopus',
-    kicker: '章鱼个人牌库 · 57 号位',
-    badge: `余 ${g.octopus.drawCount} 张`,
-    title: '章鱼抽牌堆',
-    text: '按原图凹口与侧边对齐。回合结束时由此补牌至当前手牌上限。',
-    foot: `<span>手牌上限 ${g.octopus.handSize}</span><span>弃牌堆 ${g.octopus.discardCount} 张</span>`,
-  });
+  deckEl.title = `章鱼抽牌堆（余 ${g.octopus.drawCount} 张，回合结束由此补牌至上限 ${g.octopus.handSize}）`;
   overlay.appendChild(deckEl);
 
   // 2. 56 号手牌上限徽章
@@ -530,15 +575,6 @@ function renderBoard(iv) {
           <span>${s.kind === 'discard' ? `共 ${s.count} 张 · 点击查看` : '本回合打出'}</span>
         </div>
       `;
-      const discardNames = g.octopus.discard.map(x => x.name).reverse().join(' → ');
-      bindInspector(cardEl, {
-        theme: 'octopus',
-        kicker: s.kind === 'discard' ? `公开弃牌堆 · 共 ${s.count} 张` : `${s.label}槽 · 本回合已打出`,
-        badge: isEat ? '进食' : `${c.cost} 费`,
-        title: c.name,
-        text: c.text || '本回合打出的行动牌，回合结束移入弃牌堆。',
-        foot: s.kind === 'discard' ? `<span>点击可弹窗查看全部（顶→底：${esc(discardNames)}）</span>` : `<span>结束回合后移入 53 号弃牌堆</span>`,
-      });
       if (s.kind === 'discard') {
         cardEl.dataset.pileModalTrigger = 'discard';
         cardEl.setAttribute('role', 'button');
@@ -568,6 +604,8 @@ function renderBoard(iv) {
   }
 
   // 4. 成长轨（32–35：正方形骰槽，与水流格骰子 1:1 等大）
+  const pendingGrowthList = [...(g.shark.pendingGrowth || [])];
+  let pendingCursor = 0;
   g.shark.growth.forEach((tile, i) => {
     const r = BOARD_RECTS[String(32 + i)];
     const realDice = snap.shark?.growth?.[i]?.dice || [];
@@ -577,8 +615,16 @@ function renderBoard(iv) {
     gp.title = `成长 ${i + 1}（${tile.filled}/3）：${tile.text}${tile.active ? ' [已激活]' : ''}`;
     gp.innerHTML = [0, 1, 2].map(n => {
       if (n < tile.filled) {
-        const val = realDice[n]?.value ?? '•';
-        return `<i class="filled">${esc(val)}</i>`;
+        const d = realDice[n];
+        const val = d?.value ?? '•';
+        const color = d?.color || 'search';
+        return `<i class="filled ${esc(color)}" title="${esc(DIE_LABEL[color] || '')} ${esc(val)} 点">${esc(val)}</i>`;
+      }
+      if (!tile.active && pendingCursor < pendingGrowthList.length) {
+        const p = pendingGrowthList[pendingCursor++];
+        const pColor = p?.die?.color || 'search';
+        const pVal = p?.die?.value ?? '•';
+        return `<i class="pending ${esc(pColor)}" title="本回合已使用（${esc(p?.source || '经验')}），回合末落入成长轨：${esc(DIE_LABEL[pColor] || '')} ${esc(pVal)} 点">${esc(pVal)}</i>`;
       }
       return '<i></i>';
     }).join('');
@@ -604,7 +650,7 @@ function renderBoard(iv) {
     const fp = document.createElement('div');
     fp.className = 'b-pt board-food-pip';
     fp.style.cssText = posStyle(r, seat);
-    fp.title = `已进食：${food}`;
+    fp.title = `已进食：${FOOD_NAME[food] || food}`;
     fp.textContent = '食';
     overlay.appendChild(fp);
   });
@@ -619,14 +665,15 @@ function renderBoard(iv) {
     const hl = zoneHighlight.get(zone.id) || null;
     if (!r || (!b && !hl)) continue;
     if (!b && hl) {
+      const isSetupSlot = hl.emptyMode === 'setup';
       const slot = document.createElement('div');
       slot.dataset.zoneId = zone.id;
-      slot.className = 'b-pt b-box wood-block board-block is-target is-empty-shuffle-slot';
+      slot.className = `b-pt b-box wood-block board-block is-target ${isSetupSlot ? 'is-empty-setup-slot' : 'is-empty-shuffle-slot'}`;
       slot.style.cssText = posStyle(r, seat, r.w, r.h);
       slot.setAttribute('role', 'button');
       slot.setAttribute('tabindex', '0');
-      slot.setAttribute('aria-label', `${ZONE_META[zone.id]?.where || zone.name}（空混洗位）：点击放回方块`);
-      slot.innerHTML = `<div class="wood-block-inner"><div class="wood-face front" style="background:rgba(16,44,48,0.82);border:2px dashed #f7dc94;color:#fff5cf">放回</div></div>`;
+      slot.setAttribute('aria-label', `${ZONE_META[zone.id]?.where || zone.name}（${isSetupSlot ? '空方块位）：点击盲摆放置方块' : '空混洗位）：点击放回方块'}`);
+      slot.innerHTML = `<div class="wood-block-inner"><div class="wood-face front" style="background:rgba(16,44,48,0.82);border:2px dashed #f7dc94;color:#fff5cf">${isSetupSlot ? '盲摆' : '放回'}</div></div>`;
       const activate = () => onZoneBlockClick(iv, zone, hl);
       slot.addEventListener('click', activate);
       bindKeyboardActivation(slot, activate);
@@ -668,13 +715,7 @@ function renderBoard(iv) {
     const activate = () => onZoneBlockClick(iv, zone, hl);
     el.addEventListener('click', activate);
     bindKeyboardActivation(el, activate);
-    bindInspector(el, {
-      theme: 'octopus',
-      kicker: `${meta.where}（${zone.valueText}） · ${isRevealed ? '已揭示（双方可见）' : (isOct ? '暗置立起（仅章鱼可见）' : '暗置方块（未知）')}`,
-      badge: showFace ? b.label : '未知方块',
-      title: showFace ? b.label : '隐藏方块',
-      text: hl?.hint || (isRevealed ? '已翻倒揭示，双方均可见。' : (isOct ? '暗置立起，可作为打出牌费用揭示，或被混洗/交换。' : '未揭示方块，鲨鱼需使用满足数值的水流/搜索/打击手段查明。')),
-    });
+    el.title = `${meta.where}（${zone.valueText}）· ${showFace ? b.label : '暗置方块'}${hl?.hint ? `：${hl.hint}` : ''}`;
     overlay.appendChild(el);
   }
 
@@ -790,12 +831,12 @@ function renderBoard(iv) {
       sp.innerHTML = `<span class="board-mini-die" title="水流骰 ${space.value} 点">${space.value}</span>`;
     }
     if (sCmd) {
-      sp.title = sCmd.label || '点击选择此水流格';
+      sp.title = humanizeUiText(sCmd.label || '点击选择此水流格', g);
       const act = () => onSpaceCommandClick(g, space.id, sCmd);
       sp.addEventListener('click', act);
       bindKeyboardActivation(sp, act);
     } else if (showPlaceInvite) {
-      sp.title = `点击放置水流骰（${selDie.value} 点）至 ${space.name}（取消选骰后再点击可移动至此）`;
+      sp.title = `点击放置水流骰（${selDie.value} 点）至${spaceDisplayName(space.id, g)}（取消选骰后再点击可移动至此）`;
       const act = () => {
         runCommand(pCmd);
         spawnRipple(r, seat);
@@ -969,9 +1010,11 @@ function collectZoneHighlights(iv) {
     return map;
   }
 
-  // 直接的阶段版图命令（SHUFFLE_PLACE / RESOLVE_CARD_EFFECT / CONFRONTATION_STRATEGY / RESOLVE_TRAP hide-2）
+  // 直接的阶段版图命令（SETUP_PLACE_BLOCK / SHUFFLE_PLACE / RESOLVE_CARD_EFFECT / CONFRONTATION_STRATEGY / RESOLVE_TRAP hide-2）
   for (const c of g.legalCommands) {
-    if (c.type === 'SHUFFLE_PLACE' && c.zoneId) {
+    if (c.type === 'SETUP_PLACE_BLOCK' && c.zoneId) {
+      map.set(c.zoneId, { kind: 'target', emptyMode: 'setup', hint: humanizeUiText(c.label || '点击盲摆方块至此', g) });
+    } else if (c.type === 'SHUFFLE_PLACE' && c.zoneId) {
       map.set(c.zoneId, { kind: 'target', hint: c.label || '点击放回此处' });
     } else if (c.type === 'CONFRONTATION_STRATEGY' && c.zoneId) {
       map.set(c.zoneId, { kind: 'target', hint: c.label });
@@ -1104,6 +1147,8 @@ function onZoneBlockClick(iv, zone, hl) {
   }
 
   // 直接版图命令
+  const setupPlace = g.legalCommands.find(c => c.type === 'SETUP_PLACE_BLOCK' && c.zoneId === zone.id);
+  if (setupPlace) { runCommand(setupPlace); return; }
   const shufflePlace = g.legalCommands.find(c => c.type === 'SHUFFLE_PLACE' && c.zoneId === zone.id);
   if (shufflePlace) { runCommand(shufflePlace); return; }
   const strat = g.legalCommands.find(c => c.type === 'CONFRONTATION_STRATEGY' && c.zoneId === zone.id);
@@ -1224,18 +1269,10 @@ function buildOctMarketCards(container, iv, activeLearnGains) {
         <div class="market-stack-body">${highlightKeywords(top.text)}</div>
         <div class="market-stack-meta">
           <span class="cost-seal ${isEat ? 'eat-seal' : ''}">${isEat ? '食' : top.cost}</span>
-          ${key === 'eat' ? `<span class="food-token-chip">${pile.foodAvailable ? '● 含食物块' : '缺食物'}</span>` : ''}
+          ${key === 'eat' ? `<span class="food-token-chip">${g.octopus.eatPileFoodId ? '● 含食物块' : '缺食物'}</span>` : ''}
           <span style="font-size:10.5px;color:#4f6158">${gainCand ? '点击学习' : '顶牌'}</span>
         </div>
       `;
-      bindInspector(el, {
-        theme: 'octopus',
-        kicker: `章鱼市场 · ${CAT_LABEL[key]}牌堆`,
-        badge: isEat ? '进食牌' : `${top.cost} 费`,
-        title: top.name,
-        text: top.text,
-        foot: `<span>牌堆余 ${pile.count} 张</span><span>${gainCand ? '当前可选为学习目标' : '学习后进入弃牌堆'}</span>`,
-      });
       if (gainCand) {
         const pick = () => {
           if (key === 'eat') {
@@ -1302,14 +1339,6 @@ function buildSharkMarketCards(container, iv) {
         <span>${buyCmd ? '点击购买' : (c.dice?.length ? `+${c.dice.length} 骰` : '技能牌')}</span>
       </div>
     `;
-    bindInspector(el, {
-      theme: 'shark',
-      kicker: `鲨鱼市场 · ${timingText}`,
-      badge: `${c.cost} 能量`,
-      title: c.name,
-      text: c.text,
-      foot: `<span>附带骰：${c.dice?.length ? c.dice.map(x => DIE_LABEL[x]).join(' + ') : '无'}</span>`,
-    });
     if (buyCmd) {
       const act = () => runCommand(buyCmd);
       el.addEventListener('click', act);
@@ -1588,7 +1617,7 @@ function renderActionStrip(ivArg) {
             <span class="action-badge">双窗同步等待</span>
             <span class="guide-title">等待对侧标签页「${targetLabel}」操作（${esc(PHASE_LABEL[g.phase] || g.phase)}）</span>
           </div>
-          <div class="guide-detail">${ui.toast ? esc(ui.toast) : `房间 ${esc(debugController.room)} · rev ${debugController.rev} · 对侧操作完成后本窗口将自动同步（无隐私遮罩）。`}</div>
+          <div class="guide-detail">${ui.toast ? esc(humanizeUiText(ui.toast, g)) : `房间 ${esc(debugController.room)} · rev ${debugController.rev} · 对侧操作完成后本窗口将自动同步（无隐私遮罩）。`}</div>
         </div>
         <div class="action-btns">
           <button id="btn-debug-open-peer" class="k-btn k-btn-primary">打开${targetLabel}标签页</button>
@@ -1605,7 +1634,7 @@ function renderActionStrip(ivArg) {
           <span class="action-badge">等待交接</span>
           <span class="guide-title">当前轮到「${targetLabel}」操作（${esc(PHASE_LABEL[g.phase] || g.phase)}）</span>
         </div>
-        <div class="guide-detail">${ui.toast ? esc(ui.toast) : `点击右侧按钮即可通过隐私遮罩交接并切换至${targetLabel}视角。`}</div>
+        <div class="guide-detail">${ui.toast ? esc(humanizeUiText(ui.toast, g)) : `点击右侧按钮即可通过隐私遮罩交接并切换至${targetLabel}视角。`}</div>
       </div>
       <div class="action-btns">
         <button id="btn-handover-now" class="k-btn k-btn-primary">交接至${targetLabel}</button>
@@ -1639,7 +1668,7 @@ function renderActionStrip(ivArg) {
         badge = '学习选择';
         if (d.pendingGain) {
           title = '请在左侧版图点击一个发光的方块作为替换出场的方块';
-          detail = '新获得的食物块或备用方块将放置到该格，原方块返回备用池。';
+          detail = '仅可替换版图上「已揭示（翻倒）」的非章鱼/非食物方块；新组件放至该格，原方块返回备用池。';
         } else if (tpl.type === 'USE_FOOD_EFFECT') {
           title = `南非鲍鱼 · 选择第 1 项学习收益（至多 ${t.max || 3} 项，可随时结束或直接跳过）`;
           detail = '点击上方亮起的本方市场牌堆或备用方块池；每步选 1 项翻开新顶牌后再决定是否继续。';
@@ -1853,7 +1882,7 @@ function renderActionStrip(ivArg) {
   const skillHint = readySkills.length ? `当前可触发技能：${readySkills.join('、')}（点击上方亮起技能芯片使用）。` : '';
   let badge = PHASE_LABEL[g.phase] || g.phase;
   let title = '';
-  let detail = ui.toast ? esc(ui.toast) : '';
+  let detail = ui.toast ? esc(humanizeUiText(ui.toast, g)) : '';
   let chipsHtml = '';
   let btnsHtml = '';
   let isPending = false;
@@ -1874,7 +1903,7 @@ function renderActionStrip(ivArg) {
     isPending = true;
     badge = '牌效结算';
     title = cmds[0]?.label ? '请完成当前卡牌效果的后续选择：' : '等待牌效结算';
-    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(humanizeUiText(c.label, g))}</button>`).join('')}</div>`;
   } else if (g.pendingLearning) {
     isPending = true;
     badge = '学习阶段';
@@ -1890,6 +1919,25 @@ function renderActionStrip(ivArg) {
       detail = detail || '点击「继续选择学习目标」后，在市场或备用池点击对应项目。';
       if (cont) btnsHtml += `<button id="btn-cont-learn" class="k-btn k-btn-primary">选择下一项学习</button>`;
       if (end) btnsHtml += `<button class="k-btn" data-cmd-type="END_LEARNING">${esc(end.label)}</button>`;
+    }
+  } else if (g.phase === 'setup') {
+    isPending = true;
+    badge = '开局并行布置';
+    if (isOct) {
+      const rem = g.pendingSetup?.remainingBlocks ?? 0;
+      title = '章鱼开局选巢穴：请在左侧版图点击一个巢穴，或点击下方按钮放置鲨鱼';
+      detail = detail || (rem > 0
+        ? `鲨鱼玩家还需盲摆 ${rem} 枚方块（双方可并行布置，均完成后正式开始）。`
+        : '鲨鱼已完成盲摆，选择巢穴后立即进入章鱼第 1 回合。');
+      chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(humanizeUiText(c.label, g))}</button>`).join('')}</div>`;
+    } else {
+      const autoCmd = cmds.find(c => c.type === 'SETUP_AUTO_PLACE_BLOCKS');
+      const rem = g.pendingSetup?.remainingBlocks ?? 0;
+      title = `鲨鱼开局盲摆方块（余 ${rem} 枚）：点击左图发光空位逐格盲摆，或右侧一键盲摆`;
+      detail = detail || (g.pendingSetup?.denChosen
+        ? '章鱼已选定鲨鱼巢穴；摆完所有方块后立即进入章鱼第 1 回合。'
+        : '章鱼选巢与鲨鱼盲摆无先后顺序；摆完后若章鱼尚未选巢，将交接章鱼继续。');
+      if (autoCmd) btnsHtml = `<button class="k-btn k-btn-primary" data-cmd-type="SETUP_AUTO_PLACE_BLOCKS">${esc(autoCmd.label)}</button>`;
     }
   } else if (g.phase === 'setup-shark-den') {
     isPending = true;
@@ -1908,7 +1956,7 @@ function renderActionStrip(ivArg) {
     if (obs.length) {
       badge = '敏锐反应';
       title = `触发陷阱「${esc(g.pendingTrap?.name || '')}」：鲨鱼可选择是否使用「敏锐」忽略陷阱`;
-      chipsHtml = `<div class="choice-chips">${obs.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+      chipsHtml = `<div class="choice-chips">${obs.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(humanizeUiText(c.label, g))}</button>`).join('')}</div>`;
     } else {
       badge = `陷阱 · ${g.pendingTrap?.name || ''}`;
       title = g.pendingTrap?.text || '请结算陷阱效果';
@@ -1918,15 +1966,15 @@ function renderActionStrip(ivArg) {
         btnsHtml = `<button id="btn-trap-multi-confirm" class="k-btn k-btn-primary">确认陷阱结算（已选 ${ui.multiPick.length}）</button>`;
       } else {
         detail = '请点击下方对应选项或直接点左图亮起的目标：';
-        chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+        chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(humanizeUiText(c.label, g))}</button>`).join('')}</div>`;
       }
     }
   } else if (g.phase === 'fraud') {
     isPending = true;
     badge = '欺诈抉择';
-    title = `搜索揭示章鱼（${g.pendingFraud?.searchZoneId || ''}）：可选择使用「欺诈」与中央方块交换，或放弃`;
+    title = `搜索揭示章鱼（${ZONE_META[g.pendingFraud?.searchZoneId]?.where || ''}）：可选择使用「欺诈」与中央方块交换，或放弃`;
     detail = detail || '仅在黄骰搜索揭示不在中央的章鱼时提供此可选触发。';
-    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(humanizeUiText(c.label, g))}</button>`).join('')}</div>`;
   } else if (g.phase === 'confrontation') {
     isPending = true;
     badge = '秘密对峙';
@@ -2032,7 +2080,7 @@ function renderActionStrip(ivArg) {
     const revealEntries = cmds.map((c, i) => ({ c, i })).filter(({ c }) => c.type === 'REVEAL_ACTION');
     title = `请在左侧版图点击亮起的黄/红行动骰逐一揭示（余 ${revealEntries.length} 个）`;
     detail = detail || '也可以直接点击下方快捷按钮按序揭示：';
-    chipsHtml = `<div class="choice-chips">${revealEntries.map(({ c, i }) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+    chipsHtml = `<div class="choice-chips">${revealEntries.map(({ c, i }) => `<button class="choice-chip" data-eff-idx="${i}">${esc(humanizeUiText(c.label, g))}</button>`).join('')}</div>`;
   } else if (g.phase === 'shark-energy-store-choice') {
     isPending = true;
     badge = '选择储能骰';
@@ -2366,14 +2414,6 @@ function renderCockpit(iv) {
           ${dCmd ? '<button class="discard-mini-btn" type="button" title="弃置此牌并可选隐藏 1 个方块">弃置</button>' : ''}
         </div>
       `;
-      bindInspector(el, {
-        theme: 'octopus',
-        kicker: `手牌 · ${CAT_LABEL[cat] || '行动'}`,
-        badge: isEat ? '进食牌' : `${card.cost} 费`,
-        title: card.name,
-        text: card.text,
-        foot: pCmd ? '<span>可打出：左键按指引选费用与目标</span>' : `<span>${card.runtimeSupport === 'not-implemented' ? '牌效未接入' : '当前局面无法满足打出条件，可选择弃置'}</span>`,
-      });
 
       const playCard = () => {
         if (!pCmd) {

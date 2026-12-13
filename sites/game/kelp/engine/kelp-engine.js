@@ -16,7 +16,7 @@ import { DAY_V15_PORTS, DAY_V15_TURNS } from '../geometry/day-v15-ports.js';
 import { enumeratePortMoves } from './port-movement.js';
 import { CARD_CATALOG } from './card-catalog.js';
 
-const VERSION = 'kelp-day-v15-graph-26-blind-review';
+const VERSION = 'kelp-day-v15-graph-27-parallel-setup';
 
 /* ------------------------------------------------------------------ */
 /* 棋盘几何（DESIGN.md §2.1 / §7：viewBox 0 0 820 820，不规则分区与闭环） */
@@ -741,7 +741,7 @@ function guardPhase(s, phases) {
 
 // Only recognized command names may cross the public event boundary.
 export const PUBLIC_COMMAND_TYPES = new Set([
-  'SETUP_SHARK_DEN',
+  'SETUP_SHARK_DEN', 'SETUP_PLACE_BLOCK', 'SETUP_AUTO_PLACE_BLOCKS',
   'START_SNAIL_SEARCH', 'SELECT_SNAIL_CARD', 'OCTOPUS_DRAW', 'OCTOPUS_PLAY_CARD',
   'OCTOPUS_DISCARD_HIDE', 'USE_FOOD_EFFECT', 'END_OCTOPUS_TURN',
   'CONTINUE_LEARNING', 'END_LEARNING', 'RESOLVE_LEARNING_TOPDECK', 'RESOLVE_CARD_EFFECT',
@@ -825,12 +825,13 @@ export function createGame(seed) {
     random,
   );
 
-  // 章鱼把袋中方块逐块立起放入方块位（自上而下、自左而右）。
-  zones.forEach((zone, index) => {
-    const spec = bagBlocks[index];
-    spec.zoneId = zone.id;
-    addBlock(spec, 'zone', 'hidden');
-    zone.blockId = spec.id;
+  // 起始 9 枚方块先保留在 setup-bag 中，由鲨鱼在并行开局阶段盲摆至 9 个方块位（位置/洗牌序不泄露给鲨鱼）。
+  zones.forEach((zone) => {
+    zone.blockId = null;
+  });
+  bagBlocks.forEach((spec) => {
+    spec.zoneId = null;
+    addBlock(spec, 'setup-bag', 'hidden');
   });
 
   // 实物实体：8起始 + 四市场各4；uid兼容交互键，值始终为physicalId。
@@ -884,7 +885,11 @@ export function createGame(seed) {
     rng: random.state,
     turn: 0,
     activeRole: 'octopus',
-    phase: 'setup-shark-den',
+    phase: 'setup',
+    pendingSetup: {
+      denChosen: false,
+      blockBag: bagBlocks.map((spec) => spec.id),
+    },
     winner: null,
     endReason: null,
     zones,
@@ -968,6 +973,7 @@ const OCTOPUS_ROLE_COMMANDS = new Set([
   'OCTOPUS_DRAW', 'OCTOPUS_PLAY_CARD', 'OCTOPUS_DISCARD_HIDE', 'USE_FOOD_EFFECT', 'END_OCTOPUS_TURN', 'START_SNAIL_SEARCH', 'SELECT_SNAIL_CARD', 'CONTINUE_LEARNING', 'END_LEARNING',
 ]);
 const SHARK_ROLE_COMMANDS = new Set([
+  'SETUP_PLACE_BLOCK', 'SETUP_AUTO_PLACE_BLOCKS',
   'DRAW_AND_ROLL', 'RECYCLE_CURRENT', 'ROLL_DRAWN_DICE', 'REROLL',
   'SHARK_VIGILANT_STORE_ENERGY', 'SHARK_FRAUD', 'SHARK_SKIP_FRAUD', 'SHARK_HOSTILE',
   'SHARK_AGILE', 'SHARK_DARING', 'SHARK_HUNGRY', 'SHARK_RELENTLESS', 'SHARK_CUNNING',
@@ -991,6 +997,9 @@ export function applyCommand(state, cmd) {
     return reject(state, cmd, '只有鲨鱼可以执行此命令');
   }
 
+  if (state.phase === 'setup' && !['SETUP_SHARK_DEN', 'SETUP_PLACE_BLOCK', 'SETUP_AUTO_PLACE_BLOCKS'].includes(cmd.type)) {
+    return reject(state, cmd, '必须先完成开局布置');
+  }
   if (state.phase === 'octopus-search' && cmd.type !== 'SELECT_SNAIL_CARD') return reject(state, cmd, '必须先完成海螺搜索');
   if (cmd.type === 'RESOLVE_LEARNING_TOPDECK' && cmd.role !== undefined && cmd.role !== 'octopus') return reject(state, cmd, '只有章鱼可以执行此命令');
   if(cmd.type==='RESOLVE_CARD_EFFECT'&&cmd.role!==undefined&&cmd.role!=='octopus')return reject(state,cmd,'只有章鱼可以执行牌效后续');
@@ -1019,7 +1028,11 @@ export function applyCommand(state, cmd) {
   next.rng = random.state >>> 0;
   next.history.push({
     turn: next.turn,
-    role: ['RESOLVE_TRAP', 'CONFRONTATION_CHOICE', 'CONFRONTATION_SKIP_STRATEGY', 'CONFRONTATION_STRATEGY','SHUFFLE_DRAW','SHUFFLE_PLACE'].includes(cmd.type) ? cmd.role : state.activeRole,
+    role: cmd.type === 'SETUP_SHARK_DEN'
+      ? 'octopus'
+      : (['SETUP_PLACE_BLOCK', 'SETUP_AUTO_PLACE_BLOCKS'].includes(cmd.type)
+        ? 'shark'
+        : (['RESOLVE_TRAP', 'CONFRONTATION_CHOICE', 'CONFRONTATION_SKIP_STRATEGY', 'CONFRONTATION_STRATEGY','SHUFFLE_DRAW','SHUFFLE_PLACE'].includes(cmd.type) ? cmd.role : state.activeRole)),
     phase: state.phase,
     command: clone(cmd),
     events: events.map((event) => event.type),
@@ -1029,26 +1042,89 @@ export function applyCommand(state, cmd) {
   return { state: next, events };
 }
 
+function maybeFinishSetup(s, events) {
+  if (s.pendingSetup?.denChosen && s.pendingSetup.blockBag.length === 0) {
+    s.pendingSetup = null;
+    startOctopusTurn(s, events);
+  }
+}
+
 function setupSharkDen(s, cmd, events) {
-  const guard = guardPhase(s, ['setup-shark-den']);
+  const guard = guardPhase(s, ['setup']);
   if (guard) return guard;
-  if (s.activeRole !== 'octopus' || (cmd.role !== undefined && cmd.role !== 'octopus')) return '只有章鱼可以在开局放置鲨鱼';
+  if (cmd.role !== undefined && cmd.role !== 'octopus') return '只有章鱼可以在开局放置鲨鱼';
+  if (!s.pendingSetup || s.pendingSetup.denChosen) return '已经选择过鲨鱼巢穴';
   const space = s.currentSpaces.find((item) => item.id === cmd.spaceId);
   if (!space || !CURRENT_SPACE_GEOMETRY[space.index].denZoneId) return '只能选择 4 个巢穴之一放置鲨鱼';
   s.shark.position = { space: space.index, facing: 'center', incoming: null };
+  s.pendingSetup.denChosen = true;
   events.push({
     type: 'SHARK_DEN_SELECTED',
     spaceId: space.id,
     to: space.index,
     message: `开局布置：章鱼将鲨鱼置于巢穴 ${CURRENT_SPACE_GEOMETRY[space.index].denZoneName}（${space.id}），朝向中央。`,
   });
-  startOctopusTurn(s, events);
+  maybeFinishSetup(s, events);
+  return null;
+}
+
+function setupPlaceBlock(s, cmd, events) {
+  const guard = guardPhase(s, ['setup']);
+  if (guard) return guard;
+  if (cmd.role !== undefined && cmd.role !== 'shark') return '只有鲨鱼可以在开局盲摆方块';
+  if (!s.pendingSetup || s.pendingSetup.blockBag.length === 0) return '所有起始方块已摆放完毕';
+  const zone = findZone(s, cmd.zoneId);
+  if (!zone) return '未知区域';
+  if (zone.blockId !== null) return '该区域已有方块';
+  const blockId = s.pendingSetup.blockBag.shift();
+  const block = s.blocks[blockId];
+  block.location = 'zone';
+  block.zoneId = zone.id;
+  block.visibility = 'hidden';
+  zone.blockId = blockId;
+  events.push({
+    type: 'SETUP_BLOCK_PLACED',
+    zoneId: zone.id,
+    remaining: s.pendingSetup.blockBag.length,
+    message: `开局布置：鲨鱼将 1 枚暗置方块盲摆至 ${zone.id}（余 ${s.pendingSetup.blockBag.length} 枚）。`,
+  });
+  maybeFinishSetup(s, events);
+  return null;
+}
+
+function setupAutoPlaceBlocks(s, cmd, events) {
+  const guard = guardPhase(s, ['setup']);
+  if (guard) return guard;
+  if (cmd.role !== undefined && cmd.role !== 'shark') return '只有鲨鱼可以在开局盲摆方块';
+  if (!s.pendingSetup || s.pendingSetup.blockBag.length === 0) return '所有起始方块已摆放完毕';
+  const emptyZones = s.zones.filter((zone) => zone.blockId === null);
+  const count = s.pendingSetup.blockBag.length;
+  if (emptyZones.length !== count) return '空区域数量与待摆方块数不一致';
+  const placedZones = [];
+  for (const zone of emptyZones) {
+    const blockId = s.pendingSetup.blockBag.shift();
+    const block = s.blocks[blockId];
+    block.location = 'zone';
+    block.zoneId = zone.id;
+    block.visibility = 'hidden';
+    zone.blockId = blockId;
+    placedZones.push(zone.id);
+  }
+  events.push({
+    type: 'SETUP_BLOCKS_AUTO_PLACED',
+    zoneIds: placedZones,
+    count,
+    message: `开局布置：鲨鱼已将剩余 ${count} 枚暗置方块随机盲摆就位。`,
+  });
+  maybeFinishSetup(s, events);
   return null;
 }
 
 function dispatch(s, cmd, events, random) {
   switch (cmd.type) {
     case 'SETUP_SHARK_DEN': return setupSharkDen(s, cmd, events);
+    case 'SETUP_PLACE_BLOCK': return setupPlaceBlock(s, cmd, events);
+    case 'SETUP_AUTO_PLACE_BLOCKS': return setupAutoPlaceBlocks(s, cmd, events);
     case 'CONTINUE_LEARNING': return continueLearning(s, cmd, events);
     case 'RESOLVE_LEARNING_TOPDECK': return resolveLearningTopdeck(s, cmd, events);
     case 'RESOLVE_CARD_EFFECT': return resolveCardEffect(s,cmd,events,random);
@@ -3686,11 +3762,11 @@ export function getView(state, role) {
         })),
 
         eatPileFoodId: s.octopus.eatPileFoodId,
-        octopusZoneId: octopusBlock ? octopusBlock.zoneId : null,
+        octopusZoneId: octopusBlock && octopusBlock.location === 'zone' ? octopusBlock.zoneId : null,
       }
     : {
         ...octopusPublicView(s),
-        octopusZoneId: octopusBlock && octopusBlock.visibility === 'revealed' ? octopusBlock.zoneId : null,
+        octopusZoneId: octopusBlock && octopusBlock.location === 'zone' && octopusBlock.visibility === 'revealed' ? octopusBlock.zoneId : null,
       };
 
   const base = {
@@ -3702,7 +3778,12 @@ export function getView(state, role) {
       ? [s.pendingShuffle.decisionRole]
       : (s.phase === 'gameover' || s.phase === 'confrontation-resolved')
         ? []
-        : s.phase === 'trap'
+        : s.phase === 'setup' && s.pendingSetup
+          ? [
+              ...(!s.pendingSetup.denChosen ? ['octopus'] : []),
+              ...(s.pendingSetup.blockBag.length > 0 ? ['shark'] : []),
+            ]
+          : s.phase === 'trap'
           ? (observantPending(s) ? ['shark'] : ['octopus'])
           : s.phase === 'fraud'
             ? ['shark']
@@ -3768,6 +3849,7 @@ export function getView(state, role) {
     octopus: octopusSection,
     ...(role==='octopus'&&s.pendingLearning?{pendingLearning:clone(s.pendingLearning)}:{}),
     ...(role==='octopus'&&s.pendingCardEffect?{pendingCardEffect:clone(s.pendingCardEffect)}:{}),
+    ...(s.phase==='setup'&&s.pendingSetup?{pendingSetup:{denChosen:Boolean(s.pendingSetup.denChosen),remainingBlocks:s.pendingSetup.blockBag.length}}:{}),
     ...(s.pendingShuffle?{pendingShuffle:{stage:s.pendingShuffle.stage,decisionRole:s.pendingShuffle.decisionRole,emptyZones:[...s.pendingShuffle.emptyZones],remaining:s.pendingShuffle.bag.length+(s.pendingShuffle.drawn?1:0)}}:{}),
     confrontation: s.confrontation
       ? {
@@ -4236,8 +4318,8 @@ function buildLegalCommands(s, role, options) {
   }
 
   if (phase === 'gameover' || phase === 'confrontation-resolved') return commands;
-  if (phase === 'setup-shark-den') {
-    if (role === 'octopus') {
+  if (phase === 'setup' && s.pendingSetup) {
+    if (role === 'octopus' && !s.pendingSetup.denChosen) {
       for (const space of CURRENT_SPACE_GEOMETRY.filter((sp) => sp.denZoneId)) {
         commands.push({
           type: 'SETUP_SHARK_DEN',
@@ -4245,6 +4327,19 @@ function buildLegalCommands(s, role, options) {
           label: `放置鲨鱼于 ${space.denZoneName}（${space.id}）`,
         });
       }
+    }
+    if (role === 'shark' && s.pendingSetup.blockBag.length > 0) {
+      for (const zone of s.zones.filter((z) => z.blockId === null)) {
+        commands.push({
+          type: 'SETUP_PLACE_BLOCK',
+          zoneId: zone.id,
+          label: `盲摆方块至 ${zone.name}`,
+        });
+      }
+      commands.push({
+        type: 'SETUP_AUTO_PLACE_BLOCKS',
+        label: `一键盲摆剩余 ${s.pendingSetup.blockBag.length} 枚方块`,
+      });
     }
     return commands;
   }

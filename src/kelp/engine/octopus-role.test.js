@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createGame, applyCommand, getView } from './kelp-engine.js';
 
 function startTurn1(seed) {
-  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+  let s = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+  return applyCommand(s, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
 }
 function fixtures() {
   const discard = startTurn1(42);

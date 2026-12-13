@@ -4,7 +4,9 @@ import { applyCommand, createGame, getView, PUBLIC_COMMAND_TYPES } from './kelp-
 import { CARD_CATALOG } from './card-catalog.js';
 
 function startTurn1(seed = 17, spaceId = 'cur-0') {
-  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId, role: 'octopus' }).state;
+  let state = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId, role: 'octopus' }).state;
+  state = applyCommand(state, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  return state;
 }
 
 function deepEq(a, b) {
@@ -113,26 +115,29 @@ function takeDie(state, color, value) {
 
 test('Stage2A A-1：开局由章鱼在 4 个巢穴中选择鲨鱼初始位置；鲨鱼/非巢穴/跳过开局均双层拒绝', () => {
   const init = createGame(17);
-  assert.equal(init.phase, 'setup-shark-den');
+  assert.equal(init.phase, 'setup');
   assert.equal(init.activeRole, 'octopus');
   assert.equal(init.turn, 0);
   assert.equal(init.shark.position.space, null);
 
   const octCmds = getView(init, 'octopus').legalCommands;
   assert.deepEqual(octCmds.map((c) => c.spaceId).sort(), ['cur-0', 'cur-12', 'cur-4', 'cur-8']);
-  assert.deepEqual(getView(init, 'shark').legalCommands, []);
+  assert.equal(getView(init, 'shark').legalCommands.some((c) => c.type === 'SETUP_AUTO_PLACE_BLOCKS'), true);
 
   assertDualRejected(init, 'shark', { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0', role: 'shark' }, /只有章鱼/);
   assertDualRejected(init, 'octopus', { type: 'SETUP_SHARK_DEN', spaceId: 'cur-1', role: 'octopus' }, /巢穴/);
-  assertDualRejected(init, 'octopus', { type: 'OCTOPUS_DRAW', role: 'octopus' }, /setup-shark-den/);
+  assertDualRejected(init, 'octopus', { type: 'OCTOPUS_DRAW', role: 'octopus' }, /开局布置/);
 
-  const after = assertLegalOk(init, { type: 'SETUP_SHARK_DEN', spaceId: 'cur-8', role: 'octopus' }).state;
+  const afterDen = assertLegalOk(init, { type: 'SETUP_SHARK_DEN', spaceId: 'cur-8', role: 'octopus' }).state;
+  assert.equal(afterDen.phase, 'setup');
+  assert.equal(afterDen.shark.position.space, 8);
+  assert.equal(afterDen.shark.position.facing, 'center');
+
+  const after = assertLegalOk(afterDen, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
   assert.equal(after.phase, 'octopus');
   assert.equal(after.activeRole, 'octopus');
   assert.equal(after.turn, 1);
   assert.equal(after.octopus.actionsRemaining, 2);
-  assert.equal(after.shark.position.space, 8);
-  assert.equal(after.shark.position.facing, 'center');
 });
 
 test('Stage2A B1-1：Agile 180° 掉头后在 2 度水流格严格禁行原前进方向出口', () => {

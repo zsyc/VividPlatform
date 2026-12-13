@@ -4,7 +4,8 @@ import {createGame,applyCommand} from '../engine/kelp-engine.js';
 import {createInteraction} from './interaction.js';
 
 test('interaction reveals only real choices after starting and keeps them from shark',()=>{
- const s=applyCommand(createGame(21),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;s.foodTrack=['sea-snail'];const app=createInteraction(s,'octopus');
+ const s0=applyCommand(createGame(21),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
+ const s=applyCommand(s0,{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;s.foodTrack=['sea-snail'];const app=createInteraction(s,'octopus');
  const start=app.view().game.legalCommands.find(c=>c.type==='START_SNAIL_SEARCH'&&c.from==='draw');
  app.execute(start);
  const choices=app.view().game.legalCommands;

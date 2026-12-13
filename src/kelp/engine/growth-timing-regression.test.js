@@ -15,7 +15,7 @@ test('previous physical dice save is rejected rather than replayed with new rule
 });
 
 test('search dice wait until growth step; abilities cannot be used during reveal',()=>{
- let s=createGame(17);s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
+ let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;s.pendingSetup=null;s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
  const ds=s.shark.bag.filter(d=>d.color==='search');
  for(const d of ds)s.shark.bag.splice(s.shark.bag.findIndex(x=>x.id===d.id),1);
  s.shark.growth[0].dice=ds.slice(0,2).map(d=>({...d,value:1}));s.shark.growth[0].filled=2;
@@ -32,7 +32,7 @@ test('search dice wait until growth step; abilities cannot be used during reveal
 });
 
 test('confrontation victory stops growth while retaining all pending dice',()=>{
- let s=createGame(17);s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
+ let s=applyCommand(createGame(17),{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;s.pendingSetup=null;s.phase='shark-actions';s.activeRole='shark';s.shark.position.space=2;
  const ids=s.shark.bag.map(d=>d.id).sort();
  const yellow=s.shark.bag.splice(s.shark.bag.findIndex(d=>d.color==='search'),1)[0];
  const red=s.shark.bag.splice(s.shark.bag.findIndex(d=>d.color==='strike'),1)[0];

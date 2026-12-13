@@ -216,7 +216,8 @@ function fillHungerToSix(state) {
 }
 
 function startTurn1(seed = 17) {
-  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+  let state = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId: 'cur-0' }).state;
+  return applyCommand(state, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
 }
 
 test('NEG-01：禁止精确 180° 原路掉头，其余相连出口（含斜向）均允许', () => {
@@ -376,7 +377,7 @@ test('NEG-05：生存策略未显式选择「执行 / 不执行」前拦截结�
 });
 
 test('NEG-06：青绿「畏缩 / 牺牲触手」拒绝与不相邻方块交换，合法交换保留双方明暗态', () => {
-  const s = createGame(17);
+  const s = startTurn1(17);
   relocateBlock(s, 'blk-octopus', 'kelp-n', 'hidden');
   const centerBlockId = s.zones.find((z) => z.id === 'center').blockId;
   s.blocks[centerBlockId].visibility = 'revealed';
@@ -448,7 +449,7 @@ test('NEG-07：红「战斗 / 扼制鲨鱼」有空巢穴拒选占巢与非巢�
 });
 
 test('NEG-08：黄「脱逃 / 墨汁遁逃」混洗阶段拒绝选择明置方块与章鱼自身位置', () => {
-  const s = createGame(17);
+  const s = startTurn1(17);
   relocateBlock(s, 'blk-octopus', 'kelp-e', 'revealed');
   const centerId = s.zones.find((z) => z.id === 'center').blockId;
   s.blocks[centerId].visibility = 'revealed';
@@ -1003,7 +1004,7 @@ test('NEG-21：discard-2-currents 陷阱限制 1–2 颗并受场上水流总数
 });
 
 test('NEG-22：搜索/打击骰尚未结束放置时禁止提前揭示已放置的数字格', () => {
-  const s = createGame(17);
+  const s = startTurn1(17);
   s.phase = 'shark-actions';
   s.activeRole = 'shark';
   s.shark.position.space = 2;
@@ -1026,7 +1027,7 @@ test('NEG-22：搜索/打击骰尚未结束放置时禁止提前揭示已放置�
 });
 
 test('NEG-23：前一揭示导致后续已置骰不再相邻时，后一骰必须回袋，禁止继续揭示/打击该失邻目标', () => {
-  const s = createGame(17);
+  const s = startTurn1(17);
   s.phase = 'shark-actions';
   s.activeRole = 'shark';
   s.shark.position.space = 2; // 相邻 kelp-n 与 center
@@ -1132,7 +1133,7 @@ test('NEG-25：写入旧版本号（graph-24）或篡改 history 含非法指令
 
 test('NEG-26：行动结算完毕 / 回合边界无红骰绝境即刻判章鱼胜，并校验动作中途/0费/警觉/可回袋储能对照不误判', () => {
   const hopelessBase = () => {
-    const s = createGame(17);
+    const s = startTurn1(17);
     fillHungerToSix(s);
     purgeAllStrikeDiceExcept(s);
     s.shark.supply = s.shark.supply.filter((d) => d.color !== 'strike');

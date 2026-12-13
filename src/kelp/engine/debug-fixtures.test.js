@@ -72,9 +72,10 @@ test('全部 23 张实体鲨鱼牌夹具在多个 seed 下均暴露可执行目�
 
 test('边界场景：fresh-setup、trap-keen-prompt 与 empty-market-energy', () => {
   const fresh = buildDebugFixture('fresh-setup', 17);
-  assert.equal(fresh.phase, 'setup-shark-den');
+  assert.equal(fresh.phase, 'setup');
   assert.equal(fresh.turn, 0);
   assert.ok(getView(fresh, 'octopus').legalCommands.some((c) => c.type === 'SETUP_SHARK_DEN'));
+  assert.ok(getView(fresh, 'shark').legalCommands.some((c) => c.type === 'SETUP_AUTO_PLACE_BLOCKS'));
 
   const trap = buildDebugFixture('trap-keen-prompt', 17);
   assert.equal(trap.phase, 'trap');
