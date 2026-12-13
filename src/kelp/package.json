@@ -4,6 +4,7 @@
   "scripts": {
     "test": "node --test engine/*.test.js geometry/*.test.js interaction/*.test.js",
     "e2e": "node scripts/e2e-natural.mjs --seed 1 --topdeck choose",
-    "e2e:seed17": "node scripts/e2e-natural.mjs --seed 17 --topdeck skip"
+    "e2e:seed17": "node scripts/e2e-natural.mjs --seed 17 --topdeck skip",
+    "e2e:stage5": "node scripts/e2e-stage5-23cards.mjs"
   }
 }

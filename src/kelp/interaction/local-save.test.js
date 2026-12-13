@@ -4,7 +4,7 @@ import {createGame,applyCommand,getView} from '../engine/kelp-engine.js';
 import {encodeSave,decodeSave,createSaveStore} from './local-save.js';
 
 test('本地存档自然状态往返且不泄漏引用',()=>{
-  const start=createGame(1);
+  const start=applyCommand(createGame(1),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
   const command=getView(start,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
   const state=applyCommand(start,command).state;
   const restored=decodeSave(encodeSave(state,'octopus'));
@@ -24,7 +24,7 @@ test('非法JSON、旧档、伪造状态和错误角色明确拒绝',()=>{
 });
 
 test('自然对峙单方暗选后可重放恢复并确定下一结果',()=>{
-  let state=createGame(10);
+  let state=applyCommand(createGame(10),{type:'SETUP_SHARK_DEN',spaceId:'cur-4'}).state;
   const command=(role,type,filter=()=>true)=>getView(state,role).legalCommands.find(c=>c.type===type&&filter(c));
   const run=c=>{assert.ok(c);const r=applyCommand(state,c);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));state=r.state;};
   for(const id of ['octopus-O1-5','octopus-O1-8'])run(command('octopus','OCTOPUS_DISCARD_HIDE',c=>c.cardUid===id));
@@ -62,4 +62,39 @@ test('外部变更存档不可被旧页面静默覆盖，导入seed不匹配拒�
   const text=map.get(a.key);assert.ok(text);map.set(a.key,'外部修改');
   assert.throws(()=>a.save(createGame(1),'shark'),/存档/);
   assert.equal(map.get(a.key),'外部修改');
+});
+
+test('NEG-25：写入 graph-24 旧版存档或篡改 history 插入非法指令均明确拒收并锁定保护槽位',()=>{
+  const base=applyCommand(createGame(1),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
+  const cmd=getView(base,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
+  const progressed=applyCommand(base,cmd).state;
+  const encoded=encodeSave(progressed,'octopus');
+
+  // 1) graph-24 旧版本号存档
+  const oldSave=JSON.parse(encoded);
+  oldSave.state.version='kelp-day-v15-graph-24-shark-available';
+  const oldText=JSON.stringify(oldSave);
+  assert.throws(()=>decodeSave(oldText),/旧版存档/);
+  const map1=new Map([[`kelp-local-save-1-seed-1`,oldText]]);
+  const store1=createSaveStore({getItem:k=>map1.get(k)??null,setItem:(k,v)=>map1.set(k,v)},1);
+  assert.throws(()=>store1.load(),/旧版存档/);
+  assert.throws(()=>store1.save(progressed,'octopus'),/已锁定/);
+  assert.throws(()=>store1.import(encoded),/已锁定/);
+  assert.equal(map1.get(store1.key),oldText);
+
+  // 2) history 插入非法指令的篡改存档
+  const tampered=JSON.parse(encoded);
+  tampered.state.history.push({
+    turn:1,role:'octopus',phase:'octopus',
+    command:{type:'END_OCTOPUS_TURN',role:'octopus'},
+    events:[],rngBefore:tampered.state.rng,rngAfter:tampered.state.rng,
+  });
+  const tamperedText=JSON.stringify(tampered);
+  assert.throws(()=>decodeSave(tamperedText),/存档/);
+  const map2=new Map([[`kelp-local-save-1-seed-1`,tamperedText]]);
+  const store2=createSaveStore({getItem:k=>map2.get(k)??null,setItem:(k,v)=>map2.set(k,v)},1);
+  assert.throws(()=>store2.load(),/存档/);
+  assert.throws(()=>store2.save(progressed,'octopus'),/已锁定/);
+  assert.throws(()=>store2.import(encoded),/已锁定/);
+  assert.equal(map2.get(store2.key),tamperedText);
 });

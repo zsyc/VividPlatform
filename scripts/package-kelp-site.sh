@@ -6,7 +6,7 @@
 #
 # 说明:
 #   - sites/ 是产物层，不要手改；改玩法请改 src/kelp 再跑本脚本。
-#   - 只拷贝运行时需要的浏览器模块（不含 *.test.js）和已托管底图 assets/board-clean.jpg；
+#   - 只拷贝运行时需要的浏览器模块（不含 *.test.js 与 debug-*）和已托管底图 assets/board-clean.jpg；
 #     local/ 其余本地资料不参与发布。
 #   - sites/game/kelp/index.html 由本脚本生成，只负责跳转到 ./ui/table.html。
 set -euo pipefail
@@ -35,6 +35,7 @@ cp "$SRC/ui/assets/board-clean.jpg" "$DST/ui/assets/"
 
 cp "$SRC"/engine/*.js "$DST/engine/"
 rm -f "$DST"/engine/*.test.js
+rm -f "$DST"/engine/debug-*.js
 
 cp "$SRC/interaction/interaction.js" \
    "$SRC/interaction/local-save.js" \
@@ -60,6 +61,12 @@ cat > "$DST/index.html" <<'HTML'
 </body>
 </html>
 HTML
+
+if find "$DST" -name '*debug*' | grep -q .; then
+  echo "错误：打包产物包含禁止发布的 debug-* 文件" >&2
+  find "$DST" -name '*debug*' >&2
+  exit 1
+fi
 
 count="$(find "$DST" -type f | wc -l | tr -d ' ')"
 size="$(du -sh "$DST" | cut -f1)"

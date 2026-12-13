@@ -143,3 +143,45 @@ B6仅O2-3本地实现与自验，未扩B7-B11；状态结构不变，graph21兼�
 | SH-R25 | 留牌 available 卡 supply 不足仍给出必然被拒命令；Hungry 袋空误报“骰袋不为空” | 命令生成未按 supply 过滤；执行 reason 顺序错误 | `canOfferCard` 与执行同源门控；Hungry 先报供应不足；UI 供应不足标签且保持 available | `engine/shark-available-activation.test.js`；`kelp-shark-supplygate-mutation-XfwR88.log` |
 
 市场实体齐全不等于23牌效完成；Adventure/Cunning/Swift/蓝骰已实现并自验，Swift 两实体 Chrome 已闭环；独立验收4项必修与供应不足命令门已修。自然Chrome/40 seed fuzz为自验，非独立审查；23张逐条 Chrome 与 UI 命中 npm 化仍未覆盖。23实体矩阵见 `kelp-shark-advswift-23-matrix-eLoN1h.md`。
+
+## 阶段 1：Rulebook v1.3 / FAQ 对齐（graph-25）
+
+| 编号 | 症状/复现 | 根因 | 处理 | 回归验证 |
+|---|---|---|---|---|
+| V13-R01 | 回合末曾缺 `eatPileFoodId` 自动翻开与移区逻辑，且 `reserve` 内未出场食物方块可被当作 `kind:'block'` 单独学习 | `endOctopusTurn` 未调用顶牌翻开同步；`candidateLearningGains`/`validateGains` 未过滤 `type==='food'` | 新增 `learnableReserveBlockIds` 与 `revealNextEatTop`，在 `endOctopusTurn` 回合末把新顶牌对应食物移至 `eat-pile` 并更新 `eatPileFoodId`；`validateGains` 拒绝单独学习食物块 | `engine/negative-legality.test.js`：`NEG-15`、`NEG-17`；`engine/octopus-rule-regressions.test.js`「B12足智多谋」 |
+| V13-R02 | 饥饿轨 6/7 且无红骰及无免饥饿获红骰路径时未及时终局；0 费学习牌在 `payments.length===1` 时曾跳过付费前状态同步 | 缺回合边界无红骰绝境检查；`playCardRequirements` 对 0 费单支付路径复用了未克隆基态候选 | 新增 `checkNoStrikeDieHopeless`（含 `hasReturnableStoredStrikeDie` 对成长板 2 `sum=6` 低谷的精确判定），限定仅在 5 处行动结算完毕/回合边界检查；0 费单支付使用 `clone(payments[0].target)` | `engine/negative-legality.test.js`：`NEG-18`、`NEG-26`；`engine/fullgame-exhaustion.test.js` |
+| V13-R03 | 满 3 颗储能骰且已买 0 费牌、市场仍存在可买牌时，`legalCommands` 仍提前生成 `END_SHARK_ENERGY`，与 `applyCommand` 拒收不一致 | `buildLegalCommands` 判断 `energyPurchased > 0 && energySpent === 0` 时漏检 `storedEnergy.length >= ENERGY_SLOTS && affordable.length > 0` 与 `energyBlockedReason` | 将 `legalCommands` 门控与 `sharkEndEnergy` 完全同源对齐 | `engine/negative-legality.test.js`：`NEG-09`、`NEG-12` |
+| V13-R04 | 双方仅剩最后 1 对同色对峙牌时打击仍进入盲选，且「敌意」仍可能把最后 1 对移空 | `resolveStrike` 未检测最后 1 对唯一匹配；`resolveHostilePurchase` 未在最后 1 对时保护 | 新增 `isLastMatchingConfrontationPair`；打击时跳过盲选直接 `shark` 胜并设 `autoMatched:true`；「敌意」按方案 B 仍可买牌拿蓝骰但置 `used=true`、发 `HOSTILE_NO_EFFECT`、`rng` 不消耗 | `engine/shark-fraud-hostile.test.js`「规则 15（方案 B）」；`engine/kelp-engine.test.js`；`engine/negative-legality.test.js`：`RULE-15` |
+| V13-R05 | 场上有水流骰时 `discard-2-currents` 陷阱仍允许传入 `spaceIds: []` 逃避弃骰 | `resolveTrap` 与 `buildOptions` 仅设上界 `max:2`，缺少有水流时下界 `min:1` | 场上 `occupied.length > 0` 时要求 `spaceIds.length >= 1`，`options.trapChoices` 同步附带 `min` | `engine/negative-legality.test.js`：`NEG-21` |
+| V13-R06 | 版图交互或存档规则语义改变后，`graph-24` 旧档与篡改历史需显式拦截 | 规则 11/12/15 改变状态语义与事件判定 | `VERSION` 升至 `kelp-day-v15-graph-25-v13-faq`，显式拒绝 `graph-24` 及更旧存档，不做静默迁移 | `engine/card-catalog.test.js`；`engine/octopus-rule-regressions.test.js`；`interaction/local-save.test.js`：`NEG-25` |
+| V13-R07 | `B12足智多谋` 夹具在禁单学食物块后，第二步自动选用第一个 `block` 候选恰好换回了第一步刚放置到 `zone 1` 的同一块，导致终局仅剩 1 块新方块 | 原测试夹具依赖旧漏洞中立 `food` 块消耗另一个交换位，未筛选不同 `exchangeZoneId` | 更新 `octopus-rule-regressions.test.js` 第 2 步选取 `g.exchangeZoneId !== firstGain.exchangeZoneId`，使其落入夹具预置的第 2 个已揭示区 | `engine/octopus-rule-regressions.test.js`「B12足智多谋：学满两项后仅本次新得且仍在版图上的方块可任意子集隐藏」 |
+
+## 阶段 2：独立盲审 2A + 2B 偏差修复与裁决回归（graph-26）
+
+| 编号 | 症状/复现 | 根因 | 处理 | 回归验证 |
+|---|---|---|---|---|
+| BR2A-R01 | `Agile`（180° 掉头）在 20/20 2 度水流格未禁行原前进方向，可穿回原顺向出口 | `reversed:true` 仅做浮点点积 `> -1 + 1e-10`，而 2 度弯折切线夹角不为精确 `-1` | 在 2 度水流格 `reversed:true` 下严格仅放行 `p.id === incoming.id`；同步禁行原前进端 | `engine/blind-review-stage2.test.js`「Stage2A B1-1」；`engine/shark-card-effects.test.js` |
+| BR2A-R02 | `PLACE_CURRENT` 可把蓝色水流骰直接放置到鲨鱼所占水流格，造成与鲨鱼重叠 | `sharkPlaceCurrent` 与 `buildOptions` 未排除 `space.index === s.shark.position.space` | 双层拒绝鲨鱼所在格；同步按 `A-1` 增设开局 `setup-shark-den` 由章鱼择巢 | `engine/blind-review-stage2.test.js`「Stage2A A-1」「Stage2A B1-2」；`interaction/interaction.test.js` |
+| BR2A-R03 | 6/7 饥饿且秘密对峙异色逃脱时未立即放第 7 颗饥饿骰终局，反先进入生存策略；待使用区 `daring` 误豁免无红骰绝境 | `confrontationChoice` 把 `placeHungerDie` 延迟到 `finalizeConfrontationStrategy`；`isSharkNoStrikeDieHopeless` 把需红骰前提+加饥饿的 `daring` 当豁免路径 | 异色逃脱瞬间立即落入饥饿骰并判第 7 颗终局，跳过生存策略；绝境判定移除 `daring` 豁免 | `engine/blind-review-stage2.test.js`「Stage2A B2-1」「Stage2A B2-2」；`engine/confrontation-rps.test.js`；`engine/confrontation-strategy.test.js` |
+| BR2A-R04 | 成长板重掷可在移动后 `shark-actions`（含揭示后）使用；`O1/O2/O3` 死牌混入 `legalCommands` 且学习牌顶层 `target.legalGains` 漏算付费后新翻格 | `sharkReroll` 阶段列表含 `shark-actions`；`buildLegalCommands` 未用完整子集/可行性预检；`playCardRequirements` 在未付费基态计算 `target.legalGains` | 收紧 `REROLL` 至 `shark-move && drawWindow`；`playCardRequirements` 合并付费后合法状态并按 `amount` 校核，`buildLegalCommands` 过滤所有不可打出章鱼牌 | `engine/blind-review-stage2.test.js`「Stage2A B3-1 & A-4①」「Stage2A B3-2 & B5-2」「Stage2A B3-3」；`engine/kelp-reroll.test.js` |
+| BR2A-R05 | 陷阱 `observantPending` 检查曾与候选脱节；`hide-2` 允许重复 `zoneIds`；多骰前序位移使后一格变为不可搜/不可打时仍继续结算 | `resolveTrap` 缺去重/类型检查；`revealAction`/`resumeStagedActions` 只检范围未复检当前可见性 | `hide-2` 拒绝重复与非数组 `zoneIds`；新增 `isStagedActionValid` 在揭示前与恢复阶段将失效骰退回骰袋 | `engine/blind-review-stage2.test.js`「Stage2A B4-1」「Stage2A B4-2」「Stage2A B4-3」 |
+| BR2A-R06 | 红色策略/回巢陷阱可放回鲨鱼当前所在格；ENERGY 禁投机换牌；0 费牌在 0 储能骰拒买；多步学习第二步可换回第一步刚换出块；6 个公开指令拒收 `commandType` 为 `null` | `moveSharkDenCandidates` 未排除当前格；`sharkRefreshCard` 强制 `marketRefreshMustBuy`；`sharkBuyCard` 无差别校验 `storedEnergy.length > 0`；`validateGains` 缺步间已用格/已换出块传递；`PUBLIC_COMMAND_TYPES` 漏列 | 按 `A-2②`、`A-3`、`A-4②`、`A-5①`、`A-6` 逐项定案修复，更新 `VERSION = 'kelp-day-v15-graph-26-blind-review'` | `engine/blind-review-stage2.test.js`（`A-2②`..`A-6`）；`engine/negative-legality.test.js`：`NEG-13`；`engine/shark-energy.test.js` |
+| BR2B-R01 | `O1-2` 误写「隐藏伪装」、`O2-5` 误写「狡诈技俩」；南非鲍鱼剩 0 可学项仍生成空 `legalGains` 的 `CONTINUE_LEARNING` | 初版待定字形未对照确认；`buildLegalCommands` 无条件推送 `CONTINUE_LEARNING` | 校准名称与 `namePending=false`；空 `legalGains` 时停止发射 `CONTINUE_LEARNING`，只留 `END_LEARNING` | `engine/blind-review-stage2.test.js`「Stage2B B5-1 / 2B-1」「Stage2B B5-3」；`engine/learning-staged.test.js` |
+| BR2B-R02 | `Adventure` 留牌激活二次拿骰、`Hungry` 袋空被供应 gate 误拒、供应缺骰整牌拒买；`Hostile` 买即自动移除；`Fraud` 自动交换；`Swift` 误禁跨段独立递减；`Vigilant` 无法在次回合移入储能 | 阶段 1 与旧原型逻辑混用 | 按 `B6-1..B6-4` 与 `2B-1..2B-4` 彻底对齐实拍原文与用户裁定，UI/交互同步适配 `SHARK_HOSTILE`/`SHARK_FRAUD`/`SHARK_SKIP_FRAUD`/`SHARK_VIGILANT_STORE_ENERGY` 与 `SETUP_SHARK_DEN` | `engine/blind-review-stage2.test.js`（全 23 例）；`engine/shark-fraud-hostile.test.js`；`engine/shark-adventure.test.js`；`engine/swift.test.js` |
+| BR2-R03 | `setup-shark-den` 移除开局 `random.int(4)` 后原有固定 RNG 轨迹（62→61）与旧 `Swift` 跨段负例、`seed 176` 164 步轨迹过期 | 开局与单牌规则变更 | 重钉 `seed 1/4/17` 抽骰测试、`seed 9/10` 自然局、`swift.test.js` 同段 vs 跨段，并在 `cur-12` 重发现 269 步自然 `seed 176` 耗尽轨迹锁死哈希 | `engine/fullgame-exhaustion.test.js`；`engine/fullgame-natural.test.js`；`npm test` 435 通过 / 5 PRE-SKIP / 0 失败 |
+
+## 阶段 5：23 张鲨鱼牌浏览器回归与 UI 缺陷修复
+
+| 编号 | 症状 | 根因 | 修复位置 | 回归验证 |
+|---|---|---|---|---|
+| S5-R01 | 骰盘看不到 `Vigilant` 保存的骰子，无法点选 | 骰盘只渲染骰池 | `ui/table.js` `allSelectableSharkDice`、`#dice-tray-pool` 渲染（`data-from-vigilant`） | `scripts/e2e-stage5-23cards.mjs` 边界 `shark-vigilant-store-energy` |
+| S5-R02 | 选中蓝骰后，与移动终点重叠的水流格点击被当作移动 | `showMoveDest` 先于 `PLACE_CURRENT` | `ui/table.js` `renderBoard`（放置邀请优先） | 边界 `blue-die-vs-move-overlap` |
+| S5-R03 | 饥饿轨小骰不分颜色 | 未按 `current`/`search`/`strike` 加类 | `ui/table.js`、`ui/table.html` | 边界 `confrontation-duel`（`.hunger-die.strike` 计数 1） |
+| S5-R04 | 空鲨鱼市场无占位、无准确提示 | 未渲染空牌列 | `ui/table.js`、`ui/table.html`（`.shark-market-empty`） | 边界 `empty-market-energy` |
+| S5-R05 | 已购技能牌不可键盘激活、「待使用」不明显、多子命令不显示牌名 | 缺 `is-activatable`/键盘绑定 | `ui/table.js` `#acquired-row`、`pendingCardSkillId` 技能选择器 | 23 牌回归（`shark-S3-3` 键盘 `Enter`）、`shark-S3-5` KEEP 分支 |
+| S5-R06 | 双窗调试对峙等待态不明确 | 无等待提示 | `ui/table.js` `renderDuel` | 边界 `confrontation-duel` |
+| S5-R07 | `sea-snail` 食物按钮不出现 | 匹配值写成 `'snail'` | `ui/table.js` | 手动：章鱼视角食物效果区 |
+| S5-R08 | 混洗放回时空区块槽无法点击 | `renderBoard` 跳过空 `pendingShuffle` 区 | `ui/table.js`（`.is-empty-shuffle-slot`） | 边界 `shuffle-dual-role` |
+| S5-R09 | 暗置进食堆显示「已售罄」 | `count>0 && top===null` 未区分 | `ui/table.js` `buildOctMarketCards`、对手胶囊 | 边界 `octopus-learn-eat-hidden` |
+| S5-R10 | `Swift` 芯片点击后版图无亮起终点、路线文案出现「undefined」 | `moveTargets[].nodeId` 是 UUID，UI 却按 `SPACE_NODE` 数字键查表，且 `describeMove` 读不到 `destination` | `ui/table.js` `moveTargetSpaceId`/`moveTargetRectKey`/`describeMoveTarget` | 23 牌回归 `shark-S2-4`/`shark-S4-2`、边界 `shark-swift-two-segments`（断言文案不含 `undefined`） |
+| S5-R11 | `Vigilant` 保存骰仅有「移入储能」命令时仍不显示在骰盘 | `allSelectableSharkDice` 只认放置/搜索/打击命令 | `ui/table.js` `allSelectableSharkDice` 加入 `SHARK_VIGILANT_STORE_ENERGY` | 边界 `shark-vigilant-store-energy` |

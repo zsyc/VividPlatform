@@ -110,13 +110,16 @@ test('无剩余储能骰时仍进入 ENERGY 阶段并可明确结束', () => {
 });
 
 
-test('没有储能骰时零费用牌不能购买以免无法结算', () => {
-  const state = enterEnergy({ market: [card('free', 0)] }).state;
-  assert.ok(!getView(state, 'shark').legalCommands.some(c => c.type === 'SHARK_BUY_CARD'));
-  const rejected = applyCommand(state, { type: 'SHARK_BUY_CARD', marketCardId: 'free' });
-  assert.ok(rejected.events.some(e => e.type === 'COMMAND_REJECTED'));
-  assert.deepEqual(rejected.state.shark, state.shark);
-  assert.equal(execute(state, { type: 'END_SHARK_ENERGY' }).state.activeRole, 'octopus');
+test('没有储能骰时仍可购买 0 费用牌且无需放入饥饿骰 (A-4②)', () => {
+  const state = enterEnergy({ market: [card('free', 0, ['search'])] }).state;
+  const buy = getView(state, 'shark').legalCommands.find(c => c.type === 'SHARK_BUY_CARD' && c.marketCardId === 'free');
+  assert.ok(buy);
+  const bought = execute(state, buy).state;
+  assert.equal(bought.shark.energySpent, 0);
+  assert.equal(bought.shark.energyPurchased, 1);
+  const ended = execute(bought, { type: 'END_SHARK_ENERGY' }).state;
+  assert.equal(ended.shark.hunger.length, 0);
+  assert.equal(ended.activeRole, 'octopus');
 });
 
 test('结束鲨鱼行动后进入 ENERGY；1 颗储能骰可保留且不增加饥饿', () => {
@@ -250,7 +253,9 @@ test('真实23实体市场购买从有限供应移入骰子并保持35骰全身�
  const all=[...r.state.shark.supply,...r.state.shark.bag,...r.state.shark.storedEnergy,...r.state.shark.pool,...(r.state.shark.drawnDice??[]),...r.state.shark.hunger,...r.state.shark.cards.flatMap(c=>c.savedDie?[c.savedDie]:[]),...r.state.shark.growth.flatMap(t=>t.dice),...r.state.currentSpaces.flatMap(x=>x.die?[x.die]:[]),...r.state.stagedActions.map(x=>x.die),...r.state.pendingGrowth.map(x=>x.die),...(r.state.confrontation.die?[r.state.confrontation.die]:[])];
  assert.equal(all.length,35);assert.equal(new Set(all.map(d=>d.id)).size,35);
  const exhausted=structuredClone(s);exhausted.shark.supply=[];
- const rejected=applyCommand(exhausted,cmd);assert.equal(rejected.events[0].type,'COMMAND_REJECTED');assert.deepEqual(rejected.state,exhausted);
+ const boughtEmpty=applyCommand(exhausted,cmd);assert.ok(!boughtEmpty.events.some(e=>e.type==='COMMAND_REJECTED'));
+ assert.equal(boughtEmpty.state.shark.supply.length,0);
+ assert.equal(boughtEmpty.state.shark.cards[0].physicalId,card.physicalId);
 });
 test('市场含未知牌时不能把满轨储能当作全部买不起而回袋', () => {
   const stored = Array.from({ length: 3 }, (_, index) => energyDie(`unknown-${index}`, 1));
@@ -302,53 +307,53 @@ test('购买市场牌会即时补列；牌库耗尽时市场可缩短', () => {
 });
 
 
-test('换牌命令不得暴露隐藏牌顶费用且无公开保障时安全拒绝', () => {
-  const base = enterEnergy({ stored: [energyDie('e1', 2), energyDie('e2', 2)], market: [card('a', 5), card('b', 6)], deck: [card('secret', 1)] }).state;
+test('换牌不泄露牌库顶费用，也不受限于必须留下其它买得起的牌 (A-3)', () => {
+  const base = enterEnergy({ stored: [energyDie('e1', 3), energyDie('e2', 2)], market: [card('a', 5), card('b', 6)], deck: [card('secret', 1)] }).state;
   const expensive = structuredClone(base);
   expensive.shark.deck[0] = card('secret', 10);
   const refresh = s => getView(s, 'shark').legalCommands.filter(c => c.type === 'SHARK_REFRESH_CARD');
   assert.deepEqual(refresh(base), refresh(expensive));
-  assert.deepEqual(refresh(base), []);
-  const rejected = applyCommand(base, { type: 'SHARK_REFRESH_CARD', marketCardId: 'a', energyDieId: 'e1' });
-  assert.ok(rejected.events.some(e => e.type === 'COMMAND_REJECTED'));
-  assert.deepEqual(rejected.state.shark, base.shark);
+  assert.ok(refresh(base).length > 0);
+  const res = applyCommand(base, { type: 'SHARK_REFRESH_CARD', marketCardId: 'a', energyDieId: 'e1' });
+  assert.ok(!res.events.some(e => e.type === 'COMMAND_REJECTED'));
+  assert.equal(res.state.shark.market[0].id, 'secret');
 });
 
-test('伪造换牌命令不能丢掉最后一张仍买得起的牌或造成强制购牌死局', () => {
-  const result = enterEnergy({
-    stored: [energyDie('e1', 2), energyDie('e2', 2)],
-    market: [card('cheap', 4), card('target', 6)],
-    deck: [card('replacement', 10)],
-  });
-  const rejected = applyCommand(result.state, {
-    type: 'SHARK_REFRESH_CARD',
-    marketCardId: 'target',
-    energyDieId: 'e1',
-  });
-  assert.ok(rejected.events.some((event) => event.type === 'COMMAND_REJECTED'));
-  assert.deepEqual(rejected.state.shark.market.map((item) => item.id), ['cheap', 'target']);
-  assert.equal(rejected.state.shark.storedEnergy.find((die) => die.id === 'e1').value, 2);
-});
-
-
-test('换牌必须减 1 点、不能弃唯一买得起的牌，换后必须购买', () => {
+test('换牌可将仅剩唯一买得起的牌换走并保留降点后的预算，且不强制购买 (A-3)', () => {
   const result = enterEnergy({
     stored: [energyDie('e1', 2), energyDie('e2', 2)],
     market: [card('only-affordable', 2), card('expensive', 9)],
-    deck: [card('replacement', 3, ['search'])],
+    deck: [card('replacement', 10)],
   });
   let commands = getView(result.state, 'shark').legalCommands;
-  assert.ok(!commands.some((command) => command.type === 'SHARK_REFRESH_CARD' && command.marketCardId === 'only-affordable'));
+  assert.ok(commands.some((command) => command.type === 'SHARK_REFRESH_CARD' && command.marketCardId === 'only-affordable'));
   assert.ok(commands.some((command) => command.type === 'SHARK_REFRESH_CARD' && command.marketCardId === 'expensive' && command.energyDieId === 'e1'));
 
-  let state = execute(result.state, { type: 'SHARK_REFRESH_CARD', marketCardId: 'expensive', energyDieId: 'e1' }).state;
-  assert.equal(state.shark.storedEnergy.find((die) => die.id === 'e1').value, 1);
-  assert.equal(state.shark.market[1].id, 'replacement');
-  assert.equal(state.shark.marketRefreshMustBuy, true);
-  assert.ok(!getView(state, 'shark').legalCommands.some((command) => command.type === 'END_SHARK_ENERGY'));
+  const refreshed = execute(result.state, { type: 'SHARK_REFRESH_CARD', marketCardId: 'only-affordable', energyDieId: 'e1' }).state;
+  assert.equal(refreshed.shark.storedEnergy.find((die) => die.id === 'e1').value, 1);
+  assert.equal(refreshed.shark.market[0].id, 'replacement');
+  assert.equal(refreshed.shark.marketRefreshUsed, true);
+  assert.equal(refreshed.shark.marketRefreshMustBuy, false);
+  assert.ok(getView(refreshed, 'shark').legalCommands.some((command) => command.type === 'END_SHARK_ENERGY'));
 
-  state = execute(state, { type: 'SHARK_BUY_CARD', marketCardId: 'only-affordable' }).state;
-  assert.equal(state.shark.marketRefreshMustBuy, false);
+  // 每回合至多换 1 次牌
+  const second = applyCommand(refreshed, { type: 'SHARK_REFRESH_CARD', marketCardId: 'expensive', energyDieId: 'e2' });
+  assert.ok(second.events.some((event) => event.type === 'COMMAND_REJECTED'));
+  const ended = execute(refreshed, { type: 'END_SHARK_ENERGY' }).state;
+  assert.equal(ended.activeRole, 'octopus');
+});
+
+test('换牌降低点数后满 3 储能槽却买不起任何牌，可结束 ENERGY 且储能回袋', () => {
+  const result = enterEnergy({
+    stored: [energyDie('e1', 2), energyDie('e2', 1), energyDie('e3', 1)],
+    market: [card('only-affordable', 4), card('expensive', 9)],
+    deck: [card('replacement', 9)],
+  });
+  const refreshed = execute(result.state, { type: 'SHARK_REFRESH_CARD', marketCardId: 'only-affordable', energyDieId: 'e1' }).state;
+  assert.equal(refreshed.shark.marketRefreshMustBuy, false);
+  const ended = execute(refreshed, { type: 'END_SHARK_ENERGY' }).state;
+  assert.equal(ended.shark.hunger.length, 0);
+  assert.equal(ended.shark.storedEnergy.length, 0);
 });
 
 

@@ -6,8 +6,12 @@ import { DAY_V15_SPACES } from '../geometry/day-v15-map.js';
 
 const CENTER='node-1a7edfed-e875-41b1-8a9a-16d5a8752f10';
 
+function startTurn1(seed=17, spaceId='cur-0') {
+  return applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', spaceId }).state;
+}
+
 test('本地存档快照只含已提交状态，草稿不恢复且不共享引用',()=>{
- const initial=createGame(1),app=createInteraction(initial,'octopus');
+ const initial=startTurn1(1),app=createInteraction(initial,'octopus');
  const cmd=app.view().game.legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
  app.selectCommand(cmd);
  const saved=app.snapshot();assert.deepEqual(saved,initial);
@@ -17,7 +21,7 @@ test('本地存档快照只含已提交状态，草稿不恢复且不共享引�
 });
 
 test('B3混洗交互取消仅重选，角色切换与陈旧步骤不能重复提交',()=>{
- const s=createGame(4),id='octopus-O1-1';
+ const s=startTurn1(4),id='octopus-O1-1';
  const app=createInteraction(s,'octopus');
  app.execute({type:'OCTOPUS_PLAY_CARD',cardUid:id,reveal:['center','kelp-n'],target:{zoneIds:['kelp-e','kelp-s']}});
  const before=app.view(),draw=before.game.legalCommands[0];assert.equal(draw.type,'SHUFFLE_DRAW');
@@ -31,13 +35,13 @@ test('B3混洗交互取消仅重选，角色切换与陈旧步骤不能重复提
 });
 
 test('F1交互仅接受可扩展到完整执行的支付前缀',()=>{
- const o34=createGame(17);const p34=Object.values(o34.octopus.market).find(p=>p.some(c=>c.physicalId==='octopus-O3-4'));const i34=p34.findIndex(c=>c.physicalId==='octopus-O3-4');o34.octopus.hand.push(p34.splice(i34,1)[0]);
+ const o34=startTurn1(17);const p34=Object.values(o34.octopus.market).find(p=>p.some(c=>c.physicalId==='octopus-O3-4'));const i34=p34.findIndex(c=>c.physicalId==='octopus-O3-4');o34.octopus.hand.push(p34.splice(i34,1)[0]);
  for(const z of o34.zones)o34.blocks[z.blockId].visibility=['center','kelp-n','kelp-e','kelp-s'].includes(z.id)?'hidden':'revealed';
  const app34=createInteraction(o34,'octopus'),tpl34=app34.view().game.legalCommands.find(c=>c.cardUid==='octopus-O3-4');
  app34.beginCommandChoice(tpl34);assert.throws(()=>app34.updateCommandChoice('reveal',['kelp-n','kelp-e']));
  app34.beginCommandChoice(tpl34);app34.updateCommandChoice('reveal',['center','kelp-n']);app34.commitCommandChoice();
  assert.equal(app34.view().selection.command.cardUid,'octopus-O3-4');
- const o33=createGame(17);const p33=Object.values(o33.octopus.market).find(p=>p.some(c=>c.physicalId==='octopus-O3-3'));const i33=p33.findIndex(c=>c.physicalId==='octopus-O3-3');o33.octopus.hand.push(p33.splice(i33,1)[0]);
+ const o33=startTurn1(17);const p33=Object.values(o33.octopus.market).find(p=>p.some(c=>c.physicalId==='octopus-O3-3'));const i33=p33.findIndex(c=>c.physicalId==='octopus-O3-3');o33.octopus.hand.push(p33.splice(i33,1)[0]);
  for(const z of o33.zones)o33.blocks[z.blockId].visibility=['center','kelp-n','kelp-e','kelp-s','kelp-w'].includes(z.id)?'hidden':'revealed';
  const app33=createInteraction(o33,'octopus'),tpl33=app33.view().game.legalCommands.find(c=>c.cardUid==='octopus-O3-3');
  app33.beginCommandChoice(tpl33);assert.throws(()=>app33.updateCommandChoice('reveal',['kelp-n','kelp-e','kelp-s']));
@@ -45,7 +49,7 @@ test('F1交互仅接受可扩展到完整执行的支付前缀',()=>{
  assert.equal(app33.view().selection.command.cardUid,'octopus-O3-3');
 });
 test('B6遁入暗影交互仅这两块入袋，提交后不可取消或改选',()=>{
- const s=createGame(17),pile=s.octopus.market.hide,index=pile.findIndex(c=>c.physicalId==='octopus-O2-3');assert.ok(index>=0);
+ const s=startTurn1(17),pile=s.octopus.market.hide,index=pile.findIndex(c=>c.physicalId==='octopus-O2-3');assert.ok(index>=0);
  s.octopus.hand.push(pile.splice(index,1)[0]);const zones=['kelp-n','kelp-e'];
  for(const id of zones)s.blocks[s.zones.find(z=>z.id===id).blockId].visibility='revealed';
  const app=createInteraction(s,'octopus'),before=app.view();
@@ -61,7 +65,7 @@ test('B6遁入暗影交互仅这两块入袋，提交后不可取消或改选',(
  assert.equal(app.view().game.pendingShuffle.remaining,1);
 });
 test('B2交互后续取消不退已提交步骤，切角色清草稿，陈旧命令和矛盾角色拒绝',()=>{
- const s=createGame(17),i=s.octopus.draw.findIndex(c=>c.physicalId==='octopus-O1-6');s.octopus.hand.push(s.octopus.draw.splice(i,1)[0]);
+ const s=startTurn1(17),i=s.octopus.draw.findIndex(c=>c.physicalId==='octopus-O1-6');s.octopus.hand.push(s.octopus.draw.splice(i,1)[0]);
  const app=createInteraction(s,'octopus');
  app.execute({type:'OCTOPUS_PLAY_CARD',cardUid:'octopus-O1-6',reveal:['kelp-n'],target:{gains:[{kind:'card',pile:'hide'}]}});
  const before=app.view(),choice=before.game.legalCommands.find(c=>c.from==='discard');assert.ok(choice);
@@ -86,7 +90,7 @@ function completeFast(app) {
 }
 
 test('B1置顶交互确认取消、错误角色及陈旧步骤拒绝且视图不变',()=>{
- const app=createInteraction(createGame(17),'octopus');app.execute(fastCommand(app));
+ const app=createInteraction(startTurn1(17),'octopus');app.execute(fastCommand(app));
  const next=app.view().game.legalCommands[0];
  const cmd={type:next.type,learningStep:next.learningStep,gain:next.requires.gain.legalGains.find(g=>g.kind==='card'&&g.pile==='move')};
  app.execute(cmd);const before=app.view(),top=before.game.legalCommands.find(c=>c.physicalId);
@@ -131,7 +135,7 @@ test('打击先进入待确认选择，确认时仍按当前合法命令结算',
 });
 
 test('弃牌动作可选隐藏目标；选择后交互层构造并复核目标命令',()=>{
-  const s=createGame(31);s.blocks[s.zones.find(z=>z.id==='center').blockId].visibility='revealed';
+  const s=startTurn1(31);s.blocks[s.zones.find(z=>z.id==='center').blockId].visibility='revealed';
   const app=createInteraction(s,'octopus');
   const template=app.view().game.legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
   assert.ok(template.hideCandidates.some(z=>z.zoneId==='center'));
@@ -143,7 +147,7 @@ test('弃牌动作可选隐藏目标；选择后交互层构造并复核目标�
 });
 
 test('命令选择草稿不能被提前确认，取消后清除交互状态',()=>{
-  const app=createInteraction(createGame(31),'octopus');
+  const app=createInteraction(startTurn1(31),'octopus');
   const template=app.view().game.legalCommands.find(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid==='octopus-O1-5');
   app.beginCommandChoice(template);
   assert.throws(()=>app.confirm(),/尚未完成/);
@@ -152,7 +156,7 @@ test('命令选择草稿不能被提前确认，取消后清除交互状态',()=
 });
 
 test('选择草稿由交互层保存，完成后组装命令并二次确认',()=>{
-  const app=createInteraction(createGame(31),'octopus');
+  const app=createInteraction(startTurn1(31),'octopus');
   const template=app.view().game.legalCommands.find(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid==='octopus-O1-5');
   app.beginCommandChoice(template);
   assert.equal(app.view().selection.kind,'command-choice');
@@ -166,7 +170,7 @@ test('选择草稿由交互层保存，完成后组装命令并二次确认',()=
 });
 
 test('交互层从合法命令模板和所选字段组装牌效命令，再确认结算',()=>{
-  const app=createInteraction(createGame(31),'octopus');
+  const app=createInteraction(startTurn1(31),'octopus');
   const template=app.view().game.legalCommands.find(c=>c.type==='OCTOPUS_PLAY_CARD'&&c.cardUid==='octopus-O1-5');
   assert.ok(template?.requires?.target?.kind==='learn-gains');
   const piles=['hide','move'].map(id=>template.requires.target.piles.find(p=>p.pile===id&&p.count>0));
@@ -181,7 +185,7 @@ test('交互层从合法命令模板和所选字段组装牌效命令，再确�
 });
 
 test('交互层用食物效果合法模板组装召回字段并在确认时复核',()=>{
-  const s=createGame(31);s.foodTrack=['sea-snail'];
+  const s=startTurn1(31);s.foodTrack=['sea-snail'];
   const app=createInteraction(s,'octopus');
   const template=app.view().game.legalCommands.find(c=>c.type==='START_SNAIL_SEARCH'&&c.from==='draw');
   app.execute(template);
@@ -193,7 +197,7 @@ test('交互层用食物效果合法模板组装召回字段并在确认时复�
 });
 
 test('海螺抽牌堆召回的公共事件不泄露身份，角色切换只显示手牌数量',()=>{
-  const s=createGame(31);s.foodTrack=['sea-snail'];
+  const s=startTurn1(31);s.foodTrack=['sea-snail'];
   const app=createInteraction(s,'octopus');
   const template=app.view().game.legalCommands.find(c=>c.type==='START_SNAIL_SEARCH'&&c.from==='draw');
   app.execute(template);
@@ -280,7 +284,7 @@ test('错误路径及切换视角后的移动选择不能确认',()=>{
   assert.throws(()=>app.confirm());
 });
 test('自然开局执行当前合法抽牌命令，伪造命令与陈旧命令拒绝',()=>{
-  const s=createGame(31),app=createInteraction(s,'octopus');
+  const s=startTurn1(31),app=createInteraction(s,'octopus');
   const command=fastCommand(app);
   assert.throws(()=>app.execute({...command,cardUid:'bogus'}));
   app.setRole('shark');
@@ -291,7 +295,7 @@ test('自然开局执行当前合法抽牌命令，伪造命令与陈旧命令�
   assert.equal(app.view().game.octopus.actionsRemaining,1);
 });
 test('重掷选择只接受引擎当前合法骰子，并由交互层更新状态',()=>{
-  const s=createGame(17);s.activeRole='shark';s.phase='shark-move';
+  const s=startTurn1(17);s.activeRole='shark';s.phase='shark-move';s.shark.drawWindow=true;
   s.shark.growth[0].active=true;s.shark.rerollsUsed=0;s.shark.pool=[{id:'reroll-probe',color:'current',value:1}];
   const app=createInteraction(s,'shark');
   const command=app.view().game.legalCommands.find(c=>c.type==='REROLL');
@@ -354,6 +358,8 @@ test('ENERGY 购牌经交互层选择、取消与确认，随后只把所选骰�
 
 test('自然开局完成章鱼两行动、鲨鱼掷骰和放置，再进入移动/行动阶段',()=>{
   const app=createInteraction(createGame(1),'octopus');
+  assert.equal(app.view().game.phase,'setup-shark-den');
+  app.execute({type:'SETUP_SHARK_DEN',spaceId:'cur-0'});
   completeFast(app);
   assert.equal(app.view().game.octopus.actionsRemaining,1);
   app.execute({type:'OCTOPUS_DRAW'});
@@ -364,9 +370,9 @@ test('自然开局完成章鱼两行动、鲨鱼掷骰和放置，再进入移�
   app.execute({type:'ROLL_DRAWN_DICE'});
   assert.equal(app.view().game.phase,'shark-move');
   const place=app.view().game.legalCommands.find(c=>c.type==='PLACE_CURRENT');
-  assert.ok(place);assert.equal(place.spaceId,'cur-0');app.execute(place);
+  assert.ok(place);assert.equal(place.spaceId,'cur-1');app.execute(place);
   const move=app.view().game.legalCommands.find(c=>c.type==='MOVE');
-  assert.ok(move);assert.equal(move.destination,'cur-17');app.execute(move);
+  assert.ok(move);assert.equal(move.destination,'cur-16');app.execute(move);
   assert.equal(app.view().game.phase,'shark-actions');
   assert.ok(app.view().game.legalCommands.some(c=>c.type==='END_SHARK_TURN'));
   app.execute(app.view().game.legalCommands.find(c=>c.type==='END_SHARK_TURN'));
@@ -376,7 +382,8 @@ test('自然开局完成章鱼两行动、鲨鱼掷骰和放置，再进入移�
   assert.equal(app.view().game.turn,3);
 });
 test('自然开局的已洗混骰袋可经鲨鱼行动进入 ENERGY',()=>{
-  const app=createInteraction(createGame(4),'octopus');
+  const app=createInteraction(createGame(8),'octopus');
+  app.execute({type:'SETUP_SHARK_DEN',spaceId:'cur-0'});
   completeFast(app);
   app.execute({type:'OCTOPUS_DRAW'});
   app.execute({type:'END_OCTOPUS_TURN'});
@@ -385,10 +392,10 @@ test('自然开局的已洗混骰袋可经鲨鱼行动进入 ENERGY',()=>{
   app.execute({type:'ROLL_DRAWN_DICE'});
   const searchDie=app.view().game.shark.pool.find(die=>die.color==='search');
   assert.ok(searchDie);assert.equal(searchDie.value,6);
-  const place=app.view().game.legalCommands.find(c=>c.type==='PLACE_CURRENT');
-  assert.ok(place);assert.equal(place.spaceId,'cur-0');app.execute(place);
+  const place=app.view().game.legalCommands.find(c=>c.type==='PLACE_CURRENT'&&c.spaceId==='cur-1');
+  assert.ok(place);app.execute(place);
   const move=app.view().game.legalCommands.find(c=>c.type==='MOVE');
-  assert.ok(move);assert.equal(move.destination,'cur-18');app.execute(move);
+  assert.ok(move);assert.equal(move.destination,'cur-16');app.execute(move);
   assert.equal(app.view().game.phase,'shark-actions');
   app.execute(app.view().game.legalCommands.find(command=>command.type==='END_SHARK_TURN'));
   assert.equal(app.view().game.phase,'shark-energy');

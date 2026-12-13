@@ -504,6 +504,16 @@ body[data-atmo="abyss"] {
   font-weight: 700;
   border-color: #fff2c2;
 }
+.choice-chip.is-primary {
+  background: linear-gradient(180deg, rgba(44, 118, 134, 0.94), rgba(24, 72, 86, 0.96));
+  border-color: rgba(139, 217, 234, 0.82);
+  color: #f4fbfd;
+  font-weight: 700;
+}
+.choice-chip.is-primary:hover {
+  border-color: #fff2c2;
+  background: linear-gradient(180deg, rgba(56, 138, 156, 0.98), rgba(32, 88, 104, 0.98));
+}
 .seed-badge {
   display: inline-flex;
   align-items: center;
@@ -662,6 +672,12 @@ body[data-atmo="abyss"] {
   transform: translate(-50%, -50%) scale(1.22);
   background: rgba(230, 191, 114, 0.54);
 }
+.current-spot.swift-dest {
+  z-index: 13;
+  background: rgba(88, 180, 203, 0.36);
+  border: 2.5px solid #9be8f7;
+  box-shadow: 0 0 0 2px rgba(242, 204, 118, 0.72), 0 0 22px rgba(108, 188, 209, 0.85);
+}
 .board-mini-die {
   width: var(--board-die-size);
   height: var(--board-die-size);
@@ -678,6 +694,18 @@ body[data-atmo="abyss"] {
   width: calc(var(--board-die-size) * 0.85);
   height: calc(var(--board-die-size) * 0.85);
   font-size: clamp(9px, 0.92svh, 11px);
+  background: linear-gradient(145deg, #f39a88, #b64736);
+  color: #fff6f2;
+}
+.board-mini-die.hunger-die.current {
+  background: linear-gradient(145deg, #8bd9ea, #3c92aa);
+  color: #0e242a;
+}
+.board-mini-die.hunger-die.search {
+  background: linear-gradient(145deg, #f5d887, #c8972c);
+  color: #201706;
+}
+.board-mini-die.hunger-die.strike {
   background: linear-gradient(145deg, #f39a88, #b64736);
   color: #fff6f2;
 }
@@ -1087,6 +1115,28 @@ body[data-atmo="abyss"] {
 .market-stack.focus-pick,
 .shark-card.focus-pick {
   animation: pulseRing 1.7s infinite ease-in-out;
+}
+.shark-market-empty {
+  grid-column: 1 / -1;
+  min-height: 112px;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 14px 18px;
+  border-radius: 10px;
+  border: 1.5px dashed rgba(168, 198, 178, 0.34);
+  background: rgba(7, 20, 23, 0.56);
+  color: var(--ink-secondary);
+}
+.shark-market-empty strong {
+  display: block;
+  color: var(--ink-primary);
+  font-size: 13.5px;
+  margin-bottom: 4px;
+}
+.shark-market-empty span {
+  font-size: 12px;
+  color: var(--ink-muted);
 }
 
 /* 中层公共状态带（鲨鱼已购牌+储能槽 / 章鱼备用方块+食物激活） */

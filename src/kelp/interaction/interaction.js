@@ -13,6 +13,73 @@ function arrivalHeading(destination,path) {
   return ['右','右下','下','左下','左','左上','上','右上'][index];
 }
 
+const COMMAND_IDENTITY = {
+  SETUP_SHARK_DEN: ['spaceId'],
+  SHUFFLE_DRAW: ['role', 'source', 'step'],
+  SHUFFLE_PLACE: ['role', 'source', 'step', 'zoneId'],
+  RESOLVE_CARD_EFFECT: ['sourcePhysicalId', 'effectStep', 'from', 'physicalId', 'blockId', 'zoneId', 'skip', 'draw', 'pairs'],
+  OCTOPUS_DRAW: [],
+  OCTOPUS_PLAY_CARD: ['cardUid'],
+  OCTOPUS_DISCARD_HIDE: ['cardUid'],
+  END_OCTOPUS_TURN: [],
+  CONTINUE_LEARNING: ['learningStep'],
+  END_LEARNING: [],
+  RESOLVE_LEARNING_TOPDECK: ['learningStep', 'physicalId', 'skip'],
+  USE_FOOD_EFFECT: ['food'],
+  START_SNAIL_SEARCH: ['from'],
+  SELECT_SNAIL_CARD: ['from', 'cardUid'],
+  DRAW_AND_ROLL: ['drawExtra'],
+  RECYCLE_CURRENT: ['spaceId'],
+  ROLL_DRAWN_DICE: [],
+  REROLL: ['dieIds'],
+  SHARK_VIGILANT: ['cardId', 'dieId'],
+  SHARK_VIGILANT_STORE_ENERGY: ['cardId', 'dieId'],
+  SHARK_AGILE: ['cardId'],
+  SHARK_DARING: ['cardId', 'hungerDieId', 'strikeDieId'],
+  SHARK_HUNGRY: ['cardId', 'spaceId'],
+  SHARK_RELENTLESS: ['cardId', 'dieIds'],
+  SHARK_CUNNING: ['cardId', 'dieIds'],
+  SHARK_ADVENTURE: ['cardId'],
+  SHARK_ADVENTURE_GAIN: ['cardId', 'step'],
+  SHARK_ADVENTURE_KEEP: ['cardId', 'step'],
+  SHARK_RUTHLESS: ['cardId', 'dieId', 'increase'],
+  SHARK_REACTIVE: ['cardId', 'returnDieIds', 'replacementDieId'],
+  SHARK_FRAUD: ['cardId'],
+  SHARK_SKIP_FRAUD: [],
+  SHARK_HOSTILE: ['cardId'],
+  PLACE_CURRENT: ['dieId', 'spaceId'],
+  MOVE: ['destination', 'path', 'swiftCardId'],
+  SEARCH: ['dieId', 'zoneId'],
+  STRIKE: ['dieId', 'zoneId'],
+  END_ACTION_PLACEMENT: [],
+  REVEAL_ACTION: ['dieId', 'zoneId'],
+  END_SHARK_TURN: [],
+  STORE_ENERGY_DICE: ['dieIds'],
+  SHARK_BUY_CARD: ['marketCardId'],
+  SHARK_REFRESH_CARD: ['marketCardId', 'energyDieId'],
+  END_SHARK_ENERGY: ['hungerDieId'],
+  RESOLVE_TRAP: [],
+  SHARK_OBSERVANT: ['cardId', 'role'],
+  SHARK_SKIP_OBSERVANT: ['role'],
+  CONFRONTATION_CHOICE: ['role', 'color'],
+  CONFRONTATION_SKIP_STRATEGY: ['role'],
+  CONFRONTATION_STRATEGY: ['role', 'zoneId', 'spaceId'],
+};
+
+const ROLE_GUARDED_COMMANDS = new Set([
+  'SETUP_SHARK_DEN',
+  'OCTOPUS_PLAY_CARD',
+  'CONTINUE_LEARNING',
+  'RESOLVE_LEARNING_TOPDECK',
+  'RESOLVE_CARD_EFFECT',
+  'SHUFFLE_DRAW',
+  'SHUFFLE_PLACE',
+  'SHARK_FRAUD',
+  'SHARK_SKIP_FRAUD',
+  'SHARK_HOSTILE',
+  'SHARK_VIGILANT_STORE_ENERGY',
+]);
+
 // Local single-device prototype: filtering is NOT a multiplayer security boundary.
 export function createInteraction(initialState, initialRole) {
   let state=structuredClone(initialState), role=initialRole, selection=null;
@@ -28,27 +95,15 @@ export function createInteraction(initialState, initialRole) {
   }
   function availableCommand(command) {
     if (!command || typeof command!=='object' || typeof command.type!=='string') return null;
-    if(['OCTOPUS_PLAY_CARD','CONTINUE_LEARNING','RESOLVE_LEARNING_TOPDECK','RESOLVE_CARD_EFFECT','SHUFFLE_DRAW','SHUFFLE_PLACE'].includes(command.type)&&command.role!==undefined&&command.role!==role)return null;
-    const identity={
-      SHUFFLE_DRAW:['role','source','step'],SHUFFLE_PLACE:['role','source','step','zoneId'],
-      RESOLVE_CARD_EFFECT:['sourcePhysicalId','effectStep','from','physicalId','blockId','zoneId','skip','draw','pairs'],
-      OCTOPUS_DRAW:[], OCTOPUS_PLAY_CARD:['cardUid'], OCTOPUS_DISCARD_HIDE:['cardUid'], END_OCTOPUS_TURN:[],CONTINUE_LEARNING:['learningStep'],END_LEARNING:[],RESOLVE_LEARNING_TOPDECK:['learningStep','physicalId','skip'],
-      USE_FOOD_EFFECT:['food'], START_SNAIL_SEARCH:['from'], SELECT_SNAIL_CARD:['from','cardUid'], DRAW_AND_ROLL:['drawExtra'],RECYCLE_CURRENT:['spaceId'],ROLL_DRAWN_DICE:[], REROLL:['dieIds'], SHARK_VIGILANT:['cardId','dieId'], SHARK_AGILE:['cardId'], SHARK_DARING:['cardId','hungerDieId','strikeDieId'], SHARK_HUNGRY:['cardId','spaceId'], SHARK_RELENTLESS:['cardId','dieIds'], SHARK_CUNNING:['cardId','dieIds'], SHARK_ADVENTURE:['cardId'], SHARK_ADVENTURE_GAIN:['cardId','step'], SHARK_ADVENTURE_KEEP:['cardId','step'], SHARK_RUTHLESS:['cardId','dieId','increase'], SHARK_REACTIVE:['cardId','returnDieIds','replacementDieId'], PLACE_CURRENT:['dieId','spaceId'],
-      MOVE:['destination','path','swiftCardId'], SEARCH:['dieId','zoneId'], STRIKE:['dieId','zoneId'],END_ACTION_PLACEMENT:[],REVEAL_ACTION:['dieId','zoneId'], END_SHARK_TURN:[],SHARK_RUTHLESS:['cardId','dieId','increase'],
-      STORE_ENERGY_DICE:['dieIds'], SHARK_BUY_CARD:['marketCardId'], SHARK_REFRESH_CARD:['marketCardId','energyDieId'], END_SHARK_ENERGY:['hungerDieId'],
-      RESOLVE_TRAP:[], SHARK_OBSERVANT:['cardId','role'], SHARK_SKIP_OBSERVANT:['role'], CONFRONTATION_CHOICE:['role','color'], CONFRONTATION_SKIP_STRATEGY:['role'],CONFRONTATION_STRATEGY:['role','zoneId','spaceId'],
-    }[command.type];
+    if (ROLE_GUARDED_COMMANDS.has(command.type) && command.role !== undefined && command.role !== role) return null;
+    const identity = COMMAND_IDENTITY[command.type];
     if (!identity) return null;
     const candidate=getView(state,role).legalCommands.find(c=>c.type===command.type && identity.every(k=>JSON.stringify(c[k])===JSON.stringify(command[k])));
     return candidate ? command : null;
   }
   function resolveTemplate(template) {
     if(!template||typeof template.type!=='string')return null;
-    const identity={SHUFFLE_DRAW:['role','source','step'],SHUFFLE_PLACE:['role','source','step','zoneId'],RESOLVE_CARD_EFFECT:['sourcePhysicalId','effectStep','from','physicalId','blockId','zoneId','skip','draw','pairs'],OCTOPUS_DRAW:[],OCTOPUS_PLAY_CARD:['cardUid'],OCTOPUS_DISCARD_HIDE:['cardUid'], END_OCTOPUS_TURN:[],CONTINUE_LEARNING:['learningStep'],END_LEARNING:[],RESOLVE_LEARNING_TOPDECK:['learningStep','physicalId','skip'],
-      USE_FOOD_EFFECT:['food'], START_SNAIL_SEARCH:['from'], SELECT_SNAIL_CARD:['from','cardUid'],DRAW_AND_ROLL:['drawExtra'],RECYCLE_CURRENT:['spaceId'],ROLL_DRAWN_DICE:[],REROLL:['dieIds'], SHARK_VIGILANT:['cardId','dieId'], SHARK_AGILE:['cardId'],SHARK_HUNGRY:['cardId','spaceId'],SHARK_RELENTLESS:['cardId','dieIds'], SHARK_CUNNING:['cardId','dieIds'], SHARK_ADVENTURE:['cardId'], SHARK_ADVENTURE_GAIN:['cardId','step'], SHARK_ADVENTURE_KEEP:['cardId','step'], SHARK_RUTHLESS:['cardId','dieId','increase'], SHARK_REACTIVE:['cardId','returnDieIds','replacementDieId'],PLACE_CURRENT:['dieId','spaceId'],
-      MOVE:['destination','path','swiftCardId'],SEARCH:['dieId','zoneId'],STRIKE:['dieId','zoneId'],END_ACTION_PLACEMENT:[],REVEAL_ACTION:['dieId','zoneId'],END_SHARK_TURN:[],
-      STORE_ENERGY_DICE:['dieIds'],SHARK_BUY_CARD:['marketCardId'],SHARK_REFRESH_CARD:['marketCardId','energyDieId'],END_SHARK_ENERGY:['hungerDieId'],
-      RESOLVE_TRAP:[],SHARK_OBSERVANT:['cardId','role'],SHARK_SKIP_OBSERVANT:['role'],CONFRONTATION_CHOICE:['role','color'],CONFRONTATION_SKIP_STRATEGY:['role'],CONFRONTATION_STRATEGY:['role','zoneId','spaceId']}[template.type];
+    const identity = COMMAND_IDENTITY[template.type];
     return identity&&getView(state,role).legalCommands.find(c=>c.type===template.type&&identity.every(k=>JSON.stringify(c[k])===JSON.stringify(template[k])))||null;
   }
   function choiceFields(candidate) {
@@ -62,11 +117,7 @@ export function createInteraction(initialState, initialRole) {
     return [];
   }
   function commandFromTemplate(candidate,fields) {
-    const identity={SHUFFLE_DRAW:['role','source','step'],SHUFFLE_PLACE:['role','source','step','zoneId'],RESOLVE_CARD_EFFECT:['sourcePhysicalId','effectStep','from','physicalId','blockId','zoneId','skip','draw','pairs'],OCTOPUS_DRAW:[],OCTOPUS_PLAY_CARD:['cardUid'],OCTOPUS_DISCARD_HIDE:['cardUid'], END_OCTOPUS_TURN:[],CONTINUE_LEARNING:['learningStep'],END_LEARNING:[],RESOLVE_LEARNING_TOPDECK:['learningStep','physicalId','skip'],
-      USE_FOOD_EFFECT:['food'], START_SNAIL_SEARCH:['from'], SELECT_SNAIL_CARD:['from','cardUid'],DRAW_AND_ROLL:['drawExtra'],RECYCLE_CURRENT:['spaceId'],ROLL_DRAWN_DICE:[],REROLL:['dieIds'], SHARK_VIGILANT:['cardId','dieId'], SHARK_AGILE:['cardId'],SHARK_HUNGRY:['cardId','spaceId'],SHARK_RELENTLESS:['cardId','dieIds'], SHARK_CUNNING:['cardId','dieIds'], SHARK_ADVENTURE:['cardId'], SHARK_ADVENTURE_GAIN:['cardId','step'], SHARK_ADVENTURE_KEEP:['cardId','step'], SHARK_RUTHLESS:['cardId','dieId','increase'], SHARK_REACTIVE:['cardId','returnDieIds','replacementDieId'],PLACE_CURRENT:['dieId','spaceId'],
-      MOVE:['destination','path','swiftCardId'],SEARCH:['dieId','zoneId'],STRIKE:['dieId','zoneId'],END_ACTION_PLACEMENT:[],REVEAL_ACTION:['dieId','zoneId'],END_SHARK_TURN:[],
-      STORE_ENERGY_DICE:['dieIds'],SHARK_BUY_CARD:['marketCardId'],SHARK_REFRESH_CARD:['marketCardId','energyDieId'],END_SHARK_ENERGY:['hungerDieId'],
-      RESOLVE_TRAP:[],SHARK_OBSERVANT:['cardId','role'],SHARK_SKIP_OBSERVANT:['role'],CONFRONTATION_CHOICE:['role','color'],CONFRONTATION_SKIP_STRATEGY:['role'],CONFRONTATION_STRATEGY:['role','zoneId','spaceId']}[candidate.type]??[];
+    const identity = COMMAND_IDENTITY[candidate.type] ?? [];
     const command={type:candidate.type};
     for(const key of identity)if(candidate[key]!==undefined)command[key]=structuredClone(candidate[key]);
     for(const [key,value]of Object.entries(fields))command[key]=structuredClone(value);
