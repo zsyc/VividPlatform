@@ -8,6 +8,7 @@ import { createInteraction } from '../interaction/interaction.js';
 import { createSaveStore } from '../interaction/local-save.js';
 import { describeMove } from '../interaction/swift-routes.js';
 import { bindKeyboardActivation } from '../interaction/keyboard-activation.js';
+import { currentForNode } from '../geometry/crosswalk.js';
 import { DAY_V15_PORTS } from '../geometry/day-v15-ports.js';
 import {
   BOARD_W,
@@ -27,6 +28,7 @@ const DIE_LABEL = { current: '水流', search: '搜索', strike: '打击' };
 const COLOR_LABEL = { yellow: '黄色', red: '红色', turquoise: '青绿' };
 const BLOCK_GLYPH = { octopus: '章', shell: '壳', trap: '陷', food: '食', 'double-shell': '双' };
 const PHASE_LABEL = {
+  'setup-shark-den': '开局放置鲨鱼',
   'octopus': '章鱼行动',
   'octopus-search': '海螺搜索',
   'shark-draw': '鲨鱼抽骰',
@@ -38,6 +40,7 @@ const PHASE_LABEL = {
   'shark-energy-store-choice': '选择储能骰',
   'shark-energy': '能量阶段',
   'trap': '触发陷阱',
+  'fraud': '欺诈抉择',
   'confrontation': '秘密对峙',
   'confrontation-strategy': '对峙生存策略',
   'confrontation-resolved': '对峙结算',
@@ -46,6 +49,17 @@ const PHASE_LABEL = {
 
 const NODE_TO_ZONE = Object.fromEntries(Object.entries(ZONE_BLOCK_NODE).map(([z, n]) => [n, z]));
 const NODE_TO_SPACE = Object.fromEntries(Object.entries(SPACE_NODE).map(([s, n]) => [n, s]));
+
+function moveTargetSpaceId(mt) {
+  return mt?.destination || (mt?.nodeId ? currentForNode(mt.nodeId) : null) || NODE_TO_SPACE[mt?.nodeId] || null;
+}
+function moveTargetRectKey(mt) {
+  const sid = moveTargetSpaceId(mt);
+  return sid ? SPACE_NODE[sid] : null;
+}
+function describeMoveTarget(mt, g) {
+  return describeMove({ ...mt, destination: moveTargetSpaceId(mt) }, g, mt?.arrivalHeading);
+}
 
 const ZONE_META = {
   'rock-nw': { where: '岩礁区·西北', valueText: '5+' },
@@ -84,6 +98,33 @@ function sharkTimingText(c) {
   if (!c?.timing) return '技能';
   return typeof c.timing === 'string' ? c.timing : (c.timing.text || '技能');
 }
+function allSelectableSharkDice(g) {
+  const pool = [...(g?.shark?.pool || [])];
+  const seen = new Set(pool.map(d => d.id));
+  const legalDieIds = new Set(
+    (g?.legalCommands || [])
+      .filter(c => ['PLACE_CURRENT', 'SEARCH', 'STRIKE', 'SHARK_VIGILANT_STORE_ENERGY'].includes(c.type) && c.dieId)
+      .map(c => c.dieId),
+  );
+  for (const c of [...(g?.shark?.availableCards || []), ...(g?.shark?.cards || [])]) {
+    const d = c?.savedDie;
+    if (d && !seen.has(d.id) && legalDieIds.has(d.id)) {
+      seen.add(d.id);
+      pool.push({ ...d, fromVigilant: true, sourceCardName: c.name });
+    }
+  }
+  return pool;
+}
+function readySharkSkillNames(g, iv) {
+  const cmds = g?.legalCommands || [];
+  const moves = iv?.moveTargets || [];
+  const names = [];
+  for (const c of [...(g?.shark?.availableCards || []), ...(g?.shark?.cards || [])]) {
+    const hasCmd = cmds.some(cmd => cmd.cardId === c.id) || moves.some(m => m.swiftCardId === c.id);
+    if (hasCmd && c.name && !names.includes(c.name)) names.push(c.name);
+  }
+  return names;
+}
 function cardCat(c) {
   if (!c) return 'move';
   if (['move', 'hide', 'learn', 'eat'].includes(c.category)) return c.category;
@@ -104,6 +145,9 @@ const $ = id => document.getElementById(id);
 
 // ---------- 种子与存档初始化 ----------
 const _urlParams = new URLSearchParams(location.search);
+const DEBUG_MODE = _urlParams.get('debug') === '1';
+let debugController = null;
+
 function parseSeed(raw) {
   if (raw === null || raw === '') return 17;
   if (!/^\d{1,10}$/.test(raw)) return 17;
@@ -154,9 +198,9 @@ function initGame(seed, forceFresh = false) {
   try {
     cacheCardsFromOctopusView(getView(createGame(seed), 'octopus').octopus);
   } catch (_) {}
-  saveStore = createSaveStore(window.localStorage, seed);
+  saveStore = DEBUG_MODE ? null : createSaveStore(window.localStorage, seed);
   let loaded = null;
-  if (!forceFresh) {
+  if (!DEBUG_MODE && !forceFresh && saveStore) {
     try { loaded = saveStore.load(); } catch (err) { ui.toast = `存档校验失败，已使用全新开局：${err.message}`; }
   }
   if (loaded) {
@@ -181,11 +225,38 @@ function resetTransientUi() {
 }
 
 function persistNow() {
+  if (DEBUG_MODE || !saveStore) return;
   try {
     saveStore.save(app.snapshot(), ui.seat);
   } catch (_) {
     // 若存档槽位被锁定（例如旧档或跨标签修改），不静默覆盖，仅保留内存对局。
   }
+}
+
+function replaceStateFromDebug(nextState, meta = {}) {
+  cancelDicePhysics();
+  if (Number.isInteger(nextState?.seed)) currentSeed = nextState.seed;
+  try {
+    cacheCardsFromOctopusView(getView(nextState, 'octopus').octopus);
+  } catch (_) {}
+  app = createInteraction(nextState, ui.seat);
+  resetTransientUi();
+  const after = app.view().game;
+  if (after.confrontation?.active && !after.confrontation.selfChoice) {
+    ui.duelOpen = true;
+  } else if (!after.confrontation?.active) {
+    ui.duelOpen = false;
+  }
+  if (meta.reason === 'remote') {
+    ui.toast = `已同步对端操作 (rev ${meta.rev ?? 0})`;
+  }
+  renderAll();
+}
+
+function notifyDebugCommitted() {
+  if (!debugController?.isActive()) return;
+  const committedCmd = app.snapshot().history?.at(-1)?.command;
+  if (committedCmd) debugController.onLocalCommand(committedCmd);
 }
 
 function runCommand(cmd, opts = {}) {
@@ -196,6 +267,7 @@ function runCommand(cmd, opts = {}) {
     if (opts.rollAnim) ui.rollPendingAnim = true;
     resetTransientUi();
     persistNow();
+    notifyDebugCommitted();
     const after = app.view().game;
     // 对峙激活时默认在桌面右下或提示进入对峙舞台；若本方刚切换阶段，给出友好提示
     if (after.confrontation?.active && !after.confrontation.selfChoice) {
@@ -220,6 +292,7 @@ function commitAppSelection(opts = {}) {
     if (opts.rollAnim) ui.rollPendingAnim = true;
     resetTransientUi();
     persistNow();
+    notifyDebugCommitted();
     renderAll();
     return res;
   } catch (err) {
@@ -236,6 +309,7 @@ function switchSeat(nextSeat, fromVeil = false) {
   resetTransientUi();
   if (fromVeil) ui.toast = `已切换至${nextSeat === 'octopus' ? '章鱼' : '鲨鱼'}视角。`;
   renderAll();
+  debugController?.refresh?.();
 }
 
 initGame(currentSeed);
@@ -248,6 +322,7 @@ function spacePoint(spaceId) {
 
 function sharkFacingAngleDeg(game, seat) {
   const pos = game.shark.position;
+  if (!pos || pos.space === null || !pos.spaceId) return 0;
   let vx = 1, vy = 0;
   const ports = DAY_V15_PORTS[pos.spaceId] || [];
   if (pos.incoming) {
@@ -265,6 +340,7 @@ function sharkFacingAngleDeg(game, seat) {
     }
   }
   let deg = Math.atan2(vy, vx) * 180 / Math.PI;
+  if (pos.reversed) deg += 180;
   if (seat === 'octopus') deg += 180;
   return deg;
 }
@@ -494,7 +570,7 @@ function renderBoard(iv) {
     const r = BOARD_RECTS[String(25 + i)];
     if (!r) return;
     const hd = document.createElement('div');
-    hd.className = 'b-pt board-mini-die hunger-die';
+    hd.className = `b-pt board-mini-die hunger-die ${die.color || ''}`;
     hd.style.cssText = posStyle(r, seat);
     hd.title = `饥饿骰 ${i + 1}：${DIE_LABEL[die.color] || die.color} ${die.value} 点`;
     hd.textContent = String(die.value ?? '•');
@@ -520,15 +596,31 @@ function renderBoard(iv) {
     const nodeLabel = ZONE_BLOCK_NODE[zone.id];
     const r = BOARD_RECTS[nodeLabel];
     const b = zone.block;
-    if (!r || !b) continue;
+    const hl = zoneHighlight.get(zone.id) || null;
+    if (!r || (!b && !hl)) continue;
+    if (!b && hl) {
+      const slot = document.createElement('div');
+      slot.dataset.zoneId = zone.id;
+      slot.className = 'b-pt b-box wood-block board-block is-target is-empty-shuffle-slot';
+      slot.style.cssText = posStyle(r, seat, r.w, r.h);
+      slot.setAttribute('role', 'button');
+      slot.setAttribute('tabindex', '0');
+      slot.setAttribute('aria-label', `${ZONE_META[zone.id]?.where || zone.name}（空混洗位）：点击放回方块`);
+      slot.innerHTML = `<div class="wood-block-inner"><div class="wood-face front" style="background:rgba(16,44,48,0.82);border:2px dashed #f7dc94;color:#fff5cf">放回</div></div>`;
+      const activate = () => onZoneBlockClick(iv, zone, hl);
+      slot.addEventListener('click', activate);
+      bindKeyboardActivation(slot, activate);
+      overlay.appendChild(slot);
+      continue;
+    }
 
     const showFace = isOct || b.visibility === 'revealed';
     const isRevealed = b.visibility === 'revealed';
     const identity = b.type || 'hidden';
     const meta = ZONE_META[zone.id] || { where: zone.name, valueText: zone.valueText };
-    const hl = zoneHighlight.get(zone.id) || null;
 
     const el = document.createElement('div');
+    el.dataset.zoneId = zone.id;
     el.className = [
       'b-pt b-box wood-block board-block',
       showFace ? `type-${identity}` : 'type-shell',
@@ -567,7 +659,7 @@ function renderBoard(iv) {
   }
 
   // 8. 58–66 红黄搜索/打击格（精准锚定在麻将旁的 2+/4+/5+ 格，由 legalCommands 严格驱动）
-  const selDie = !isOct && ui.selectedDieId ? g.shark.pool.find(x => x.id === ui.selectedDieId) : null;
+  const selDie = !isOct && ui.selectedDieId ? allSelectableSharkDice(g).find(x => x.id === ui.selectedDieId) : null;
   const searchCmds = g.legalCommands.filter(c => c.type === 'SEARCH' && (!selDie || c.dieId === selDie.id));
   const strikeCmds = g.legalCommands.filter(c => c.type === 'STRIKE' && (!selDie || c.dieId === selDie.id));
   const revealCmds = g.legalCommands.filter(c => c.type === 'REVEAL_ACTION');
@@ -585,6 +677,7 @@ function renderBoard(iv) {
     if (!staged && !sCmd && !kCmd && !revCmd) continue;
 
     const slot = document.createElement('div');
+    slot.dataset.zoneId = zone.id;
     slot.className = [
       'b-pt b-box action-die-slot',
       sCmd ? 'is-search' : '',
@@ -625,11 +718,18 @@ function renderBoard(iv) {
   const placeCmds = !isOct && selDie?.color === 'current'
     ? g.legalCommands.filter(c => c.type === 'PLACE_CURRENT' && c.dieId === selDie.id)
     : [];
-  const moveTargetsByNode = new Map();
+  const swiftFilterId = !isOct && g.phase === 'shark-move' && ui.pendingCardSkillId
+    && (iv.moveTargets || []).some(mt => mt.swiftCardId === ui.pendingCardSkillId)
+    ? ui.pendingCardSkillId
+    : null;
+  const moveTargetsBySpace = new Map();
   if (!isOct && g.phase === 'shark-move') {
     for (const mt of iv.moveTargets || []) {
-      if (!moveTargetsByNode.has(mt.nodeId)) moveTargetsByNode.set(mt.nodeId, []);
-      moveTargetsByNode.get(mt.nodeId).push(mt);
+      if (swiftFilterId && mt.swiftCardId !== swiftFilterId) continue;
+      const sid = moveTargetSpaceId(mt);
+      if (!sid) continue;
+      if (!moveTargetsBySpace.has(sid)) moveTargetsBySpace.set(sid, []);
+      moveTargetsBySpace.get(sid).push(mt);
     }
   }
   const spaceCmdMap = collectSpaceCommands(g);
@@ -639,24 +739,32 @@ function renderBoard(iv) {
     const r = BOARD_RECTS[nodeLabel];
     if (!r) continue;
     const pCmd = placeCmds.find(c => c.spaceId === space.id);
-    const mts = moveTargetsByNode.get(nodeLabel) || [];
+    const mts = moveTargetsBySpace.get(space.id) || [];
     const sCmd = spaceCmdMap.get(space.id) || null;
     const isPickedMulti = ui.multiPick.includes(space.id);
 
     if (space.value === null && !pCmd && !mts.length && !sCmd) continue;
 
+    // 玩家明确从骰盘点选蓝色水流骰后，空位点击与高亮优先执行 PLACE_CURRENT，避免被移动终点吞没
+    const showPlaceInvite = Boolean(pCmd);
+    const showMoveDest = !showPlaceInvite && mts.length > 0;
+    const isSwiftDest = showMoveDest && Boolean(swiftFilterId);
+
     const sp = document.createElement('div');
+    sp.dataset.spaceId = space.id;
+    sp.dataset.actionKind = sCmd ? 'space-cmd' : (showPlaceInvite ? 'place' : (showMoveDest ? 'move' : 'static'));
     sp.className = [
       'b-pt current-spot',
-      mts.length ? 'move-dest' : '',
-      pCmd ? 'empty-invite' : '',
+      showMoveDest ? 'move-dest' : '',
+      isSwiftDest ? 'swift-dest' : '',
+      showPlaceInvite ? 'empty-invite' : '',
       sCmd ? 'move-dest' : '',
       isPickedMulti ? 'is-picked' : '',
     ].filter(Boolean).join(' ');
     sp.style.cssText = posStyle(r, seat, 118, 118);
-    sp.style.width = (mts.length || sCmd) ? '38px' : '32px';
-    sp.style.height = (mts.length || sCmd) ? '38px' : '32px';
-    sp.setAttribute('tabindex', (mts.length || pCmd || sCmd) ? '0' : '-1');
+    sp.style.width = (showMoveDest || sCmd) ? '38px' : '32px';
+    sp.style.height = (showMoveDest || sCmd) ? '38px' : '32px';
+    sp.setAttribute('tabindex', (showMoveDest || showPlaceInvite || sCmd) ? '0' : '-1');
 
     if (space.value !== null) {
       sp.innerHTML = `<span class="board-mini-die" title="水流骰 ${space.value} 点">${space.value}</span>`;
@@ -666,9 +774,17 @@ function renderBoard(iv) {
       const act = () => onSpaceCommandClick(g, space.id, sCmd);
       sp.addEventListener('click', act);
       bindKeyboardActivation(sp, act);
-    } else if (mts.length) {
+    } else if (showPlaceInvite) {
+      sp.title = `点击放置水流骰（${selDie.value} 点）至 ${space.name}（取消选骰后再点击可移动至此）`;
+      const act = () => {
+        runCommand(pCmd);
+        spawnRipple(r, seat);
+      };
+      sp.addEventListener('click', act);
+      bindKeyboardActivation(sp, act);
+    } else if (showMoveDest) {
       sp.title = mts.length === 1
-        ? `点击移动至此（${describeMove(mts[0], g, mts[0].arrivalHeading)}）`
+        ? `点击移动至此（${describeMoveTarget(mts[0], g)}）`
         : `点击选择移动路线至此（共 ${mts.length} 条合法路线）`;
       sp.addEventListener('mouseenter', () => renderSharkHoverPreview(mts[0]));
       sp.addEventListener('mouseleave', () => renderSharkHoverPreview(null));
@@ -682,17 +798,9 @@ function renderBoard(iv) {
           });
           spawnRipple(r, seat);
         } else {
-          ui.routePickerDestNodeId = nodeLabel;
+          ui.routePickerDestNodeId = space.id;
           renderActionStrip();
         }
-      };
-      sp.addEventListener('click', act);
-      bindKeyboardActivation(sp, act);
-    } else if (pCmd) {
-      sp.title = `点击放置水流骰（${selDie.value} 点）至 ${space.name}`;
-      const act = () => {
-        runCommand(pCmd);
-        spawnRipple(r, seat);
       };
       sp.addEventListener('click', act);
       bindKeyboardActivation(sp, act);
@@ -701,8 +809,8 @@ function renderBoard(iv) {
   }
 
   // 10. 雕塑感鲨鱼本体
-  const sharkNode = SPACE_NODE[g.shark.position.spaceId];
-  const sr = BOARD_RECTS[sharkNode];
+  const sharkNode = g.shark.position.spaceId ? SPACE_NODE[g.shark.position.spaceId] : null;
+  const sr = sharkNode ? BOARD_RECTS[sharkNode] : null;
   if (sr) {
     const sharkEl = document.createElement('div');
     sharkEl.className = 'b-pt shark-piece';
@@ -720,8 +828,9 @@ function renderBoard(iv) {
 
 function collectSpaceCommands(g) {
   const map = new Map();
-  // 单步水流格命令：RECYCLE_CURRENT / SHARK_HUNGRY(spaceId) / CONFRONTATION_STRATEGY(spaceId) / RESOLVE_TRAP(spaceId)
+  // 单步水流格命令：SETUP_SHARK_DEN / RECYCLE_CURRENT / SHARK_HUNGRY(spaceId) / CONFRONTATION_STRATEGY(spaceId) / RESOLVE_TRAP(spaceId)
   for (const c of g.legalCommands) {
+    if (c.type === 'SETUP_SHARK_DEN' && c.spaceId) map.set(c.spaceId, c);
     if (c.type === 'RECYCLE_CURRENT' && c.spaceId) map.set(c.spaceId, c);
     if (c.type === 'SHARK_HUNGRY' && c.spaceId) map.set(c.spaceId, c);
     if (c.type === 'CONFRONTATION_STRATEGY' && c.spaceId) map.set(c.spaceId, c);
@@ -1024,7 +1133,8 @@ function renderSharkHoverPreview(moveTarget) {
       <path d="${pathD}" fill="none" stroke="#f7dc92" stroke-width="11" stroke-dasharray="28 18" stroke-linecap="round"/>
     `;
   }
-  const destR = BOARD_RECTS[moveTarget.nodeId];
+  const destKey = moveTargetRectKey(moveTarget);
+  const destR = destKey ? BOARD_RECTS[destKey] : null;
   if (destR) {
     const ghost = document.createElement('div');
     ghost.className = 'b-pt shark-piece ghost';
@@ -1061,6 +1171,8 @@ function buildOctMarketCards(container, iv, activeLearnGains) {
     const gainCand = activeLearnGains.find(x => x.kind === 'card' && x.pile === key) || null;
 
     const el = document.createElement('article');
+    el.dataset.pileKey = key;
+    if (!top && (pile?.count || 0) > 0) el.dataset.pileMasked = '1';
     el.className = `market-stack cat-${key} ${gainCand ? 'is-learnable' : ''}`;
     el.tabIndex = 0;
 
@@ -1100,6 +1212,15 @@ function buildOctMarketCards(container, iv, activeLearnGains) {
         el.addEventListener('click', pick);
         bindKeyboardActivation(el, pick);
       }
+    } else if ((pile?.count || 0) > 0) {
+      el.innerHTML = `
+        <div class="market-stack-top">
+          <span class="market-stack-cat">${CAT_LABEL[key]}</span>
+          <span class="stack-count">余 ${pile.count}</span>
+        </div>
+        <div class="market-stack-name" style="opacity:.75">暗置（待回合末翻开）</div>
+        <div class="market-stack-body" style="opacity:.78">本回合已学过 1 张进食牌；下一张顶牌将在章鱼回合结束时翻开。</div>
+      `;
     } else {
       el.innerHTML = `
         <div class="market-stack-top">
@@ -1117,10 +1238,18 @@ function buildOctMarketCards(container, iv, activeLearnGains) {
 function buildSharkMarketCards(container, iv) {
   const g = iv.game;
   const buyCmds = g.legalCommands.filter(c => c.type === 'SHARK_BUY_CARD');
+  if (!g.shark.market.length) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'shark-market-empty';
+    emptyEl.innerHTML = `<div><strong>鲨鱼市场已售罄</strong><span>牌库暗置余 ${g.shark.marketDeckCount} 张，当前没有可购买的鲨鱼牌。</span></div>`;
+    container.appendChild(emptyEl);
+    return;
+  }
   for (const c of g.shark.market) {
     const buyCmd = buyCmds.find(cmd => cmd.marketCardId === c.id) || null;
     const diceHtml = (c.dice || []).map(dc => `<i class="mini-die ${dc}" title="${DIE_LABEL[dc]}骰"></i>`).join('');
     const el = document.createElement('article');
+    el.dataset.marketCardId = c.id;
     el.className = `shark-card ${buyCmd ? 'is-buyable' : ''}`;
     el.tabIndex = 0;
     const timingText = sharkTimingText(c);
@@ -1172,26 +1301,32 @@ function renderMarketsAndStatus(iv) {
     `;
     const pills = $('opp-pills');
     if (isOct) {
-      g.shark.market.forEach(c => {
-        const p = document.createElement('div');
-        p.className = 'opp-pill';
-        p.tabIndex = 0;
-        p.innerHTML = `<span class="pill-name">${esc(c.name)}</span><span class="pill-meta">${c.cost}能</span>`;
-        bindInspector(p, {
-          theme: 'shark', kicker: `对手鲨鱼市场 · ${sharkTimingText(c)}`, badge: `${c.cost} 能量`,
-          title: c.name, text: c.text, foot: `<span>附带骰：${c.dice?.length ? c.dice.map(x => DIE_LABEL[x]).join(' + ') : '无'}</span>`,
+      if (!g.shark.market.length) {
+        pills.innerHTML = `<div class="opp-pill" style="opacity:.6">鲨鱼市场已售罄</div>`;
+      } else {
+        g.shark.market.forEach(c => {
+          const p = document.createElement('div');
+          p.className = 'opp-pill';
+          p.tabIndex = 0;
+          p.innerHTML = `<span class="pill-name">${esc(c.name)}</span><span class="pill-meta">${c.cost}能</span>`;
+          bindInspector(p, {
+            theme: 'shark', kicker: `对手鲨鱼市场 · ${sharkTimingText(c)}`, badge: `${c.cost} 能量`,
+            title: c.name, text: c.text, foot: `<span>附带骰：${c.dice?.length ? c.dice.map(x => DIE_LABEL[x]).join(' + ') : '无'}</span>`,
+          });
+          pills.appendChild(p);
         });
-        pills.appendChild(p);
-      });
+      }
     } else {
       ['move', 'hide', 'learn', 'eat'].forEach(k => {
         const pile = g.octopus.market[k];
         const c = pile?.top;
         const p = document.createElement('div');
+        p.dataset.oppPile = k;
         p.className = `opp-pill cat-${k}`;
         p.tabIndex = 0;
         const isEat = !c || c.cost === null || k === 'eat';
-        p.innerHTML = `<span class="pill-name">${esc(c ? c.name : '空')}</span><span class="pill-meta">${c ? (isEat ? '食' : `${c.cost}费`) : '-'}</span>`;
+        const fallbackName = (pile?.count || 0) > 0 ? '暗置' : '空';
+        p.innerHTML = `<span class="pill-name">${esc(c ? c.name : fallbackName)}</span><span class="pill-meta">${c ? (isEat ? '食' : `${c.cost}费`) : (pile?.count ? `余${pile.count}` : '-')}</span>`;
         if (c) {
           bindInspector(p, {
             theme: 'octopus', kicker: `对手章鱼市场 · ${CAT_LABEL[k]}`, badge: isEat ? '进食' : `${c.cost} 费`,
@@ -1234,29 +1369,39 @@ function renderMarketsAndStatus(iv) {
   } else {
     allSharkCards.forEach(c => {
       const cardCmds = g.legalCommands.filter(cmd => cmd.cardId === c.id);
+      const swiftMoves = (iv.moveTargets || []).filter(m => m.swiftCardId === c.id);
+      const isReady = !isOct && (cardCmds.length > 0 || swiftMoves.length > 0);
       const chip = document.createElement('div');
-      chip.className = `acquired-chip ${c.used ? 'used' : (cardCmds.length ? 'ready' : '')} ${ui.pendingCardSkillId === c.id ? 'is-selected' : ''}`;
+      chip.dataset.cardId = c.id;
+      chip.dataset.cardReady = isReady ? '1' : '0';
+      chip.className = `acquired-chip ${isReady ? 'ready is-activatable' : (c.used ? 'used' : '')} ${ui.pendingCardSkillId === c.id ? 'is-selected' : ''}`;
       chip.tabIndex = 0;
+      const statusLabel = c.available && !c.used
+        ? (isReady ? '待使用·可触发' : '待使用')
+        : (isReady ? (swiftMoves.length ? '可疾行' : '可触发') : (c.used ? '已用' : '待机'));
       chip.innerHTML = `
         <div class="acquired-chip-top">
           <span>${esc(c.name)}</span>
-          ${c.savedDie ? `<span class="energy-slot filled ${c.savedDie.color}" style="width:20px;height:20px;font-size:11px">${c.savedDie.value}</span>` : `<span style="font-size:10px;color:${c.used ? 'var(--ink-muted)' : 'var(--accent-gold)'}">${c.used ? '已用' : (cardCmds.length ? '可触发' : '待机')}</span>`}
+          ${c.savedDie ? `<span class="energy-slot filled ${c.savedDie.color}" style="width:20px;height:20px;font-size:11px">${c.savedDie.value}</span>` : `<span style="font-size:10px;color:${isReady || (c.available && !c.used) ? 'var(--accent-gold)' : 'var(--ink-muted)'}">${statusLabel}</span>`}
         </div>
         <small>${esc(sharkTimingText(c))}</small>
       `;
       bindInspector(chip, {
-        theme: 'shark', kicker: `鲨鱼已购 · ${sharkTimingText(c)}`, badge: c.used ? '已使用' : (cardCmds.length ? '可触发' : '未到时机'),
+        theme: 'shark', kicker: `鲨鱼已购 · ${sharkTimingText(c)}`, badge: statusLabel,
         title: c.name, text: c.text, foot: c.savedDie ? `<span>持有保留骰：${DIE_LABEL[c.savedDie.color]} ${c.savedDie.value}</span>` : '',
       });
-      if (cardCmds.length && !isOct) {
-        chip.addEventListener('click', () => {
-          if (cardCmds.length === 1) runCommand(cardCmds[0]);
-          else {
+      if (isReady) {
+        const activate = () => {
+          if (cardCmds.length === 1 && swiftMoves.length === 0) {
+            runCommand(cardCmds[0], { rollAnim: ['SHARK_HUNGRY', 'SHARK_RELENTLESS'].includes(cardCmds[0].type) });
+          } else {
+            ui.selectedDieId = null;
             ui.pendingCardSkillId = ui.pendingCardSkillId === c.id ? null : c.id;
-            renderActionStrip();
-            renderMarketsAndStatus(app.view());
+            renderAll();
           }
-        });
+        };
+        chip.addEventListener('click', activate);
+        bindKeyboardActivation(chip, activate);
       }
       acqRow.appendChild(chip);
     });
@@ -1272,7 +1417,7 @@ function renderMarketsAndStatus(iv) {
   const foodTags = (g.foodEffectOptions || []).map(f => {
     const fCmd = g.legalCommands.find(c =>
       (c.type === 'USE_FOOD_EFFECT' && c.food === f.food) ||
-      (c.type === 'START_SNAIL_SEARCH')
+      (f.food === 'sea-snail' && c.type === 'START_SNAIL_SEARCH')
     );
     return `<button class="food-active-tag ${fCmd ? 'is-learnable' : ''}" data-food-btn="${esc(f.food)}" title="${esc(f.text)}">★ ${esc(f.name)}${fCmd ? ' · 可用' : ''}</button>`;
   }).join('');
@@ -1331,7 +1476,7 @@ function renderMarketsAndStatus(iv) {
   } else {
     activeBox.innerHTML = `
       <div class="zone-head">
-        <span class="zone-title">本方·鲨鱼市场（明置 4 牌 · 能量购买）</span>
+        <span class="zone-title">本方·鲨鱼市场（${g.shark.market.length ? `明置 ${g.shark.market.length} 牌` : '已售罄'} · 能量购买）</span>
         <span class="zone-sub">当前可用能量 ${totalEnergy} 点 · 牌库暗置余 ${g.shark.marketDeckCount} 张</span>
       </div>
       <div class="market-4-grid" id="active-market-grid"></div>
@@ -1353,7 +1498,7 @@ function activeLearnGainList(iv) {
 function onFoodEffectClick(iv, food) {
   const g = iv.game;
   const snailCmds = g.legalCommands.filter(c => c.type === 'START_SNAIL_SEARCH');
-  if (food === 'snail' && snailCmds.length) {
+  if (food === 'sea-snail' && snailCmds.length) {
     ui.draft = { kind: 'food-snail', cmds: snailCmds };
     renderActionStrip();
     return;
@@ -1394,11 +1539,29 @@ function renderActionStrip(ivArg) {
     return;
   }
 
-  // 2. 当前玩家与引擎待决策方不一致（热座交替提示）
+  // 2. 当前玩家与引擎待决策方不一致（热座交替提示 / 双窗调试等待）
   if (g.decisionRoles?.length && !g.decisionRoles.includes(ui.seat)) {
     const targetRole = g.decisionRoles[0];
     const targetLabel = targetRole === 'octopus' ? '章鱼玩家' : '鲨鱼玩家';
     strip.className = 'action-strip pending';
+    if (debugController?.isActive()) {
+      strip.innerHTML = `
+        <div class="guide-body">
+          <div class="guide-head">
+            <span class="action-badge">双窗同步等待</span>
+            <span class="guide-title">等待对侧标签页「${targetLabel}」操作（${esc(PHASE_LABEL[g.phase] || g.phase)}）</span>
+          </div>
+          <div class="guide-detail">${ui.toast ? esc(ui.toast) : `房间 ${esc(debugController.room)} · rev ${debugController.rev} · 对侧操作完成后本窗口将自动同步（无隐私遮罩）。`}</div>
+        </div>
+        <div class="action-btns">
+          <button id="btn-debug-open-peer" class="k-btn k-btn-primary">打开${targetLabel}标签页</button>
+          <button id="btn-direct-seat" class="k-btn">临时切本页视角</button>
+        </div>
+      `;
+      $('btn-debug-open-peer').addEventListener('click', () => debugController.openPeerTab(targetRole));
+      $('btn-direct-seat').addEventListener('click', () => switchSeat(targetRole));
+      return;
+    }
     strip.innerHTML = `
       <div class="guide-body">
         <div class="guide-head">
@@ -1556,7 +1719,11 @@ function renderActionStrip(ivArg) {
 
   // 6. 多路线同终点消歧（鲨鱼移动）
   if (ui.routePickerDestNodeId) {
-    const mts = (iv.moveTargets || []).filter(m => m.nodeId === ui.routePickerDestNodeId);
+    const swiftFilterId = !isOct && g.phase === 'shark-move' && ui.pendingCardSkillId
+      && (iv.moveTargets || []).some(m => m.swiftCardId === ui.pendingCardSkillId)
+      ? ui.pendingCardSkillId
+      : null;
+    const mts = (iv.moveTargets || []).filter(m => moveTargetSpaceId(m) === ui.routePickerDestNodeId && (!swiftFilterId || m.swiftCardId === swiftFilterId));
     strip.className = 'action-strip pending';
     strip.innerHTML = `
       <div class="guide-body">
@@ -1565,7 +1732,7 @@ function renderActionStrip(ivArg) {
           <span class="guide-title">共有 ${mts.length} 条合法路线可抵达同一格，请选择其中一条：</span>
         </div>
         <div class="choice-chips">
-          ${mts.map((m, idx) => `<button class="choice-chip" data-route-idx="${idx}">${esc(describeMove(m, g, m.arrivalHeading))}</button>`).join('')}
+          ${mts.map((m, idx) => `<button class="choice-chip" data-route-idx="${idx}">${esc(describeMoveTarget(m, g))}</button>`).join('')}
         </div>
       </div>
       <div class="action-btns"><button id="btn-route-cancel" class="k-btn">取消</button></div>
@@ -1577,7 +1744,7 @@ function renderActionStrip(ivArg) {
       b.addEventListener('click', () => runCommand({
         type: 'MOVE',
         path: [...m.path],
-        destination: NODE_TO_SPACE[m.nodeId],
+        destination: moveTargetSpaceId(m),
         ...(m.swiftCardId ? { swiftCardId: m.swiftCardId } : {}),
       }));
     });
@@ -1585,17 +1752,49 @@ function renderActionStrip(ivArg) {
     return;
   }
 
-  // 7. 已选中某张鲨鱼已购技能牌的子命令列表
+  // 7. 已选中某张鲨鱼已购技能牌的子命令列表 / 矫健双段疾行路线列表
   if (ui.pendingCardSkillId && !isOct) {
+    const skillCard = [...(g.shark.availableCards || []), ...(g.shark.cards || [])].find(c => c.id === ui.pendingCardSkillId) || null;
+    const swiftMoves = (iv.moveTargets || []).filter(m => m.swiftCardId === ui.pendingCardSkillId);
     const cardCmds = g.legalCommands.filter(c => c.cardId === ui.pendingCardSkillId);
+    if (swiftMoves.length > 0) {
+      strip.className = 'action-strip pending';
+      strip.innerHTML = `
+        <div class="guide-body">
+          <div class="guide-head">
+            <span class="action-badge">矫健疾行</span>
+            <span class="guide-title">已选「${esc(skillCard?.name || '矫健')}」：点击下方路线或左侧版图亮起的疾行终点（${swiftMoves.length} 条）</span>
+          </div>
+          ${skillCard?.text ? `<div class="guide-detail">${esc(skillCard.text)}</div>` : ''}
+          <div class="choice-chips">
+            ${swiftMoves.map((m, i) => `<button class="choice-chip" data-swift-idx="${i}">${esc(describeMoveTarget(m, g))}</button>`).join('')}
+          </div>
+        </div>
+        <div class="action-btns"><button id="btn-skill-cancel" class="k-btn">取消</button></div>
+      `;
+      strip.querySelectorAll('[data-swift-idx]').forEach(b => {
+        const m = swiftMoves[Number(b.dataset.swiftIdx)];
+        b.addEventListener('mouseenter', () => renderSharkHoverPreview(m));
+        b.addEventListener('mouseleave', () => renderSharkHoverPreview(null));
+        b.addEventListener('click', () => runCommand({
+          type: 'MOVE',
+          path: [...m.path],
+          destination: moveTargetSpaceId(m),
+          swiftCardId: m.swiftCardId,
+        }));
+      });
+      $('btn-skill-cancel').addEventListener('click', () => { ui.pendingCardSkillId = null; renderSharkHoverPreview(null); renderAll(); });
+      return;
+    }
     if (cardCmds.length) {
       strip.className = 'action-strip pending';
       strip.innerHTML = `
         <div class="guide-body">
           <div class="guide-head">
             <span class="action-badge">激活鲨鱼技能</span>
-            <span class="guide-title">选择要执行的技能效果：</span>
+            <span class="guide-title">已选「${esc(skillCard?.name || '技能牌')}」：选择要执行的技能效果</span>
           </div>
+          ${skillCard?.text ? `<div class="guide-detail">${esc(skillCard.text)}</div>` : ''}
           <div class="choice-chips">
             ${cardCmds.map((c, i) => `<button class="choice-chip" data-skill-idx="${i}">${esc(c.label)}</button>`).join('')}
           </div>
@@ -1613,6 +1812,8 @@ function renderActionStrip(ivArg) {
 
   // 8. 各阶段主导航与快捷按钮
   const cmds = g.legalCommands;
+  const readySkills = !isOct ? readySharkSkillNames(g, iv) : [];
+  const skillHint = readySkills.length ? `当前可触发技能：${readySkills.join('、')}（点击上方亮起技能芯片使用）。` : '';
   let badge = PHASE_LABEL[g.phase] || g.phase;
   let title = '';
   let detail = ui.toast ? esc(ui.toast) : '';
@@ -1651,6 +1852,12 @@ function renderActionStrip(ivArg) {
       if (cont) btnsHtml += `<button id="btn-cont-learn" class="k-btn k-btn-primary">选择下一项学习</button>`;
       if (end) btnsHtml += `<button class="k-btn" data-cmd-type="END_LEARNING">${esc(end.label)}</button>`;
     }
+  } else if (g.phase === 'setup-shark-den') {
+    isPending = true;
+    badge = '开局布置';
+    title = '章鱼开局选巢穴：请在左侧版图点击一个巢穴，或点击下方按钮放置鲨鱼';
+    detail = detail || '鲨鱼将面朝中央放在所选巢穴格，随后开始章鱼第 1 回合。';
+    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'octopus-search') {
     isPending = true;
     badge = '海螺取牌';
@@ -1675,6 +1882,12 @@ function renderActionStrip(ivArg) {
         chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
       }
     }
+  } else if (g.phase === 'fraud') {
+    isPending = true;
+    badge = '欺诈抉择';
+    title = `搜索揭示章鱼（${g.pendingFraud?.searchZoneId || ''}）：可选择使用「欺诈」与中央方块交换，或放弃`;
+    detail = detail || '仅在黄骰搜索揭示不在中央的章鱼时提供此可选触发。';
+    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'confrontation') {
     isPending = true;
     badge = '秘密对峙';
@@ -1725,11 +1938,11 @@ function renderActionStrip(ivArg) {
     isPending = true;
     badge = '第 2 步 · 掷骰';
     title = `已抽出 ${(g.shark.drawnDice || []).length} 颗骰子：点击掷骰查看点数`;
-    detail = detail || '点击下方「鲨鱼骰袋」或右侧「掷已抽骰子」触发物理抛落掷骰！';
+    detail = detail || skillHint || '点击下方「鲨鱼骰袋」或右侧「掷已抽骰子」触发物理抛落掷骰！';
     const rollCmd = cmds.find(c => c.type === 'ROLL_DRAWN_DICE');
     if (rollCmd) btnsHtml = `<button class="k-btn k-btn-primary" data-cmd-type="ROLL_DRAWN_DICE">${esc(rollCmd.label)}</button>`;
   } else if (g.phase === 'shark-move') {
-    const selDie = ui.selectedDieId ? g.shark.pool.find(x => x.id === ui.selectedDieId) : null;
+    const selDie = ui.selectedDieId ? allSelectableSharkDice(g).find(x => x.id === ui.selectedDieId) : null;
     const hasMove = (iv.moveTargets || []).length > 0;
     badge = '移动 / 放水流';
     if (selDie) {
@@ -1738,19 +1951,19 @@ function renderActionStrip(ivArg) {
         ? `已选「蓝色水流骰 ${selDie.value} 点」：点击左侧蓝色虚线格放置水流（不消耗移动机会）`
         : `已选「${DIE_LABEL[selDie.color]}骰 ${selDie.value} 点」：请等待「进入放置行动阶段」后再用于搜索/打击`;
       detail = selDie.color === 'current'
-        ? '也可直接点击金色圆格让鲨鱼沿水流移动（鲨鱼每次必移 1 次且不消耗蓝骰）。'
+        ? '已优先锁定放置水流；点击左侧蓝色虚线格放骰，或点右侧「取消选骰」后移动鲨鱼。'
         : '本阶段只进行「移动鲨鱼」与「放蓝骰」；先点击左图金色圆格移动鲨鱼。';
       btnsHtml += `<button id="btn-clear-die" class="k-btn">取消选骰</button>`;
     } else {
       title = hasMove
         ? '点击左图金色圆格移动鲨鱼（或先点下方蓝骰在版图放置水流）'
         : '当前无合法移动路线（请检查水流或使用技能）';
-      detail = detail || '悬停左图金色终点可预览精确路线与抵达朝向；若上方技能芯片亮「可触发」，可先点击使用。';
+      detail = detail || (skillHint ? `${skillHint}悬停左图金色终点可预览精确路线。` : '悬停左图金色终点可预览精确路线与抵达朝向；若上方技能芯片亮「可触发」，可先点击使用。');
     }
     const rerolls = cmds.filter(c => c.type === 'REROLL');
     if (rerolls.length) chipsHtml += `<div class="choice-chips">${rerolls.map((c, idx) => `<button class="choice-chip" data-reroll-idx="${idx}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'shark-actions') {
-    const selDie = ui.selectedDieId ? g.shark.pool.find(x => x.id === ui.selectedDieId) : null;
+    const selDie = ui.selectedDieId ? allSelectableSharkDice(g).find(x => x.id === ui.selectedDieId) : null;
     const endPlace = cmds.find(c => c.type === 'END_ACTION_PLACEMENT');
     const endTurn = cmds.find(c => c.type === 'END_SHARK_TURN');
     badge = '放置搜索 / 打击骰';
@@ -1770,35 +1983,47 @@ function renderActionStrip(ivArg) {
       title = g.shark.stagedActions.length
         ? `已放置 ${g.shark.stagedActions.length} 颗行动骰：继续选骰放置，或点击「结束放置并揭示」`
         : '点选下方黄骰/红骰放置到麻将旁数字格，或直接结束鲨鱼回合';
-      detail = detail || '多个行动骰可先全部放置，再统一按顺序揭示结算。';
+      detail = detail || skillHint || '多个行动骰可先全部放置，再统一按顺序揭示结算。';
     }
     if (endPlace) btnsHtml += `<button class="k-btn k-btn-primary" data-cmd-type="END_ACTION_PLACEMENT">${esc(endPlace.label)}</button>`;
     else if (endTurn) btnsHtml += `<button class="k-btn k-btn-primary" data-cmd-type="END_SHARK_TURN">${esc(endTurn.label)}</button>`;
-    const rerolls = cmds.filter(c => c.type === 'REROLL');
-    if (rerolls.length) chipsHtml += `<div class="choice-chips">${rerolls.map((c, idx) => `<button class="choice-chip" data-reroll-idx="${idx}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'shark-reveal') {
     isPending = true;
     badge = '揭示行动骰';
-    title = `请在左侧版图点击亮起的黄/红行动骰逐一揭示（余 ${cmds.length} 个）`;
+    const revealEntries = cmds.map((c, i) => ({ c, i })).filter(({ c }) => c.type === 'REVEAL_ACTION');
+    title = `请在左侧版图点击亮起的黄/红行动骰逐一揭示（余 ${revealEntries.length} 个）`;
     detail = detail || '也可以直接点击下方快捷按钮按序揭示：';
-    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+    chipsHtml = `<div class="choice-chips">${revealEntries.map(({ c, i }) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'shark-energy-store-choice') {
     isPending = true;
     badge = '选择储能骰';
-    title = cmds[0]?.requires?.count ? `请选择要存入储能槽的 ${cmds[0].requires.count} 颗骰子组合：` : '选择存入储能槽的骰子：';
-    chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+    const storeEntries = cmds.map((c, i) => ({ c, i })).filter(({ c }) => c.type === 'STORE_ENERGY_DICE');
+    title = storeEntries[0]?.c.requires?.count ? `请选择要存入储能槽的 ${storeEntries[0].c.requires.count} 颗骰子组合：` : '选择存入储能槽的骰子：';
+    chipsHtml = `<div class="choice-chips">${storeEntries.map(({ c, i }) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
   } else if (g.phase === 'shark-energy') {
     isPending = true;
     if (g.shark.pendingAdventure) {
       badge = '冒险抉择';
       title = `冒险抽到「${g.shark.pendingAdventure.card.name}」：选择拿骰或留牌`;
-      chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+      chipsHtml = `<div class="choice-chips">${cmds.map((c, i) => `<button class="choice-chip" data-eff-idx="${i}" data-cmd-action="${esc(c.type)}">${esc(c.label)}</button>`).join('')}</div>`;
     } else {
+      const buyCount = cmds.filter(c => c.type === 'SHARK_BUY_CARD').length;
       badge = `能量阶段 · 余 ${g.shark.energyRemaining} 点`;
-      title = '点击上方亮起的鲨鱼市场牌购买，或从下方选择结束能量阶段';
-      detail = g.shark.energyBlockedReason ? esc(g.shark.energyBlockedReason) : (detail || '购买后必须选择 1 颗已花费的储能骰放入饥饿轨。');
+      if (!g.shark.market.length) {
+        title = '鲨鱼市场与牌库已空：请直接结束能量阶段';
+        detail = g.shark.energyBlockedReason ? esc(g.shark.energyBlockedReason) : (detail || '当前没有可购买的鲨鱼牌；满 3 颗储能骰无牌可买时将全部回袋且不增加饥饿。');
+      } else if (buyCount === 0 && g.shark.energyPurchased === 0) {
+        title = '当前能量暂买不起市场牌，可减点换牌或结束能量阶段';
+        detail = g.shark.energyBlockedReason ? esc(g.shark.energyBlockedReason) : (detail || skillHint || '也可先激活可用技能牌，或直接结束能量阶段。');
+      } else if (g.shark.energyPurchased > 0 && g.shark.energySpent > 0) {
+        title = '已购买鲨鱼牌：可继续购买，或在下方选 1 颗储能骰放入饥饿轨以结束能量';
+        detail = g.shark.energyBlockedReason ? esc(g.shark.energyBlockedReason) : (detail || '同一回合多次购买收费牌仍只把 1 颗储能骰放上饥饿轨。');
+      } else {
+        title = '点击上方亮起的鲨鱼市场牌购买，或从下方换牌 / 结束能量阶段';
+        detail = g.shark.energyBlockedReason ? esc(g.shark.energyBlockedReason) : (detail || skillHint || '购买后必须选择 1 颗已花费的储能骰放入饥饿轨。');
+      }
       const nonBuy = cmds.filter(c => c.type !== 'SHARK_BUY_CARD');
-      chipsHtml = `<div class="choice-chips">${nonBuy.map((c, i) => `<button class="choice-chip" data-energy-idx="${i}">${esc(c.label)}</button>`).join('')}</div>`;
+      chipsHtml = `<div class="choice-chips">${nonBuy.map((c, i) => `<button class="choice-chip ${c.type === 'END_SHARK_ENERGY' ? 'is-primary' : ''}" data-energy-idx="${i}" data-cmd-action="${esc(c.type)}">${esc(c.label)}</button>`).join('')}</div>`;
     }
   }
 
@@ -2161,8 +2386,8 @@ function renderCockpit(iv) {
       dock.appendChild(el);
     });
   } else {
-    const dice = g.shark.pool.length ? g.shark.pool : (g.shark.drawnDice || []);
     const isPreRoll = g.phase === 'shark-pre-roll';
+    const dice = isPreRoll ? (g.shark.drawnDice || []) : allSelectableSharkDice(g);
     const bagCmd = g.legalCommands.find(c => c.type === 'DRAW_AND_ROLL' || c.type === 'ROLL_DRAWN_DICE');
     const poolSig = dice.map(d => `${d.id}:${d.value}`).join('|');
     const shouldAnimate = ui.rollPendingAnim && poolSig && poolSig !== ui.lastPoolSig;
@@ -2224,6 +2449,9 @@ function renderCockpit(iv) {
     dice.forEach((die, idx) => {
       const selected = ui.selectedDieId === die.id;
       const w = document.createElement('div');
+      w.dataset.dieId = die.id;
+      w.dataset.dieColor = die.color;
+      if (die.fromVigilant) w.dataset.fromVigilant = '1';
       w.className = `die-actor ${selected ? 'selected' : ''}`;
       w.tabIndex = 0;
       w.innerHTML = `
@@ -2231,10 +2459,11 @@ function renderCockpit(iv) {
           <div class="die-ground-shadow"></div>
           <div class="resin-die ${die.color}">${isPreRoll ? '' : dieSvg(die.value)}</div>
         </div>
-        <span class="resin-die-label">${DIE_LABEL[die.color]} · ${isPreRoll ? '待掷' : `${die.value} 点`}</span>
+        <span class="resin-die-label">${die.fromVigilant ? '警觉 · ' : ''}${DIE_LABEL[die.color]} · ${isPreRoll ? '待掷' : `${die.value} 点`}</span>
       `;
       const pickDie = () => {
         if (isPreRoll) return;
+        ui.pendingCardSkillId = null;
         ui.selectedDieId = selected ? null : die.id;
         renderAll();
       };
@@ -2340,7 +2569,7 @@ function renderDuel(ivArg) {
       <div>
         ${last
           ? `<strong>上次对峙结果：</strong>章鱼出「${COLOR_LABEL[last.octopusColor] || last.octopusColor}」 vs 鲨鱼出「${COLOR_LABEL[last.sharkColor] || last.sharkColor}」 → <b>${last.countered ? '反制成功（章鱼未生效）' : '反制失败（章鱼生存策略生效）'}</b>`
-          : (conf?.selfChoice ? `已暗选「${COLOR_LABEL[conf.selfChoice]}」，请交接给对方继续选择。` : '点击上方任意一张对峙牌进行秘密选择。')}
+          : (conf?.selfChoice ? (debugController?.isActive() ? `已暗选「${COLOR_LABEL[conf.selfChoice]}」，等待对侧标签页选择。` : `已暗选「${COLOR_LABEL[conf.selfChoice]}」，请交接给对方继续选择。`) : '点击上方任意一张对峙牌进行秘密选择。')}
       </div>
     </div>
   `;
@@ -2371,12 +2600,21 @@ function renderAll() {
 // ---------- 顶栏事件与键盘快捷键 ----------
 function startFreshSeed() {
   const nextSeed = Math.floor(Math.random() * 900000) + 1000;
+  if (debugController?.isActive()) {
+    debugController.resetSeed(nextSeed);
+    return;
+  }
   initGame(nextSeed, true);
   ui.toast = `已使用 Seed ${nextSeed} 开启全新对局！`;
   renderAll();
 }
 
 function openPrivacyVeil(nextSeat) {
+  if (debugController?.isActive()) {
+    ui.toast = '双窗调试模式无需隐私遮罩交接。';
+    renderActionStrip();
+    return;
+  }
   const next = nextSeat || (ui.seat === 'octopus' ? 'shark' : 'octopus');
   $('privacy-title').textContent = `请将设备交予${next === 'shark' ? '鲨鱼' : '章鱼'}玩家`;
   $('privacy-veil').dataset.nextSeat = next;
@@ -2422,3 +2660,21 @@ document.addEventListener('keydown', e => {
 });
 
 renderAll();
+
+if (DEBUG_MODE) {
+  (async () => {
+    try {
+      const mod = await import('./debug-panel.js');
+      debugController = mod.mountDebugPanel({
+        getSeed: () => currentSeed,
+        getSeat: () => ui.seat,
+        getSnapshot: () => app.snapshot(),
+        replaceState: replaceStateFromDebug,
+        setToast: (msg) => { ui.toast = msg; },
+      });
+      renderAll();
+    } catch (_) {
+      // Option A 打包产物不含 debug-panel.js，访问 ?debug=1 时静默降级且零报错。
+    }
+  })();
+}

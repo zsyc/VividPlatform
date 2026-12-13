@@ -50,13 +50,14 @@ for(const role of ['octopus','shark']){
 if(final.phase!=='gameover')assert.ok(next,'阶段没有可直接提交的下一合法命令');
 let auditResult=null;
 if(process.argv.includes('--exhaustion')){
- assert.equal(final.seed,176);assert.equal(steps,164);assert.equal(final.winner,'octopus');assert.equal(final.endReason,'exhausted');
- for(let i=0;i<164;i++)for(const [key,value] of Object.entries(exhaustionSeed176[i]))assert.deepEqual(final.history[i].command[key],value,`第${i+1}步 ${key}`);
+ const expectedSteps=exhaustionSeed176.length;
+ assert.equal(final.seed,176);assert.equal(steps,expectedSteps);assert.equal(final.winner,'octopus');assert.equal(final.endReason,'exhausted');
+ for(let i=0;i<expectedSteps;i++)for(const [key,value] of Object.entries(exhaustionSeed176[i]))assert.deepEqual(final.history[i].command[key],value,`第${i+1}步 ${key}`);
  const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
- const hash=createHash('sha256').update(JSON.stringify(canonical(eventsByStep))).digest('hex');assert.equal(hash,exhaustionEventsHash,'164步完整事件与固定轨迹不一致');
+ const hash=createHash('sha256').update(JSON.stringify(canonical(eventsByStep))).digest('hex');assert.equal(hash,exhaustionEventsHash,`${expectedSteps}步完整事件与固定轨迹不一致`);
  const index=process.argv.indexOf('--audit');assert.ok(index>=0&&process.argv[index+1],'需要每步浏览器DOM审计日志');
- const lines=(await readFile(process.argv[index+1],'utf8')).trim().split('\n').map(JSON.parse);assert.equal(lines.length,164);
- for(let i=0;i<164;i++){
+ const lines=(await readFile(process.argv[index+1],'utf8')).trim().split('\n').map(JSON.parse);assert.equal(lines.length,expectedSteps);
+ for(let i=0;i<expectedSteps;i++){
   assert.equal(lines[i].index,i+1);assert.equal(lines[i].type,exhaustionSeed176[i].type);
   const messages=eventsByStep[i].map(e=>e.message).filter(Boolean).reverse();
   assert.ok(lines[i].log.length>=messages.length,`第${i+1}步浏览器日志短于引擎事件`);

@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import {createGame, applyCommand, getView} from './kelp-engine.js';
 
 const gain = pile => ({kind:'card',pile});
+const startTurn1 = (seed=17, spaceId='cur-0') => applyCommand(createGame(seed), {type:'SETUP_SHARK_DEN', spaceId}).state;
 const rejected = r => r.events.some(e=>e.type==='COMMAND_REJECTED');
 const payment = s => [s.zones.find(z=>s.blocks[z.blockId].visibility==='hidden'&&s.blocks[z.blockId].type==='shell').id];
 const continuation = (s,pile) => {const c=getView(s,'octopus').legalCommands.find(c=>c.type==='CONTINUE_LEARNING');return {type:c.type,...(c.learningStep!==undefined?{learningStep:c.learningStep}:{}),gain:c.requires.gain.legalGains.find(g=>g.kind==='card'&&g.pile===pile)};};
 
 test('不同牌堆不能批量学习，且不带标志也必须逐步选择',()=>{
  for(const food of [false,true]) {
-  const s=createGame(17); if(food) s.foodTrack.push('south-african-abalone');
+  const s=startTurn1(17); if(food) s.foodTrack.push('south-african-abalone');
    const cmd=food ? {type:'USE_FOOD_EFFECT',food:'south-african-abalone',gains:[gain('move'),gain('hide')]} : {type:'OCTOPUS_PLAY_CARD',cardUid:s.octopus.hand[0].uid,reveal:payment(s),target:{gains:[gain('move'),gain('hide')]}};
   const r=applyCommand(s,cmd); assert.ok(rejected(r)); assert.deepEqual(r.state,s);
   if(food) cmd.gains=[gain('move')]; else cmd.target.gains=[gain('move')];
@@ -31,7 +32,7 @@ test('不同牌堆不能批量学习，且不带标志也必须逐步选择',()=
 });
 
 test('分步历史可重放，旧版拒绝，未翻开的牌始终保密',()=>{
- const s=createGame(17),alt=structuredClone(s);
+ const s=startTurn1(17),alt=structuredClone(s);
  alt.octopus.market.move[1]={uid:'hidden-secret',cardId:'sharp-senses'};
  for(const role of ['octopus','shark']) assert.deepEqual(getView(s,role).octopus.market,getView(alt,role).octopus.market);
  const old=structuredClone(s);old.version='kelp-day-v15-graph-13-staged-learning';
@@ -49,7 +50,7 @@ test('分步历史可重放，旧版拒绝，未翻开的牌始终保密',()=>{
 
 
 test('无法凑满两项时不能打出 Learn 2',()=>{
- const s=createGame(17);
+ const s=startTurn1(17);
  for(const pile of Object.keys(s.octopus.market)) if(pile!=='move') s.octopus.market[pile]=[];
  s.octopus.market.move=s.octopus.market.move.slice(0,1);
  s.reserve=[];
@@ -62,7 +63,7 @@ test('无法凑满两项时不能打出 Learn 2',()=>{
 
 
 test('章鱼回合内（含海螺搜索阶段）都不向双方公开下一张 Eat 顶牌',()=>{
- const s=createGame(17);
+ const s=startTurn1(17);
  s.octopus.eatLearnedThisTurn=1;
  for(const [phase,role] of [['octopus','octopus'],['octopus-search','octopus']]){
    const probe=structuredClone(s);probe.phase=phase;probe.activeRole=role;
@@ -74,7 +75,7 @@ test('章鱼回合内（含海螺搜索阶段）都不向双方公开下一张 E
 });
 
 test('无法完成两项时 Fast Learning 不出现在合法命令里',()=>{
- const s=createGame(17);
+ const s=startTurn1(17);
  for(const pile of Object.keys(s.octopus.market)) if(pile!=='move') s.octopus.market[pile]=[];
  s.octopus.market.move=s.octopus.market.move.slice(0,1);
  s.reserve=[];
