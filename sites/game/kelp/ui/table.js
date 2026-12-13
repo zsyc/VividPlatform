@@ -165,6 +165,7 @@ const ui = {
   reduceMotion: false,
   oppMarketExpanded: false,
   duelOpen: false,
+  pileModal: null,
   selectedDieId: null,
   hoveredMoveTarget: null,
   routePickerDestNodeId: null,
@@ -216,6 +217,7 @@ function initGame(seed, forceFresh = false) {
 }
 
 function resetTransientUi() {
+  ui.pileModal = null;
   ui.selectedDieId = null;
   ui.hoveredMoveTarget = null;
   ui.routePickerDestNodeId = null;
@@ -513,7 +515,7 @@ function renderBoard(iv) {
       const cat = cardCat(c);
       const isEat = c.cost === null || c.cost === undefined || cat === 'eat';
       const cardEl = document.createElement('div');
-      cardEl.className = `b-pt b-box board-slot-card cat-${cat} ${s.kind === 'discard' && s.count > 1 ? 'is-stack' : ''}`;
+      cardEl.className = `b-pt b-box board-slot-card cat-${cat} ${s.kind === 'discard' && s.count > 1 ? 'is-stack' : ''} ${s.kind === 'discard' ? 'board-slot-discard' : ''}`;
       cardEl.style.cssText = posStyle(base, seat, base.w, base.h);
       cardEl.innerHTML = `
         <div class="board-slot-card-top">
@@ -525,7 +527,7 @@ function renderBoard(iv) {
         <div class="board-slot-card-body">${highlightKeywords(c.text || '已在本回合打出。')}</div>
         <div class="board-slot-card-foot">
           <span>${CAT_LABEL[cat] || '行动'}</span>
-          <span>${s.kind === 'discard' ? `共 ${s.count} 张` : '本回合打出'}</span>
+          <span>${s.kind === 'discard' ? `共 ${s.count} 张 · 点击查看` : '本回合打出'}</span>
         </div>
       `;
       const discardNames = g.octopus.discard.map(x => x.name).reverse().join(' → ');
@@ -535,14 +537,32 @@ function renderBoard(iv) {
         badge: isEat ? '进食' : `${c.cost} 费`,
         title: c.name,
         text: c.text || '本回合打出的行动牌，回合结束移入弃牌堆。',
-        foot: s.kind === 'discard' ? `<span>堆顶到堆底：${esc(discardNames)}</span>` : `<span>结束回合后移入 53 号弃牌堆</span>`,
+        foot: s.kind === 'discard' ? `<span>点击可弹窗查看全部（顶→底：${esc(discardNames)}）</span>` : `<span>结束回合后移入 53 号弃牌堆</span>`,
       });
+      if (s.kind === 'discard') {
+        cardEl.dataset.pileModalTrigger = 'discard';
+        cardEl.setAttribute('role', 'button');
+        cardEl.tabIndex = 0;
+        cardEl.setAttribute('aria-label', `点击查看公开弃牌堆（共 ${s.count} 张）`);
+        const openDiscard = () => { ui.pileModal = 'discard'; renderPileModal(app.view()); };
+        cardEl.addEventListener('click', openDiscard);
+        bindKeyboardActivation(cardEl, openDiscard);
+      }
       overlay.appendChild(cardEl);
     } else {
       const el = document.createElement('div');
-      el.className = 'b-pt b-box board-slot-empty';
+      el.className = `b-pt b-box board-slot-empty ${s.kind === 'discard' ? 'board-slot-discard' : ''}`;
       el.style.cssText = posStyle(base, seat, base.w, base.h);
-      el.innerHTML = `<b>${s.label}</b><span>${s.kind === 'discard' ? '空弃牌堆' : '打出后置入'}</span>`;
+      el.innerHTML = `<b>${s.label}</b><span>${s.kind === 'discard' ? '空弃牌堆 · 点击查看' : '打出后置入'}</span>`;
+      if (s.kind === 'discard') {
+        el.dataset.pileModalTrigger = 'discard';
+        el.setAttribute('role', 'button');
+        el.tabIndex = 0;
+        el.setAttribute('aria-label', '点击查看公开弃牌堆与废弃区');
+        const openDiscard = () => { ui.pileModal = 'discard'; renderPileModal(app.view()); };
+        el.addEventListener('click', openDiscard);
+        bindKeyboardActivation(el, openDiscard);
+      }
       overlay.appendChild(el);
     }
   }
@@ -854,6 +874,30 @@ function onSpaceCommandClick(g, spaceId, cmd) {
 }
 
 // ---------- 版图方块（44-52）交互收集与点击 ----------
+function commandTarget(tpl) {
+  return tpl?.requires?.target || tpl?.requires?.gain || null;
+}
+
+function exchangeZonesForPendingGain(target, pendingGain) {
+  const zones = target?.exchangeZones || [];
+  if (!pendingGain) return [];
+  const legal = target?.legalGains;
+  if (!Array.isArray(legal) || !legal.length) return zones;
+  const allowed = new Set(
+    legal
+      .filter((g) => {
+        if (g.kind !== pendingGain.kind) return false;
+        if (g.kind === 'card') {
+          return g.pile === pendingGain.pile && (!pendingGain.physicalId || g.physicalId === pendingGain.physicalId);
+        }
+        return g.blockId === pendingGain.blockId;
+      })
+      .map((g) => g.exchangeZoneId)
+      .filter(Boolean)
+  );
+  return allowed.size ? zones.filter((z) => allowed.has(z.zoneId)) : zones;
+}
+
 function collectZoneHighlights(iv) {
   const map = new Map();
   const g = iv.game;
@@ -874,7 +918,7 @@ function collectZoneHighlights(iv) {
       return map;
     }
 
-    const target = tpl.requires?.target;
+    const target = commandTarget(tpl);
     if (d.step === 'target' && target) {
       if (target.kind === 'hide-zone' || target.kind === 'hide-zones') {
         for (const cand of target.candidates || []) {
@@ -910,7 +954,7 @@ function collectZoneHighlights(iv) {
         }
       } else if (target.kind === 'learn-gains' && d.pendingGain) {
         // 学习食物牌或备用方块时，需要从版图选一个替换出场的非章鱼/非食物方块
-        for (const ex of target.exchangeZones || []) {
+        for (const ex of exchangeZonesForPendingGain(target, d.pendingGain)) {
           map.set(ex.zoneId, { kind: 'target', hint: `点击将此方块替换回备用池，放入新获得组件` });
         }
       }
@@ -981,7 +1025,7 @@ function onZoneBlockClick(iv, zone, hl) {
       return;
     }
 
-    const target = app.view().selection?.template?.requires?.target;
+    const target = commandTarget(app.view().selection?.template);
     if (d.step === 'target' && target) {
       if (target.kind === 'hide-zone') {
         app.updateCommandChoice('target', { zoneId: zone.id });
@@ -1079,7 +1123,7 @@ function advanceAfterReveal() {
   const iv = app.view();
   const tpl = iv.selection?.template;
   if (!tpl) return;
-  const target = tpl.requires?.target;
+  const target = commandTarget(tpl);
   if (!target) {
     // 无需选目标（例如隐入海藻）：直接提交并执行
     app.updateCommandChoice('target', {});
@@ -1100,16 +1144,9 @@ function submitGainChoice(gain) {
     app.commitCommandChoice();
     commitAppSelection();
   } else if (tpl.type === 'USE_FOOD_EFFECT') {
-    ui.draft.foodGains.push(gain);
-    const maxGains = tpl.requires?.target?.max || 3;
-    if (ui.draft.foodGains.length >= maxGains) {
-      app.updateCommandChoice('gains', ui.draft.foodGains);
-      app.commitCommandChoice();
-      commitAppSelection();
-    } else {
-      ui.draft.pendingGain = null;
-      renderAll();
-    }
+    app.updateCommandChoice('gains', [gain]);
+    app.commitCommandChoice();
+    commitAppSelection();
   } else {
     app.updateCommandChoice('target', { gains: [gain] });
     app.commitCommandChoice();
@@ -1490,7 +1527,7 @@ function activeLearnGainList(iv) {
   if (sel?.kind !== 'command-choice') return [];
   const d = ui.draft;
   if (!d || d.step !== 'target') return [];
-  const target = sel.template.requires?.target;
+  const target = commandTarget(sel.template);
   if (target?.kind !== 'learn-gains') return [];
   return target.legalGains || [];
 }
@@ -1505,9 +1542,9 @@ function onFoodEffectClick(iv, food) {
   }
   const cmd = g.legalCommands.find(c => c.type === 'USE_FOOD_EFFECT' && c.food === food);
   if (!cmd) return;
-  if (cmd.requires?.target?.kind === 'learn-gains') {
+  if (commandTarget(cmd)?.kind === 'learn-gains') {
     app.beginCommandChoice(cmd);
-    ui.draft = { step: 'target', reveal: [], hideZones: [], shuffleZones: [], swapPairs: [], swapFirst: null, pendingGain: null, foodGains: [] };
+    ui.draft = { step: 'target', reveal: [], hideZones: [], shuffleZones: [], swapPairs: [], swapFirst: null, pendingGain: null };
     renderAll();
   } else {
     runCommand(cmd);
@@ -1597,15 +1634,15 @@ function renderActionStrip(ivArg) {
       title = `请在左侧版图点击发光的暗置方块翻开支付费用（需 ${req} 费，已选 ${sum} 费）`;
       detail = '双壳方块计 2 费；点选凑满所需费用后会自动进入下一步，或按 <strong>Esc</strong> 取消。';
     } else if (d.step === 'target') {
-      const t = tpl.requires?.target;
+      const t = commandTarget(tpl);
       if (t?.kind === 'learn-gains') {
         badge = '学习选择';
         if (d.pendingGain) {
           title = '请在左侧版图点击一个发光的方块作为替换出场的方块';
           detail = '新获得的食物块或备用方块将放置到该格，原方块返回备用池。';
         } else if (tpl.type === 'USE_FOOD_EFFECT') {
-          title = `南非鲍鱼 · 选择至多 ${t.max} 项学习收益（已选 ${d.foodGains.length} 项）`;
-          detail = '点击上方亮起的本方市场牌堆或备用方块池；选好后也可点击「立即完成」。';
+          title = `南非鲍鱼 · 选择第 1 项学习收益（至多 ${t.max || 3} 项，可随时结束或直接跳过）`;
+          detail = '点击上方亮起的本方市场牌堆或备用方块池；每步选 1 项翻开新顶牌后再决定是否继续。';
           canConfirm = true;
         } else {
           title = '点击上方亮起的「本方市场牌堆」或「备用方块池」作为本次学习所得';
@@ -1650,7 +1687,7 @@ function renderActionStrip(ivArg) {
         ${extraHtml}
       </div>
       <div class="action-btns">
-        ${canConfirm ? '<button id="btn-choice-confirm" class="k-btn k-btn-primary">确认执行 ↵</button>' : ''}
+        ${canConfirm ? `<button id="btn-choice-confirm" class="k-btn k-btn-primary">${tpl.type === 'USE_FOOD_EFFECT' ? '跳过学习（0 项）' : '确认执行 ↵'}</button>` : ''}
         <button id="btn-choice-cancel" class="k-btn">取消 Esc</button>
       </div>
     `;
@@ -1658,7 +1695,7 @@ function renderActionStrip(ivArg) {
     if (okBtn) {
       okBtn.addEventListener('click', () => {
         if (tpl.type === 'USE_FOOD_EFFECT') {
-          app.updateCommandChoice('gains', ui.draft.foodGains);
+          app.updateCommandChoice('gains', []);
         } else {
           app.updateCommandChoice('target', { zoneIds: [...ui.draft.hideZones] });
         }
@@ -1847,7 +1884,9 @@ function renderActionStrip(ivArg) {
     } else {
       const cont = cmds.find(c => c.type === 'CONTINUE_LEARNING');
       const end = cmds.find(c => c.type === 'END_LEARNING');
-      title = `继续学习（还需选 ${g.pendingLearning.remaining} 项）：点击右侧开始选择下一项学习目标`;
+      title = g.pendingLearning.optional
+        ? `继续学习（还可再选至多 ${g.pendingLearning.remaining} 项）：点击右侧开始选择下一项学习目标，或结束学习`
+        : `继续学习（还需选 ${g.pendingLearning.remaining} 项）：点击右侧开始选择下一项学习目标`;
       detail = detail || '点击「继续选择学习目标」后，在市场或备用池点击对应项目。';
       if (cont) btnsHtml += `<button id="btn-cont-learn" class="k-btn k-btn-primary">选择下一项学习</button>`;
       if (end) btnsHtml += `<button class="k-btn" data-cmd-type="END_LEARNING">${esc(end.label)}</button>`;
@@ -2359,7 +2398,7 @@ function renderCockpit(iv) {
           swapFirst: null,
           pendingGain: null,
         };
-        if (!needReveal && !pCmd.requires?.target) {
+        if (!needReveal && !commandTarget(pCmd)) {
           app.updateCommandChoice('target', {});
           app.commitCommandChoice();
           commitAppSelection();
@@ -2585,6 +2624,70 @@ function renderDuel(ivArg) {
   });
 }
 
+function renderPileModal(ivArg) {
+  const modal = $('pile-modal');
+  if (!modal) return;
+  if (!ui.pileModal) {
+    modal.classList.remove('open');
+    modal.innerHTML = '';
+    return;
+  }
+  const iv = ivArg || app.view();
+  const g = iv.game;
+  const discardCards = [...(g.octopus.discard || [])].reverse();
+  const trashCards = [...(g.octopus.trash || [])].reverse();
+  const isDiscard = ui.pileModal === 'discard';
+  const cards = isDiscard ? discardCards : trashCards;
+
+  modal.classList.add('open');
+  modal.innerHTML = `
+    <div class="pile-modal-card">
+      <div class="pile-modal-head">
+        <div class="pile-modal-tabs">
+          <button type="button" class="pile-modal-tab ${isDiscard ? 'active' : ''}" data-pile-tab="discard">公开弃牌堆（${discardCards.length}）</button>
+          <button type="button" class="pile-modal-tab ${!isDiscard ? 'active' : ''}" data-pile-tab="trash">公开废弃区（${trashCards.length}）</button>
+        </div>
+        <button id="btn-close-pile-modal" type="button" class="k-btn">关闭 Esc</button>
+      </div>
+      <div class="pile-modal-sub">${isDiscard ? '按堆顶到堆底排序；双方随时公开可查，查看不会改变弃牌堆顺序。' : '已永久废弃（移除游戏）的卡牌；双方公开可查。'}</div>
+      <div class="pile-modal-grid">
+        ${cards.length ? cards.map((card, idx) => {
+          const cat = cardCat(card);
+          const isEat = card.cost === null || card.cost === undefined || cat === 'eat';
+          const posLabel = isDiscard ? (idx === 0 ? '堆顶' : `第 ${idx + 1} 张`) : `废弃 #${cards.length - idx}`;
+          return `
+            <article class="pile-modal-item cat-${cat}">
+              <div class="pile-modal-item-head">
+                <span>${posLabel} · ${CAT_LABEL[cat] || '行动'}</span>
+                <span class="board-slot-cost ${isEat ? 'eat' : ''}">${isEat ? '进食' : card.cost}</span>
+              </div>
+              <div class="pile-modal-item-title">${esc(card.name)}</div>
+              <div class="pile-modal-item-body">${highlightKeywords(card.text || '')}</div>
+            </article>
+          `;
+        }).join('') : `<div class="pile-modal-empty">${isDiscard ? '当前弃牌堆为空。' : '当前废弃区为空。'}</div>`}
+      </div>
+    </div>
+  `;
+
+  modal.onclick = (e) => {
+    if (e.target === modal) {
+      ui.pileModal = null;
+      renderPileModal();
+    }
+  };
+  $('btn-close-pile-modal').addEventListener('click', () => {
+    ui.pileModal = null;
+    renderPileModal();
+  });
+  modal.querySelectorAll('[data-pile-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ui.pileModal = btn.dataset.pileTab;
+      renderPileModal(app.view());
+    });
+  });
+}
+
 // ---------- 总渲染 ----------
 function renderAll() {
   hideInspector();
@@ -2595,6 +2698,7 @@ function renderAll() {
   renderActionStrip(iv);
   renderCockpit(iv);
   renderDuel(iv);
+  renderPileModal(iv);
 }
 
 // ---------- 顶栏事件与键盘快捷键 ----------
@@ -2650,6 +2754,7 @@ $('privacy-confirm').addEventListener('click', () => {
 
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    if (ui.pileModal) { ui.pileModal = null; renderPileModal(); return; }
     if (ui.duelOpen) { ui.duelOpen = false; renderDuel(app.view()); return; }
     if (app.view().selection) { app.cancel(); resetTransientUi(); renderAll(); return; }
     if (ui.draft || ui.routePickerDestNodeId || ui.pendingCardSkillId || ui.selectedDieId) {

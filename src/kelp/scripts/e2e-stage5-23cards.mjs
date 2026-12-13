@@ -76,7 +76,16 @@ function startStaticServer(root, requestedUrls = []) {
 
 async function findChrome() {
   if (process.env.CHROME_BIN && existsSync(process.env.CHROME_BIN)) return process.env.CHROME_BIN;
-  for (const p of ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/opt/google/chrome/chrome']) {
+  for (const p of [
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/opt/google/chrome/chrome',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  ]) {
     if (existsSync(p)) return p;
   }
   for (const base of ['/opt/hermes/tools', join(process.env.HOME ?? '/tmp', '.cache')]) {
@@ -718,6 +727,85 @@ try {
     } finally {
       await tabOct.close();
       await tabShk.close();
+    }
+  }
+
+  // 2.11 octopus-fast-learning-two-steps：快速学习桌面 UI 完整两步学习（含 CONTINUE_LEARNING 市场/备用池高亮与 topdeck 收尾）
+  {
+    const learnTab = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?seed=1`);
+    try {
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.querySelector('#action-strip [data-eff-idx="0"]'))`), 6000, 20, 'b11 setup-shark-den ready');
+      await learnTab.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean([...document.querySelectorAll('#hand-dock .oct-card')].find(el => el.querySelector('.oct-card-title')?.textContent?.trim() === '快速学习'))`), 5000, 20, 'b11 fast-learning in hand');
+
+      const clickedPlay = await learnTab.cdp.evalJs(`(() => {
+        const card = [...document.querySelectorAll('#hand-dock .oct-card.is-actionable')].find(el => el.querySelector('.oct-card-title')?.textContent?.trim() === '快速学习');
+        if (!card) return false;
+        card.click();
+        return true;
+      })()`);
+      assert.equal(clickedPlay, true, 'seed=1 开局手牌应可点击打出「快速学习」');
+
+      await waitFor(() => learnTab.cdp.evalJs(`document.querySelectorAll('.board-block.is-target').length > 0`), 5000, 20, 'b11 payment zones');
+      await learnTab.cdp.evalJs(`document.querySelector('.board-block.is-target').click()`);
+
+      await waitFor(() => learnTab.cdp.evalJs(`document.querySelectorAll('#active-market-grid .market-stack.is-learnable').length > 0`), 5000, 20, 'b11 first learnable market');
+      const pickFirstOk = await learnTab.cdp.evalJs(`(() => {
+        const stacks = [...document.querySelectorAll('#active-market-grid .market-stack.is-learnable')];
+        const nonEat = stacks.find(el => el.dataset.pileKey !== 'eat') || stacks[0];
+        if (!nonEat) return null;
+        nonEat.click();
+        return nonEat.dataset.pileKey;
+      })()`);
+      assert.ok(pickFirstOk, '第 1 项学习应存在可点击高亮牌堆');
+      if (pickFirstOk === 'eat') {
+        await waitFor(() => learnTab.cdp.evalJs(`document.querySelectorAll('.board-block.is-target').length > 0`), 5000, 20, 'b11 first eat exchange');
+        await learnTab.cdp.evalJs(`document.querySelector('.board-block.is-target').click()`);
+      }
+
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.getElementById('btn-cont-learn'))`), 5000, 20, 'b11 continue learning button');
+      await learnTab.cdp.evalJs(`document.getElementById('btn-cont-learn').click()`);
+
+      await waitFor(
+        () => learnTab.cdp.evalJs(`(document.querySelectorAll('#active-market-grid .market-stack.is-learnable').length + document.querySelectorAll('#reserve-grid .reserve-chip.is-learnable').length) > 0`),
+        5000,
+        20,
+        'b11 second learnable market/reserve'
+      );
+      const secondGuide = await readDomSummary(learnTab);
+      assert.equal(secondGuide.stripBadge, '学习选择', `第 2 项学习应进入学习选择指引，实际：${JSON.stringify(secondGuide)}`);
+
+      const pickSecondOk = await learnTab.cdp.evalJs(`(() => {
+        const stacks = [...document.querySelectorAll('#active-market-grid .market-stack.is-learnable')];
+        const nonEat = stacks.find(el => el.dataset.pileKey !== 'eat') || stacks[0];
+        if (nonEat) { nonEat.click(); return nonEat.dataset.pileKey; }
+        const chip = document.querySelector('#reserve-grid .reserve-chip.is-learnable');
+        if (chip) { chip.click(); return 'reserve'; }
+        return null;
+      })()`);
+      assert.ok(pickSecondOk, '第 2 项学习应成功点选高亮牌堆或备用池方块');
+      if (pickSecondOk === 'eat' || pickSecondOk === 'reserve') {
+        await waitFor(() => learnTab.cdp.evalJs(`document.querySelectorAll('.board-block.is-target').length > 0`), 5000, 20, 'b11 second exchange');
+        await learnTab.cdp.evalJs(`document.querySelector('.board-block.is-target').click()`);
+      }
+
+      await waitFor(() => learnTab.cdp.evalJs(`document.querySelectorAll('#action-strip [data-eff-idx]').length > 0`), 5000, 20, 'b11 topdeck choices');
+      await learnTab.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
+      await waitFor(() => learnTab.cdp.evalJs(`/剩 1 步/.test(document.getElementById('phase-badge')?.textContent || '')`), 5000, 20, 'b11 action decremented');
+
+      // 弃牌堆点击弹窗查看与废弃区切换
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.querySelector('[data-pile-modal-trigger="discard"]'))`), 5000, 20, 'b11 discard slot trigger');
+      await learnTab.cdp.evalJs(`document.querySelector('[data-pile-modal-trigger="discard"]').click()`);
+      await waitFor(() => learnTab.cdp.evalJs(`document.getElementById('pile-modal')?.classList.contains('open') && document.querySelectorAll('#pile-modal .pile-modal-item').length >= 1`), 5000, 20, 'b11 pile modal open');
+      await learnTab.cdp.evalJs(`document.querySelector('#pile-modal [data-pile-tab="trash"]').click()`);
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.querySelector('#pile-modal [data-pile-tab="trash"].active'))`), 5000, 20, 'b11 pile modal trash tab');
+      await learnTab.cdp.evalJs(`document.getElementById('btn-close-pile-modal').click()`);
+      await waitFor(() => learnTab.cdp.evalJs(`!document.getElementById('pile-modal')?.classList.contains('open')`), 5000, 20, 'b11 pile modal closed');
+
+      assert.equal(learnTab.exceptions.length, 0, `octopus-fast-learning-two-steps uncaught exceptions: ${learnTab.exceptions}`);
+      summary.boundaries.push({ id: 'octopus-fast-learning-two-steps', ok: true });
+    } finally {
+      await learnTab.close();
     }
   }
 

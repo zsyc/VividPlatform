@@ -1594,6 +1594,123 @@ body[data-atmo="abyss"] {
   line-height: 1.6;
 }
 
+/* ---------- 公开弃牌堆 / 废弃区查看弹窗 ---------- */
+.board-slot-discard {
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease-tactile), box-shadow var(--dur-fast);
+}
+.board-slot-discard:hover,
+.board-slot-discard:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #fff7df, 0 0 0 4px var(--accent-gold), 0 10px 22px rgba(0, 0, 0, 0.72);
+}
+
+.pile-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: rgba(5, 16, 18, 0.82);
+  backdrop-filter: blur(6px);
+  display: none;
+  place-items: center;
+  padding: 20px;
+}
+.pile-modal-backdrop.open { display: grid; }
+.pile-modal-card {
+  width: min(860px, 94vw);
+  max-height: min(82vh, 720px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px;
+  border-radius: 14px;
+  background: linear-gradient(165deg, #16373c 0%, #0d2226 100%);
+  border: 1.5px solid rgba(230, 191, 114, 0.56);
+  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.82);
+}
+.pile-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.pile-modal-tabs {
+  display: inline-flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pile-modal-tab {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(196, 214, 158, 0.34);
+  background: rgba(10, 28, 28, 0.72);
+  color: var(--ink-secondary);
+  font: 700 13px/1.2 var(--font-display);
+  cursor: pointer;
+}
+.pile-modal-tab.active {
+  border-color: var(--accent-gold);
+  background: rgba(230, 191, 114, 0.2);
+  color: #fff3cf;
+}
+.pile-modal-sub {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+.pile-modal-grid {
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 12px;
+  padding-right: 4px;
+}
+.pile-modal-item {
+  position: relative;
+  border-radius: 10px;
+  padding: 11px 12px;
+  color: #192822;
+  background:
+    radial-gradient(circle at 18% 12%, rgba(255, 252, 240, 0.72), transparent 56%),
+    linear-gradient(162deg, var(--card-tint, #efe8d4) 0%, #dfd2b2 100%);
+  border: 1.5px solid #cbb98c;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), 0 6px 14px rgba(0, 0, 0, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pile-modal-item.cat-move  { --cat-color: var(--cat-move);  --card-tint: var(--cat-move-tint); }
+.pile-modal-item.cat-hide  { --cat-color: var(--cat-hide);  --card-tint: var(--cat-hide-tint); }
+.pile-modal-item.cat-learn { --cat-color: var(--cat-learn); --card-tint: var(--cat-learn-tint); }
+.pile-modal-item.cat-eat   { --cat-color: var(--cat-eat);   --card-tint: var(--cat-eat-tint); }
+.pile-modal-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cat-color, #365954);
+}
+.pile-modal-item-title {
+  font: 700 15px/1.2 var(--font-display);
+  color: #162620;
+}
+.pile-modal-item-body {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #2c3d35;
+}
+.pile-modal-empty {
+  grid-column: 1 / -1;
+  padding: 28px 16px;
+  text-align: center;
+  border-radius: 10px;
+  border: 1px dashed rgba(196, 214, 158, 0.32);
+  color: var(--ink-muted);
+  font-size: 13.5px;
+}
+
 /* ---------- 小屏兜底（低于 1340px 宽或 760px 高时启用纯上下滚动，严禁横向溢出） ---------- */
 @media (max-width: 1340px), (max-height: 760px) {
   html, body { height: auto; overflow-x: hidden; overflow-y: auto; }
@@ -1748,6 +1865,9 @@ body[data-atmo="abyss"] {
     <button id="privacy-confirm" class="k-btn k-btn-primary" style="padding:10px 24px;font-size:14px">我已接手，进入视角</button>
   </div>
 </div>
+
+<!-- 公开弃牌堆 / 废弃区查看弹窗 -->
+<div id="pile-modal" class="pile-modal-backdrop" role="dialog" aria-modal="true" aria-label="公开牌堆查看"></div>
 
 <script type="module" src="./table.js?v=20261208f"></script>
 </body>
