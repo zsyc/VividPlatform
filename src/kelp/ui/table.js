@@ -6,6 +6,8 @@
 import { createGame, applyCommand, getView } from '../engine/kelp-engine.js';
 import { createInteraction } from '../interaction/interaction.js';
 import { createSaveStore } from '../interaction/local-save.js';
+import { createLocalSync } from '../interaction/local-sync.js';
+import { createAiDriver, humanizeZoneId } from '../interaction/ai-driver.js';
 import { describeMove } from '../interaction/swift-routes.js';
 import { bindKeyboardActivation } from '../interaction/keyboard-activation.js';
 import { currentForNode } from '../geometry/crosswalk.js';
@@ -198,6 +200,18 @@ const $ = id => document.getElementById(id);
 // ---------- 种子与存档初始化 ----------
 const _urlParams = new URLSearchParams(location.search);
 const DEBUG_MODE = _urlParams.get('debug') === '1';
+const FAST_AI = _urlParams.get('fastAi') === '1';
+const _rawUrlMode = _urlParams.get('mode');
+const URL_MODE = _rawUrlMode === 'ai' || _rawUrlMode === 'dual' ? _rawUrlMode : null;
+const _rawUrlSeat = _urlParams.get('seat');
+const URL_SEAT = _rawUrlSeat === 'octopus' || _rawUrlSeat === 'shark' ? _rawUrlSeat : null;
+const _rawUrlDiff = _urlParams.get('ai') || _urlParams.get('difficulty');
+const URL_DIFFICULTY = ['easy', 'normal', 'hard'].includes(_rawUrlDiff) ? _rawUrlDiff : 'normal';
+const URL_ROOM = (_urlParams.get('room') || '').trim() || null;
+
+const DIFF_LABEL = { easy: '入门', normal: '标准', hard: '困难' };
+const otherRole = role => (role === 'octopus' ? 'shark' : 'octopus');
+
 let debugController = null;
 
 function parseSeed(raw) {
@@ -210,14 +224,35 @@ function parseSeed(raw) {
 let currentSeed = parseSeed(_urlParams.get('seed'));
 let saveStore = null;
 let app = null;
+let aiDriver = null;
+let localSync = null;
+let aiRunToken = 0;
+let aiPumpActive = false;
+
+const session = {
+  mode: null,
+  difficulty: URL_DIFFICULTY,
+  room: URL_ROOM,
+  peerBlockedUrl: null,
+};
 
 const ui = {
-  seat: _urlParams.get('seat') === 'shark' ? 'shark' : 'octopus',
+  seat: URL_SEAT || 'octopus',
   boardAtmo: _urlParams.get('atmo') || 'vibrant',
   reduceMotion: false,
   oppMarketExpanded: false,
   duelOpen: false,
   pileModal: null,
+  modeModalOpen: false,
+  modalAiSeat: URL_SEAT || 'octopus',
+  modalAiDiff: URL_DIFFICULTY,
+  modalDualSeat: URL_SEAT || 'octopus',
+  lockedSaveReason: null,
+  aiBusy: false,
+  aiHighlightZones: new Set(),
+  aiHighlightSpaces: new Set(),
+  setupRevealMask: null,
+  setupOrderMap: null,
   selectedDieId: null,
   hoveredMoveTarget: null,
   routePickerDestNodeId: null,
@@ -245,26 +280,296 @@ function cacheCardsFromOctopusView(oct) {
   }
 }
 
-function initGame(seed, forceFresh = false) {
+function clearAiVisuals() {
+  ui.aiBusy = false;
+  ui.aiHighlightZones = new Set();
+  ui.aiHighlightSpaces = new Set();
+  ui.setupRevealMask = null;
+  ui.setupOrderMap = null;
+}
+
+function teardownSession() {
+  aiRunToken += 1;
+  aiPumpActive = false;
+  clearAiVisuals();
+  cancelDicePhysics();
+  aiDriver = null;
+  if (localSync) {
+    try { localSync.destroy(); } catch (_) {}
+    localSync = null;
+  }
+}
+
+function waitMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function getAiTimings() {
+  if (FAST_AI || ui.reduceMotion) {
+    return { preStepMs: 12, stepHoldMs: 20, setupTileMs: 16 };
+  }
+  return { preStepMs: 160, stepHoldMs: 460, setupTileMs: 180 };
+}
+
+function scheduleAiPump() {
+  if (DEBUG_MODE || session.mode !== 'ai' || !aiDriver || ui.modeModalOpen || aiPumpActive) return;
+  const scheduledToken = aiRunToken;
+  setTimeout(() => {
+    if (scheduledToken === aiRunToken) {
+      pumpAiQueue();
+    }
+  }, 0);
+}
+
+async function pumpAiQueue() {
+  if (aiPumpActive || DEBUG_MODE || session.mode !== 'ai' || !aiDriver || ui.modeModalOpen) return;
+  const token = aiRunToken;
+  aiPumpActive = true;
+  let stepped = false;
+
+  try {
+    while (token === aiRunToken && session.mode === 'ai' && aiDriver && !ui.modeModalOpen) {
+      const aiRole = aiDriver.getAiRole();
+      const snap = app.snapshot();
+      const aiView = getView(snap, aiRole);
+      if (!aiDriver.isAiTurn(aiView)) break;
+
+      stepped = true;
+      ui.aiBusy = true;
+      ui.selectedDieId = null;
+      ui.hoveredMoveTarget = null;
+      ui.routePickerDestNodeId = null;
+      ui.draft = null;
+      ui.multiPick = [];
+      ui.pendingCardSkillId = null;
+      renderActionStrip();
+
+      const timings = getAiTimings();
+      await waitMs(timings.preStepMs);
+      if (token !== aiRunToken || session.mode !== 'ai' || !aiDriver) return;
+
+      const latestSnap = app.snapshot();
+      const latestAiView = getView(latestSnap, aiRole);
+      if (!aiDriver.isAiTurn(latestAiView)) break;
+
+      const stepOut = aiDriver.step({
+        aiView: latestAiView,
+        apply(cmd) {
+          const res = applyCommand(latestSnap, cmd);
+          app = createInteraction(res.state, ui.seat);
+          try {
+            cacheCardsFromOctopusView(getView(res.state, 'octopus').octopus);
+          } catch (_) {}
+          return {
+            events: res.events,
+            nextAiView: getView(res.state, aiRole),
+          };
+        },
+      });
+      if (!stepOut) break;
+
+      persistNow();
+      const seq = stepOut.summary.setupSequence || [];
+      if (stepOut.command.type === 'SETUP_AUTO_PLACE_BLOCKS' && seq.length > 1) {
+        ui.setupRevealMask = new Set();
+        ui.setupOrderMap = new Map();
+        ui.aiHighlightSpaces = new Set();
+        for (let i = 0; i < seq.length; i += 1) {
+          if (token !== aiRunToken) return;
+          const zId = seq[i];
+          ui.setupRevealMask.add(zId);
+          ui.setupOrderMap.set(zId, i + 1);
+          ui.aiHighlightZones = new Set([zId]);
+          ui.toast = `鲨鱼 AI 按序盲摆第 ${i + 1}/${seq.length} 枚方块：${humanizeZoneId(zId)}`;
+          renderAll();
+          const rectKey = ZONE_BLOCK_NODE[zId];
+          if (rectKey && BOARD_RECTS[rectKey]) spawnRipple(BOARD_RECTS[rectKey], ui.seat);
+          await waitMs(timings.setupTileMs);
+        }
+        if (token !== aiRunToken) return;
+        ui.toast = `鲨鱼 AI 已按序完成 ${seq.length} 枚方块盲摆`;
+        await waitMs(timings.stepHoldMs);
+        if (token !== aiRunToken) return;
+        ui.setupRevealMask = null;
+        ui.setupOrderMap = null;
+      } else {
+        ui.toast = stepOut.summary.announcement || ui.toast;
+        ui.aiHighlightZones = new Set(stepOut.summary.highlightZones || []);
+        ui.aiHighlightSpaces = new Set(stepOut.summary.highlightSpaces || []);
+        if (stepOut.summary.rollAnim) ui.rollPendingAnim = true;
+
+        const after = app.view().game;
+        if (after.confrontation?.active && after.decisionRoles?.includes(ui.seat) && !after.confrontation.selfChoice) {
+          ui.duelOpen = true;
+        } else if (!after.confrontation?.active) {
+          ui.duelOpen = false;
+        }
+
+        renderAll();
+        for (const zId of ui.aiHighlightZones) {
+          const rectKey = ZONE_BLOCK_NODE[zId];
+          if (rectKey && BOARD_RECTS[rectKey]) spawnRipple(BOARD_RECTS[rectKey], ui.seat);
+        }
+        for (const sId of ui.aiHighlightSpaces) {
+          const rectKey = SPACE_NODE[sId];
+          if (rectKey && BOARD_RECTS[rectKey]) spawnRipple(BOARD_RECTS[rectKey], ui.seat);
+        }
+        await waitMs(timings.stepHoldMs);
+      }
+    }
+  } catch (err) {
+    if (token === aiRunToken) {
+      ui.toast = err?.message || String(err);
+    }
+  } finally {
+    aiPumpActive = false;
+    if (token === aiRunToken) {
+      clearAiVisuals();
+      if (app) {
+        const after = app.view().game;
+        if (after.confrontation?.active && after.decisionRoles?.includes(ui.seat) && !after.confrontation.selfChoice) {
+          ui.duelOpen = true;
+        } else if (!after.confrontation?.active) {
+          ui.duelOpen = false;
+        }
+      }
+      if (stepped || typeof renderAll === 'function') {
+        try { renderAll(); } catch (_) {}
+      }
+    }
+  }
+}
+
+function initGame(seed, opts = {}) {
+  const optObj = typeof opts === 'boolean' ? { forceFresh: opts } : (opts || {});
+  const forceFresh = Boolean(optObj.forceFresh);
+
+  teardownSession();
   currentSeed = seed;
   cardMetaCache.clear();
   try {
     cacheCardsFromOctopusView(getView(createGame(seed), 'octopus').octopus);
   } catch (_) {}
-  saveStore = DEBUG_MODE ? null : createSaveStore(window.localStorage, seed);
-  let loaded = null;
-  if (!DEBUG_MODE && !forceFresh && saveStore) {
-    try { loaded = saveStore.load(); } catch (err) { ui.toast = `存档校验失败，已使用全新开局：${err.message}`; }
-  }
-  if (loaded) {
-    app = createInteraction(loaded.state, loaded.role);
-    ui.seat = _urlParams.get('seat') || loaded.role;
-  } else {
+
+  if (DEBUG_MODE) {
+    saveStore = null;
+    session.mode = 'debug';
+    session.difficulty = 'normal';
+    session.room = null;
+    session.peerBlockedUrl = null;
+    ui.modeModalOpen = false;
+    ui.lockedSaveReason = null;
     const initial = createGame(seed);
-    const startRole = _urlParams.get('seat') === 'shark' ? 'shark' : 'octopus';
+    const startRole = optObj.seat || URL_SEAT || 'octopus';
     app = createInteraction(initial, startRole);
     ui.seat = startRole;
+    resetTransientUi();
+    return;
   }
+
+  saveStore = createSaveStore(window.localStorage, seed);
+  ui.lockedSaveReason = null;
+  let loaded = null;
+  try {
+    loaded = saveStore.load();
+  } catch (err) {
+    ui.lockedSaveReason = err?.message || '检测到旧版或损坏存档，原数据已锁定保护';
+  }
+
+  const reqMode = optObj.mode ?? null;
+  if (reqMode === 'dual' || (!reqMode && !optObj.openModal && URL_MODE === 'dual')) {
+    const seat = optObj.seat || URL_SEAT || 'octopus';
+    const room = optObj.room || URL_ROOM || `kelp-local-s${seed}`;
+    session.mode = 'dual';
+    session.difficulty = null;
+    session.room = room;
+    session.peerBlockedUrl = null;
+    ui.seat = seat;
+    ui.modeModalOpen = false;
+    app = createInteraction(createGame(seed), seat);
+    resetTransientUi();
+    localSync = createLocalSync({
+      room,
+      base: { kind: 'seed', seed },
+      onSync: (ev) => replaceStateFromRemote(ev.state, { reason: 'remote', rev: ev.rev, room }),
+      onRejected: (err) => {
+        ui.toast = `双屏同步已拦截异常报文：${err?.message || ''}`;
+        try { renderActionStrip(); } catch (_) {}
+      },
+    });
+    localSync.start();
+    if (!ui.toast) {
+      ui.toast = `本地双屏已连接（我方：${seat === 'octopus' ? '章鱼' : '鲨鱼'}，仅限同浏览器普通窗口互通）`;
+    }
+    return;
+  }
+
+  const explicitSeat = optObj.seat || URL_SEAT;
+  const urlDiffParam = _urlParams.get('ai') || _urlParams.get('difficulty');
+  const explicitDiff = optObj.difficulty || (urlDiffParam && ['easy', 'normal', 'hard'].includes(urlDiffParam) ? urlDiffParam : null);
+  const canResumeLoaded = Boolean(
+    !forceFresh
+    && !optObj.openModal
+    && !saveStore.isLocked()
+    && loaded
+    && loaded.mode === 'ai'
+    && (!reqMode || reqMode === 'ai')
+    && (!URL_MODE || URL_MODE === 'ai')
+    && (!explicitSeat || explicitSeat === loaded.seat)
+    && (!explicitDiff || explicitDiff === loaded.difficulty)
+  );
+
+  if (canResumeLoaded) {
+    session.mode = 'ai';
+    session.difficulty = loaded.difficulty || 'normal';
+    session.room = null;
+    session.peerBlockedUrl = null;
+    ui.seat = loaded.seat;
+    ui.modeModalOpen = false;
+    app = createInteraction(loaded.state, loaded.seat);
+    resetTransientUi();
+    aiDriver = createAiDriver({
+      aiRole: otherRole(ui.seat),
+      difficulty: session.difficulty,
+      baseSeed: seed,
+      rngState: loaded.aiRngState,
+      memory: loaded.aiMemory,
+    });
+    aiDriver.observeState(getView(loaded.state, otherRole(ui.seat)));
+    ui.toast = `已恢复人机对战存档（我方${ui.seat === 'octopus' ? '章鱼' : '鲨鱼'} · ${DIFF_LABEL[session.difficulty] || '标准'}AI）`;
+    scheduleAiPump();
+    return;
+  }
+
+  const startAiMode = !optObj.openModal && (reqMode === 'ai' || (!reqMode && URL_MODE === 'ai'));
+  if (startAiMode) {
+    const seat = explicitSeat || 'octopus';
+    const difficulty = explicitDiff || 'normal';
+    session.mode = 'ai';
+    session.difficulty = difficulty;
+    session.room = null;
+    session.peerBlockedUrl = null;
+    ui.seat = seat;
+    ui.modeModalOpen = false;
+    app = createInteraction(createGame(seed), seat);
+    resetTransientUi();
+    aiDriver = createAiDriver({
+      aiRole: otherRole(seat),
+      difficulty,
+      baseSeed: seed,
+    });
+    persistNow();
+    scheduleAiPump();
+    return;
+  }
+
+  session.mode = null;
+  session.difficulty = explicitDiff || 'normal';
+  session.room = null;
+  session.peerBlockedUrl = null;
+  ui.seat = explicitSeat || 'octopus';
+  ui.modeModalOpen = true;
+  app = createInteraction(createGame(seed), ui.seat);
   resetTransientUi();
 }
 
@@ -279,16 +584,23 @@ function resetTransientUi() {
 }
 
 function persistNow() {
-  if (DEBUG_MODE || !saveStore) return;
+  if (DEBUG_MODE || !saveStore || session.mode !== 'ai' || ui.modeModalOpen || saveStore.isLocked()) return;
   try {
-    saveStore.save(app.snapshot(), ui.seat);
+    const aiMeta = aiDriver ? aiDriver.getSerializableState() : {};
+    saveStore.save(app.snapshot(), ui.seat, {
+      mode: 'ai',
+      seat: ui.seat,
+      difficulty: session.difficulty || 'normal',
+      ...aiMeta,
+    });
   } catch (_) {
     // 若存档槽位被锁定（例如旧档或跨标签修改），不静默覆盖，仅保留内存对局。
   }
 }
 
-function replaceStateFromDebug(nextState, meta = {}) {
+function replaceStateFromRemote(nextState, meta = {}) {
   cancelDicePhysics();
+  if (meta.room) session.room = meta.room;
   if (Number.isInteger(nextState?.seed)) currentSeed = nextState.seed;
   try {
     cacheCardsFromOctopusView(getView(nextState, 'octopus').octopus);
@@ -302,34 +614,81 @@ function replaceStateFromDebug(nextState, meta = {}) {
     ui.duelOpen = false;
   }
   if (meta.reason === 'remote') {
-    ui.toast = `已同步对端操作 (rev ${meta.rev ?? 0})`;
+    ui.toast = DEBUG_MODE
+      ? `已同步对端操作 (rev ${meta.rev ?? 0})`
+      : '已同步对方窗口最新操作';
   }
   renderAll();
 }
 
-function notifyDebugCommitted() {
-  if (!debugController?.isActive()) return;
+function replaceStateFromDebug(nextState, meta = {}) {
+  replaceStateFromRemote(nextState, meta);
+}
+
+function notifyCommittedPeers() {
   const committedCmd = app.snapshot().history?.at(-1)?.command;
-  if (committedCmd) debugController.onLocalCommand(committedCmd);
+  if (!committedCmd) return;
+  if (debugController?.isActive()) {
+    debugController.onLocalCommand(committedCmd);
+  }
+  if (session.mode === 'dual' && localSync) {
+    const syncRes = localSync.commitCommand(committedCmd);
+    if (syncRes?.ok === false) {
+      ui.toast = syncRes.error?.message || '双屏同步提交失败';
+    }
+  }
+}
+
+function peerUrlFor(targetRole) {
+  const url = new URL(location.href);
+  url.searchParams.delete('debug');
+  url.searchParams.set('mode', 'dual');
+  url.searchParams.set('seat', targetRole);
+  url.searchParams.set('seed', String(currentSeed));
+  url.searchParams.set('room', session.room || `kelp-local-s${currentSeed}`);
+  return url.toString();
+}
+
+function openPeerWindow(targetRole = otherRole(ui.seat)) {
+  const peerUrl = peerUrlFor(targetRole);
+  let win = null;
+  try {
+    win = window.open(peerUrl, `kelp-peer-${session.room || currentSeed}-${targetRole}`, 'noopener');
+  } catch (_) {
+    win = null;
+  }
+  if (!win) {
+    session.peerBlockedUrl = peerUrl;
+    ui.toast = '浏览器拦截了新窗口，请在提示栏点击链接打开对手窗口（需同一浏览器的普通窗口）。';
+  } else {
+    session.peerBlockedUrl = null;
+    try { win.focus?.(); } catch (_) {}
+  }
+  renderAll();
+  return win;
 }
 
 function runCommand(cmd, opts = {}) {
+  if (ui.aiBusy || ui.modeModalOpen) return null;
   try {
     const res = app.execute(cmd);
     const msgs = res.events.map(e => e.message).filter(Boolean);
     ui.toast = msgs.length ? msgs[msgs.length - 1] : '操作已完成。';
     if (opts.rollAnim) ui.rollPendingAnim = true;
     resetTransientUi();
+    if (session.mode === 'ai' && aiDriver) {
+      aiDriver.observeState(getView(app.snapshot(), aiDriver.getAiRole()));
+    }
     persistNow();
-    notifyDebugCommitted();
+    notifyCommittedPeers();
     const after = app.view().game;
-    // 对峙激活时默认在桌面右下或提示进入对峙舞台；若本方刚切换阶段，给出友好提示
     if (after.confrontation?.active && !after.confrontation.selfChoice) {
       ui.duelOpen = true;
     } else if (!after.confrontation?.active) {
       ui.duelOpen = false;
     }
     renderAll();
+    if (session.mode === 'ai' && aiDriver) scheduleAiPump();
     return res;
   } catch (err) {
     ui.toast = err.message || String(err);
@@ -339,15 +698,26 @@ function runCommand(cmd, opts = {}) {
 }
 
 function commitAppSelection(opts = {}) {
+  if (ui.aiBusy || ui.modeModalOpen) return null;
   try {
     const res = app.confirm();
     const msgs = res.events.map(e => e.message).filter(Boolean);
     ui.toast = msgs.length ? msgs[msgs.length - 1] : '操作已确认。';
     if (opts.rollAnim) ui.rollPendingAnim = true;
     resetTransientUi();
+    if (session.mode === 'ai' && aiDriver) {
+      aiDriver.observeState(getView(app.snapshot(), aiDriver.getAiRole()));
+    }
     persistNow();
-    notifyDebugCommitted();
+    notifyCommittedPeers();
+    const after = app.view().game;
+    if (after.confrontation?.active && !after.confrontation.selfChoice) {
+      ui.duelOpen = true;
+    } else if (!after.confrontation?.active) {
+      ui.duelOpen = false;
+    }
     renderAll();
+    if (session.mode === 'ai' && aiDriver) scheduleAiPump();
     return res;
   } catch (err) {
     ui.toast = err.message || String(err);
@@ -356,12 +726,13 @@ function commitAppSelection(opts = {}) {
   }
 }
 
-function switchSeat(nextSeat, fromVeil = false) {
+function switchSeat(nextSeat) {
+  if (!DEBUG_MODE) return;
   cancelDicePhysics();
   app.setRole(nextSeat);
   ui.seat = nextSeat;
   resetTransientUi();
-  if (fromVeil) ui.toast = `已切换至${nextSeat === 'octopus' ? '章鱼' : '鲨鱼'}视角。`;
+  ui.toast = `调试视图切换至${nextSeat === 'octopus' ? '章鱼' : '鲨鱼'}视角。`;
   renderAll();
   debugController?.refresh?.();
 }
@@ -490,7 +861,35 @@ function renderHud(iv) {
     </span>
   `;
 
-  document.querySelectorAll('[data-seat-btn]').forEach(b => b.classList.toggle('active', b.dataset.seatBtn === ui.seat));
+  const modeBadge = $('mode-badge');
+  const openPeerBtn = $('btn-open-peer');
+  const modeSwitchBtn = $('btn-mode-switch');
+  if (DEBUG_MODE) {
+    if (modeBadge) modeBadge.hidden = true;
+    if (openPeerBtn) openPeerBtn.hidden = true;
+    if (modeSwitchBtn) modeSwitchBtn.hidden = true;
+  } else {
+    if (modeSwitchBtn) modeSwitchBtn.hidden = false;
+    if (session.mode === 'ai') {
+      if (modeBadge) {
+        modeBadge.hidden = false;
+        modeBadge.textContent = `人机 · 执${ui.seat === 'octopus' ? '章鱼' : '鲨鱼'} · ${DIFF_LABEL[session.difficulty] || '标准'}`;
+      }
+      if (openPeerBtn) openPeerBtn.hidden = true;
+    } else if (session.mode === 'dual') {
+      if (modeBadge) {
+        modeBadge.hidden = false;
+        modeBadge.textContent = `双屏 · 执${ui.seat === 'octopus' ? '章鱼' : '鲨鱼'}`;
+      }
+      if (openPeerBtn) {
+        openPeerBtn.hidden = false;
+        openPeerBtn.textContent = `打开${otherRole(ui.seat) === 'octopus' ? '章鱼' : '鲨鱼'}窗`;
+      }
+    } else {
+      if (modeBadge) modeBadge.hidden = true;
+      if (openPeerBtn) openPeerBtn.hidden = true;
+    }
+  }
 }
 
 // ---------- 渲染：左栏实物版图与叠加层 ----------
@@ -661,14 +1060,24 @@ function renderBoard(iv) {
   for (const zone of g.board.zones) {
     const nodeLabel = ZONE_BLOCK_NODE[zone.id];
     const r = BOARD_RECTS[nodeLabel];
-    const b = zone.block;
+    const hiddenBySetupSeq = Boolean(ui.setupRevealMask && zone.block && !ui.setupRevealMask.has(zone.id));
+    const b = hiddenBySetupSeq ? null : zone.block;
     const hl = zoneHighlight.get(zone.id) || null;
-    if (!r || (!b && !hl)) continue;
+    if (!r || (!b && !hl && !hiddenBySetupSeq)) continue;
+    if (hiddenBySetupSeq) {
+      const pendingSlot = document.createElement('div');
+      pendingSlot.dataset.zoneId = zone.id;
+      pendingSlot.className = 'b-pt b-box wood-block board-block is-empty-setup-slot';
+      pendingSlot.style.cssText = posStyle(r, seat, r.w, r.h);
+      pendingSlot.innerHTML = `<div class="wood-block-inner"><div class="wood-face front" style="background:rgba(16,44,48,0.62);border:1.5px dashed rgba(247,220,148,0.45);color:rgba(255,245,207,0.72)">待摆</div></div>`;
+      overlay.appendChild(pendingSlot);
+      continue;
+    }
     if (!b && hl) {
       const isSetupSlot = hl.emptyMode === 'setup';
       const slot = document.createElement('div');
       slot.dataset.zoneId = zone.id;
-      slot.className = `b-pt b-box wood-block board-block is-target ${isSetupSlot ? 'is-empty-setup-slot' : 'is-empty-shuffle-slot'}`;
+      slot.className = `b-pt b-box wood-block board-block is-target ${isSetupSlot ? 'is-empty-setup-slot' : 'is-empty-shuffle-slot'} ${ui.aiHighlightZones.has(zone.id) ? 'ai-pulse' : ''}`;
       slot.style.cssText = posStyle(r, seat, r.w, r.h);
       slot.setAttribute('role', 'button');
       slot.setAttribute('tabindex', '0');
@@ -685,6 +1094,8 @@ function renderBoard(iv) {
     const isRevealed = b.visibility === 'revealed';
     const identity = b.type || 'hidden';
     const meta = ZONE_META[zone.id] || { where: zone.name, valueText: zone.valueText };
+    const isAiPulseZone = ui.aiHighlightZones.has(zone.id);
+    const setupOrder = ui.setupOrderMap?.get(zone.id);
 
     const el = document.createElement('div');
     el.dataset.zoneId = zone.id;
@@ -698,6 +1109,7 @@ function renderBoard(iv) {
       hl?.kind === 'picked' ? 'is-picked' : '',
       hl?.kind === 'swap-first' ? 'is-swap-first' : '',
       hl?.kind === 'swap-cand' ? 'is-swap-candidate' : '',
+      isAiPulseZone ? 'ai-pulse' : '',
     ].filter(Boolean).join(' ');
     el.style.cssText = posStyle(r, seat, r.w, r.h);
     el.setAttribute('role', 'button');
@@ -711,6 +1123,7 @@ function renderBoard(iv) {
         <div class="wood-face front">${isRevealed ? `<span>${shortName}</span>` : glyph}</div>
         <div class="wood-face back">●</div>
       </div>
+      ${setupOrder ? `<span class="setup-order-badge" aria-label="第 ${setupOrder} 枚盲摆方块">${setupOrder}</span>` : ''}
     `;
     const activate = () => onZoneBlockClick(iv, zone, hl);
     el.addEventListener('click', activate);
@@ -803,8 +1216,9 @@ function renderBoard(iv) {
     const mts = moveTargetsBySpace.get(space.id) || [];
     const sCmd = spaceCmdMap.get(space.id) || null;
     const isPickedMulti = ui.multiPick.includes(space.id);
+    const isAiPulseSpace = ui.aiHighlightSpaces.has(space.id);
 
-    if (space.value === null && !pCmd && !mts.length && !sCmd) continue;
+    if (space.value === null && !pCmd && !mts.length && !sCmd && !isAiPulseSpace) continue;
 
     // 玩家明确从骰盘点选蓝色水流骰后，空位点击与高亮优先执行 PLACE_CURRENT，避免被移动终点吞没
     const showPlaceInvite = Boolean(pCmd);
@@ -821,10 +1235,11 @@ function renderBoard(iv) {
       showPlaceInvite ? 'empty-invite' : '',
       sCmd ? 'move-dest' : '',
       isPickedMulti ? 'is-picked' : '',
+      isAiPulseSpace ? 'ai-pulse' : '',
     ].filter(Boolean).join(' ');
     sp.style.cssText = posStyle(r, seat, 118, 118);
-    sp.style.width = (showMoveDest || sCmd) ? '38px' : '32px';
-    sp.style.height = (showMoveDest || sCmd) ? '38px' : '32px';
+    sp.style.width = (showMoveDest || sCmd || isAiPulseSpace) ? '38px' : '32px';
+    sp.style.height = (showMoveDest || sCmd || isAiPulseSpace) ? '38px' : '32px';
     sp.setAttribute('tabindex', (showMoveDest || showPlaceInvite || sCmd) ? '0' : '-1');
 
     if (space.value !== null) {
@@ -904,6 +1319,7 @@ function collectSpaceCommands(g) {
 }
 
 function onSpaceCommandClick(g, spaceId, cmd) {
+  if (ui.aiBusy || ui.modeModalOpen) return;
   if (cmd.type === 'RESOLVE_TRAP' && cmd.requires?.kind === 'discard-2-currents') {
     const idx = ui.multiPick.indexOf(spaceId);
     if (idx >= 0) ui.multiPick.splice(idx, 1);
@@ -1036,6 +1452,7 @@ function collectZoneHighlights(iv) {
 }
 
 function onZoneBlockClick(iv, zone, hl) {
+  if (ui.aiBusy || ui.modeModalOpen) return;
   if (!hl) return;
   const g = iv.game;
   const sel = iv.selection;
@@ -1275,6 +1692,7 @@ function buildOctMarketCards(container, iv, activeLearnGains) {
       `;
       if (gainCand) {
         const pick = () => {
+          if (ui.aiBusy || ui.modeModalOpen) return;
           if (key === 'eat') {
             ui.draft.pendingGain = { kind: 'card', pile: 'eat', physicalId: gainCand.physicalId };
             ui.toast = `已选「${top.name}」：请点击左侧版图任意发光方块将其替换回备用池。`;
@@ -1458,6 +1876,7 @@ function renderMarketsAndStatus(iv) {
       });
       if (isReady) {
         const activate = () => {
+          if (ui.aiBusy || ui.modeModalOpen) return;
           if (cardCmds.length === 1 && swiftMoves.length === 0) {
             runCommand(cardCmds[0], { rollAnim: ['SHARK_HUNGRY', 'SHARK_RELENTLESS'].includes(cardCmds[0].type) });
           } else {
@@ -1515,6 +1934,7 @@ function renderMarketsAndStatus(iv) {
       const gainCand = blk ? activeLearnGains.find(x => x.kind === 'block' && x.blockId === blk.blockId) : null;
       if (!gainCand) return;
       chip.addEventListener('click', () => {
+        if (ui.aiBusy || ui.modeModalOpen) return;
         ui.draft.pendingGain = { kind: 'block', blockId: blk.blockId };
         ui.toast = `已选备用「${blk.label}」：请点击左侧版图上任意发光的非章鱼/非食物方块将其替换出场。`;
         renderAll();
@@ -1562,6 +1982,7 @@ function activeLearnGainList(iv) {
 }
 
 function onFoodEffectClick(iv, food) {
+  if (ui.aiBusy || ui.modeModalOpen) return;
   const g = iv.game;
   const snailCmds = g.legalCommands.filter(c => c.type === 'START_SNAIL_SEARCH');
   if (food === 'sea-snail' && snailCmds.length) {
@@ -1605,9 +2026,9 @@ function renderActionStrip(ivArg) {
     return;
   }
 
-  // 2. 当前玩家与引擎待决策方不一致（热座交替提示 / 双窗调试等待）
-  if (g.decisionRoles?.length && !g.decisionRoles.includes(ui.seat)) {
-    const targetRole = g.decisionRoles[0];
+  // 2. AI 演出队列锁定或待决策方为 AI / 另一窗口
+  if (ui.aiBusy || (g.decisionRoles?.length && !g.decisionRoles.includes(ui.seat))) {
+    const targetRole = g.decisionRoles?.[0] || otherRole(ui.seat);
     const targetLabel = targetRole === 'octopus' ? '章鱼玩家' : '鲨鱼玩家';
     strip.className = 'action-strip pending';
     if (debugController?.isActive()) {
@@ -1628,21 +2049,36 @@ function renderActionStrip(ivArg) {
       $('btn-direct-seat').addEventListener('click', () => switchSeat(targetRole));
       return;
     }
+
+    if (session.mode === 'ai') {
+      const aiLabel = otherRole(ui.seat) === 'octopus' ? '章鱼 AI' : '鲨鱼 AI';
+      strip.innerHTML = `
+        <div class="guide-body">
+          <div class="guide-head">
+            <span class="action-badge">AI 行动中</span>
+            <span class="guide-title">${aiLabel}正在执行操作（${esc(PHASE_LABEL[g.phase] || g.phase)}）</span>
+          </div>
+          <div class="guide-detail">${ui.toast ? esc(humanizeUiText(ui.toast, g)) : `${aiLabel}正在逐项行动并在左侧版图高亮展示目标区域。`}</div>
+        </div>
+      `;
+      return;
+    }
+
+    const revNum = localSync ? localSync.getSnapshot().rev : 0;
     strip.innerHTML = `
       <div class="guide-body">
         <div class="guide-head">
-          <span class="action-badge">等待交接</span>
-          <span class="guide-title">当前轮到「${targetLabel}」操作（${esc(PHASE_LABEL[g.phase] || g.phase)}）</span>
+          <span class="action-badge">双屏同步等待</span>
+          <span class="guide-title">等待另一个窗口中的「${targetLabel}」操作（${esc(PHASE_LABEL[g.phase] || g.phase)}）</span>
         </div>
-        <div class="guide-detail">${ui.toast ? esc(humanizeUiText(ui.toast, g)) : `点击右侧按钮即可通过隐私遮罩交接并切换至${targetLabel}视角。`}</div>
+        <div class="guide-detail">${ui.toast ? esc(humanizeUiText(ui.toast, g)) : `已同步 ${revNum} 步 · 请在同一浏览器的普通窗口中由对侧玩家操作（不同浏览器或无痕窗口无法互通）。`}</div>
+        ${session.peerBlockedUrl ? `<div class="guide-detail">若弹窗被拦截：<a id="peer-strip-fallback" href="${esc(session.peerBlockedUrl)}" target="_blank" rel="noopener" style="color:#9de0c2;text-decoration:underline">点击打开${targetLabel}窗口</a></div>` : ''}
       </div>
       <div class="action-btns">
-        <button id="btn-handover-now" class="k-btn k-btn-primary">交接至${targetLabel}</button>
-        <button id="btn-direct-seat" class="k-btn">直接切换</button>
+        <button id="btn-open-peer-strip" class="k-btn k-btn-primary">打开${targetLabel}窗口</button>
       </div>
     `;
-    $('btn-handover-now').addEventListener('click', () => openPrivacyVeil(targetRole));
-    $('btn-direct-seat').addEventListener('click', () => switchSeat(targetRole));
+    $('btn-open-peer-strip').addEventListener('click', () => openPeerWindow(targetRole));
     return;
   }
 
@@ -2416,6 +2852,7 @@ function renderCockpit(iv) {
       `;
 
       const playCard = () => {
+        if (ui.aiBusy || ui.modeModalOpen) return;
         if (!pCmd) {
           ui.toast = `「${card.name}」当前不可打出（可点击右下角「弃置」按钮弃牌）。`;
           renderActionStrip();
@@ -2453,6 +2890,7 @@ function renderCockpit(iv) {
       if (discBtn && dCmd) {
         discBtn.addEventListener('click', e => {
           e.stopPropagation();
+          if (ui.aiBusy || ui.modeModalOpen) return;
           app.cancel();
           if (dCmd.hideCandidates?.length) {
             ui.draft = { kind: 'discard-hide', cardName: card.name, template: dCmd, candidates: dCmd.hideCandidates };
@@ -2541,7 +2979,7 @@ function renderCockpit(iv) {
         <span class="resin-die-label">${die.fromVigilant ? '警觉 · ' : ''}${DIE_LABEL[die.color]} · ${isPreRoll ? '待掷' : `${die.value} 点`}</span>
       `;
       const pickDie = () => {
-        if (isPreRoll) return;
+        if (ui.aiBusy || ui.modeModalOpen || isPreRoll) return;
         ui.pendingCardSkillId = null;
         ui.selectedDieId = selected ? null : die.id;
         renderAll();
@@ -2648,7 +3086,7 @@ function renderDuel(ivArg) {
       <div>
         ${last
           ? `<strong>上次对峙结果：</strong>章鱼出「${COLOR_LABEL[last.octopusColor] || last.octopusColor}」 vs 鲨鱼出「${COLOR_LABEL[last.sharkColor] || last.sharkColor}」 → <b>${last.countered ? '反制成功（章鱼未生效）' : '反制失败（章鱼生存策略生效）'}</b>`
-          : (conf?.selfChoice ? (debugController?.isActive() ? `已暗选「${COLOR_LABEL[conf.selfChoice]}」，等待对侧标签页选择。` : `已暗选「${COLOR_LABEL[conf.selfChoice]}」，请交接给对方继续选择。`) : '点击上方任意一张对峙牌进行秘密选择。')}
+          : (conf?.selfChoice ? (debugController?.isActive() ? `已暗选「${COLOR_LABEL[conf.selfChoice]}」，等待对侧标签页选择。` : `已暗选「${COLOR_LABEL[conf.selfChoice]}」，等待对手暗选对峙牌。`) : '点击上方任意一张对峙牌进行秘密选择。')}
       </div>
     </div>
   `;
@@ -2728,6 +3166,145 @@ function renderPileModal(ivArg) {
   });
 }
 
+function renderModeModal() {
+  const modal = $('mode-modal');
+  if (!modal) return;
+  if (DEBUG_MODE || !ui.modeModalOpen) {
+    modal.classList.remove('open');
+    modal.innerHTML = '';
+    return;
+  }
+  const peerRole = otherRole(ui.modalDualSeat);
+  const peerLabel = peerRole === 'octopus' ? '章鱼玩家' : '鲨鱼玩家';
+  modal.classList.add('open');
+  modal.innerHTML = `
+    <div class="mode-modal-card">
+      <div class="mode-modal-head">
+        <div>
+          <p style="font-size:11.5px;letter-spacing:.16em;color:var(--accent-gold);margin:0 0 6px">藻影追猎 · 对战模式入口</p>
+          <h2 class="mode-modal-title">选择本局对战方式</h2>
+          <p class="mode-modal-sub">支持单人人机（3 档强度电脑对手）与同机浏览器双窗口实时对战。已全面取消单屏遮罩热座切换，保护各自秘密信息。</p>
+        </div>
+        ${session.mode ? `<button id="btn-mode-cancel" type="button" class="k-btn">返回当前对局</button>` : ''}
+      </div>
+
+      ${ui.lockedSaveReason ? `
+        <div class="legacy-save-alert" id="legacy-save-alert">
+          <div>
+            <strong>检测到旧版或受保护存档（已锁定防误删）：</strong>
+            <span>${esc(ui.lockedSaveReason)}</span>
+          </div>
+          <button id="btn-clear-locked-save" type="button" class="k-btn">清除旧档</button>
+        </div>
+      ` : ''}
+
+      <div class="mode-grid">
+        <section class="mode-panel" aria-label="单人人机对战">
+          <h3>单人人机对战</h3>
+          <p>与内建搜索推理 AI 对战，过程分步播报并高亮版图目标区域，支持中途刷新断点续玩。</p>
+          <div>
+            <div class="mode-option-label">我方阵营</div>
+            <div class="mode-option-row">
+              <button type="button" class="mode-chip ${ui.modalAiSeat === 'octopus' ? 'active' : ''}" data-modal-ai-seat="octopus">执章鱼（先手布巢）</button>
+              <button type="button" class="mode-chip ${ui.modalAiSeat === 'shark' ? 'active' : ''}" data-modal-ai-seat="shark">执鲨鱼（盲摆猎手）</button>
+            </div>
+          </div>
+          <div>
+            <div class="mode-option-label">AI 对手难度</div>
+            <div class="mode-option-row">
+              <button type="button" class="mode-chip ${ui.modalAiDiff === 'easy' ? 'active' : ''}" data-modal-ai-diff="easy">入门</button>
+              <button type="button" class="mode-chip ${ui.modalAiDiff === 'normal' ? 'active' : ''}" data-modal-ai-diff="normal">标准</button>
+              <button type="button" class="mode-chip ${ui.modalAiDiff === 'hard' ? 'active' : ''}" data-modal-ai-diff="hard">困难</button>
+            </div>
+          </div>
+          <div class="mode-panel-actions">
+            <button id="btn-start-ai" type="button" class="k-btn k-btn-primary">开始人机对战</button>
+          </div>
+        </section>
+
+        <section class="mode-panel" aria-label="本地双屏对战">
+          <h3>本地双屏对战</h3>
+          <p>双方各占一个独立浏览器窗口（如双屏或左右分屏），操作通过本地频道实时同步。</p>
+          <div>
+            <div class="mode-option-label">本窗口执掌阵营</div>
+            <div class="mode-option-row">
+              <button type="button" class="mode-chip ${ui.modalDualSeat === 'octopus' ? 'active' : ''}" data-modal-dual-seat="octopus">本窗执章鱼</button>
+              <button type="button" class="mode-chip ${ui.modalDualSeat === 'shark' ? 'active' : ''}" data-modal-dual-seat="shark">本窗执鲨鱼</button>
+            </div>
+          </div>
+          <div class="mode-warning">
+            <strong>同浏览器同步提示：</strong>双屏同步仅限<strong>同一浏览器的普通窗口</strong>之间生效；跨不同浏览器或无痕/隐私模式窗口无法互通。
+          </div>
+          ${session.peerBlockedUrl ? `<div class="mode-warning">自动弹窗被拦截，可 <a id="peer-fallback-link" href="${esc(session.peerBlockedUrl)}" target="_blank" rel="noopener" style="color:#9de0c2;text-decoration:underline">点击此处打开${peerLabel}窗口</a>。</div>` : ''}
+          <div class="mode-panel-actions">
+            <button id="btn-start-dual" type="button" class="k-btn k-btn-primary">开启双屏并弹出${peerLabel}窗口</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  `;
+
+  modal.querySelectorAll('[data-modal-ai-seat]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      ui.modalAiSeat = btn.dataset.modalAiSeat;
+      renderModeModal();
+    });
+  });
+  modal.querySelectorAll('[data-modal-ai-diff]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      ui.modalAiDiff = btn.dataset.modalAiDiff;
+      renderModeModal();
+    });
+  });
+  modal.querySelectorAll('[data-modal-dual-seat]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      ui.modalDualSeat = btn.dataset.modalDualSeat;
+      renderModeModal();
+    });
+  });
+
+  const clearBtn = $('btn-clear-locked-save');
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      saveStore?.clear?.();
+      ui.lockedSaveReason = null;
+      ui.toast = '已清除旧版存档并解锁当前种子槽位。';
+      renderModeModal();
+    });
+  }
+
+  const cancelBtn = $('btn-mode-cancel');
+  if (cancelBtn) {
+    cancelBtn.addEventListener('click', () => {
+      ui.modeModalOpen = false;
+      renderAll();
+    });
+  }
+
+  $('btn-start-ai').addEventListener('click', () => {
+    initGame(currentSeed, {
+      forceFresh: true,
+      mode: 'ai',
+      seat: ui.modalAiSeat,
+      difficulty: ui.modalAiDiff,
+    });
+    ui.toast = `已开启单人人机（我方${ui.modalAiSeat === 'octopus' ? '章鱼' : '鲨鱼'} · ${DIFF_LABEL[ui.modalAiDiff] || '标准'}AI）`;
+    renderAll();
+  });
+
+  $('btn-start-dual').addEventListener('click', () => {
+    const room = `kelp-local-s${currentSeed}-${Math.random().toString(36).slice(2, 7)}`;
+    initGame(currentSeed, {
+      forceFresh: true,
+      mode: 'dual',
+      seat: ui.modalDualSeat,
+      room,
+    });
+    openPeerWindow(otherRole(ui.modalDualSeat));
+    renderAll();
+  });
+}
+
 // ---------- 总渲染 ----------
 function renderAll() {
   hideInspector();
@@ -2739,6 +3316,7 @@ function renderAll() {
   renderCockpit(iv);
   renderDuel(iv);
   renderPileModal(iv);
+  renderModeModal();
 }
 
 // ---------- 顶栏事件与键盘快捷键 ----------
@@ -2748,26 +3326,38 @@ function startFreshSeed() {
     debugController.resetSeed(nextSeed);
     return;
   }
-  initGame(nextSeed, true);
-  ui.toast = `已使用 Seed ${nextSeed} 开启全新对局！`;
+  if (session.mode === 'dual' && localSync) {
+    const syncRes = localSync.resetBase({ kind: 'seed', seed: nextSeed });
+    if (syncRes?.ok) {
+      replaceStateFromRemote(syncRes.state, { reason: 'reset', rev: syncRes.rev, room: session.room });
+      ui.toast = `已使用 Seed ${nextSeed} 重置本地双屏对局！`;
+      renderAll();
+    }
+    return;
+  }
+  if (session.mode === 'ai') {
+    initGame(nextSeed, {
+      forceFresh: true,
+      mode: 'ai',
+      seat: ui.seat,
+      difficulty: session.difficulty || 'normal',
+    });
+    ui.toast = `已使用 Seed ${nextSeed} 开启全新人机对局！`;
+    renderAll();
+    return;
+  }
+  initGame(nextSeed, { openModal: true });
   renderAll();
 }
 
-function openPrivacyVeil(nextSeat) {
-  if (debugController?.isActive()) {
-    ui.toast = '双窗调试模式无需隐私遮罩交接。';
-    renderActionStrip();
-    return;
-  }
-  const next = nextSeat || (ui.seat === 'octopus' ? 'shark' : 'octopus');
-  $('privacy-title').textContent = `请将设备交予${next === 'shark' ? '鲨鱼' : '章鱼'}玩家`;
-  $('privacy-veil').dataset.nextSeat = next;
-  $('privacy-veil').classList.add('open');
-}
-
 $('btn-new-game').addEventListener('click', startFreshSeed);
-document.querySelectorAll('[data-seat-btn]').forEach(btn => {
-  btn.addEventListener('click', () => switchSeat(btn.dataset.seatBtn));
+$('btn-mode-switch')?.addEventListener('click', () => {
+  if (DEBUG_MODE) return;
+  ui.modeModalOpen = true;
+  renderModeModal();
+});
+$('btn-open-peer')?.addEventListener('click', () => {
+  if (session.mode === 'dual') openPeerWindow();
 });
 document.querySelectorAll('[data-board-atmo-btn]').forEach(btn => {
   btn.addEventListener('click', () => {
@@ -2775,8 +3365,16 @@ document.querySelectorAll('[data-board-atmo-btn]').forEach(btn => {
     renderBoard(app.view());
   });
 });
-$('duel-fan-dock').addEventListener('click', () => { ui.duelOpen = true; renderDuel(app.view()); });
-bindKeyboardActivation($('duel-fan-dock'), () => { ui.duelOpen = true; renderDuel(app.view()); });
+$('duel-fan-dock').addEventListener('click', () => {
+  if (ui.modeModalOpen) return;
+  ui.duelOpen = true;
+  renderDuel(app.view());
+});
+bindKeyboardActivation($('duel-fan-dock'), () => {
+  if (ui.modeModalOpen) return;
+  ui.duelOpen = true;
+  renderDuel(app.view());
+});
 
 $('btn-motion').addEventListener('click', e => {
   ui.reduceMotion = !ui.reduceMotion;
@@ -2785,17 +3383,18 @@ $('btn-motion').addEventListener('click', e => {
   e.currentTarget.textContent = ui.reduceMotion ? '动效关' : '动效';
 });
 
-$('btn-privacy').addEventListener('click', () => openPrivacyVeil());
-$('privacy-confirm').addEventListener('click', () => {
-  const next = $('privacy-veil').dataset.nextSeat || 'shark';
-  $('privacy-veil').classList.remove('open');
-  switchSeat(next, true);
-});
-
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
+    if (ui.modeModalOpen) {
+      if (session.mode) {
+        ui.modeModalOpen = false;
+        renderAll();
+      }
+      return;
+    }
     if (ui.pileModal) { ui.pileModal = null; renderPileModal(); return; }
     if (ui.duelOpen) { ui.duelOpen = false; renderDuel(app.view()); return; }
+    if (ui.aiBusy) return;
     if (app.view().selection) { app.cancel(); resetTransientUi(); renderAll(); return; }
     if (ui.draft || ui.routePickerDestNodeId || ui.pendingCardSkillId || ui.selectedDieId) {
       resetTransientUi();

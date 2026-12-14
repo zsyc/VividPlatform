@@ -1,102 +1,176 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createGame,applyCommand,getView} from '../engine/kelp-engine.js';
-import {encodeSave,decodeSave,createSaveStore} from './local-save.js';
+import { applyCommand, createGame, getView } from '../engine/kelp-engine.js';
+import { createAiDriver } from './ai-driver.js';
+import {
+  LEGACY_SAVE_CONTRACT,
+  LEGACY_SAVE_FORMAT,
+  SAVE_CONTRACT,
+  SAVE_FORMAT,
+  createSaveStore,
+  decodeSave,
+  encodeSave,
+} from './local-save.js';
 
-test('本地存档自然状态往返且不泄漏引用',()=>{
-  let start=applyCommand(createGame(1),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
-  start=applyCommand(start,{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;
-  const command=getView(start,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
-  const state=applyCommand(start,command).state;
-  const restored=decodeSave(encodeSave(state,'octopus'));
-  assert.deepEqual(restored,{state,role:'octopus'});
-  restored.state.rng=0;assert.notEqual(state.rng,0);
+function makeMemoryStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => { map.set(k, String(v)); },
+    removeItem: (k) => { map.delete(k); },
+    dump: () => Object.fromEntries(map.entries()),
+  };
+}
+
+function advanceSampleGame(seed = 17) {
+  let state = applyCommand(createGame(seed), { type: 'SETUP_SHARK_DEN', role: 'octopus', spaceId: 'cur-0' }).state;
+  state = applyCommand(state, { type: 'SETUP_AUTO_PLACE_BLOCKS', role: 'shark' }).state;
+  const view = getView(state, 'octopus');
+  const firstCardCmd = view.legalCommands.find((c) => c.type === 'OCTOPUS_DISCARD_HIDE');
+  if (firstCardCmd) {
+    state = applyCommand(state, { type: 'OCTOPUS_DISCARD_HIDE', cardUid: firstCardCmd.cardUid }).state;
+  }
+  return state;
+}
+
+test('AI-06 兼容双参 encodeSave(state, role) 并升级封装契约到 kelp-local-save-2 / graph-28-ai', () => {
+  const state = advanceSampleGame(17);
+  const raw = encodeSave(state, 'octopus');
+  const parsed = JSON.parse(raw);
+  assert.equal(parsed.format, SAVE_FORMAT);
+  assert.equal(parsed.contract, SAVE_CONTRACT);
+  assert.equal(parsed.mode, 'ai');
+  assert.equal(parsed.seat, 'octopus');
+  assert.equal(parsed.difficulty, 'normal');
+  assert.equal(state.version, 'kelp-day-v15-graph-27-parallel-setup'); // 严格冻结 engine
+
+  const decoded = decodeSave(raw);
+  assert.equal(decoded.format, SAVE_FORMAT);
+  assert.equal(decoded.contract, SAVE_CONTRACT);
+  assert.equal(decoded.role, 'octopus');
+  assert.equal(decoded.mode, 'ai');
+  assert.equal(decoded.seat, 'octopus');
+  assert.equal(decoded.difficulty, 'normal');
+  assert.deepEqual(decoded.state, state);
 });
 
-test('非法JSON、旧档、伪造状态和错误角色明确拒绝',()=>{
-  const state=createGame(1), encoded=encodeSave(state,'octopus');
-  assert.throws(()=>decodeSave('{'),/存档/);
-  const old=JSON.parse(encoded);old.state.version='kelp-day-v15-graph-23';
-  assert.throws(()=>decodeSave(JSON.stringify(old)),/旧版存档/);
-  const damaged=JSON.parse(encoded);damaged.state.rng=0;
-  assert.throws(()=>decodeSave(JSON.stringify(damaged)),/存档/);
-  const role=JSON.parse(encoded);role.role='admin';
-  assert.throws(()=>decodeSave(JSON.stringify(role)),/存档/);
-});
-
-test('自然对峙单方暗选后可重放恢复并确定下一结果',()=>{
-  let state=applyCommand(createGame(10),{type:'SETUP_SHARK_DEN',spaceId:'cur-4'}).state;
-  state=applyCommand(state,{type:'SETUP_AUTO_PLACE_BLOCKS',role:'shark'}).state;
-  const command=(role,type,filter=()=>true)=>getView(state,role).legalCommands.find(c=>c.type===type&&filter(c));
-  const run=c=>{assert.ok(c);const r=applyCommand(state,c);assert.ok(!r.events.some(e=>e.type==='COMMAND_REJECTED'));state=r.state;};
-  for(const id of ['octopus-O1-5','octopus-O1-8'])run(command('octopus','OCTOPUS_DISCARD_HIDE',c=>c.cardUid===id));
-  run(command('octopus','END_OCTOPUS_TURN'));
-  run(command('shark','DRAW_AND_ROLL'));run(command('shark','ROLL_DRAWN_DICE'));
-  run(command('shark','MOVE',c=>c.destination==='cur-17'));
-  run(command('shark','STRIKE',c=>c.zoneId==='kelp-e'));
-  run(command('shark','END_ACTION_PLACEMENT'));
-  run(command('shark','REVEAL_ACTION',c=>c.zoneId==='kelp-e'));
-  run(command('shark','CONFRONTATION_CHOICE',c=>c.color==='red'));
-  const restored=decodeSave(encodeSave(state,'octopus')).state;
-  assert.deepEqual(restored,state);
-  const next=command('octopus','CONFRONTATION_CHOICE',c=>c.color==='red');
-  assert.deepEqual(applyCommand(restored,next),applyCommand(state,next));
-});
-
-test('seed分区自动恢复，损坏档阻止覆盖，合法导入前先验证',()=>{
-  const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};
-  const a=createSaveStore(storage,1),b=createSaveStore(storage,2);
-  assert.equal(a.load(),null);a.save(createGame(1),'octopus');
-  assert.equal(b.load(),null);assert.deepEqual(a.load().state,createGame(1));
-  const text=map.get(a.key);assert.throws(()=>a.import('{'),/存档/);assert.equal(map.get(a.key),text);
-  map.set(a.key,'损坏的原始内容');
-  const damaged=createSaveStore(storage,1);
-  assert.throws(()=>damaged.load(),/存档/);
-  assert.throws(()=>damaged.save(createGame(1),'octopus'),/存档/);
-  assert.throws(()=>damaged.import(text),/存档/);
-  assert.equal(map.get(a.key),'损坏的原始内容');
-});
-
-test('外部变更存档不可被旧页面静默覆盖，导入seed不匹配拒绝',()=>{
-  const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};
-  const a=createSaveStore(storage,1);a.load();a.save(createGame(1),'octopus');
-  assert.throws(()=>a.import(encodeSave(createGame(2),'octopus')),/seed/);
-  const text=map.get(a.key);assert.ok(text);map.set(a.key,'外部修改');
-  assert.throws(()=>a.save(createGame(1),'shark'),/存档/);
-  assert.equal(map.get(a.key),'外部修改');
-});
-
-test('NEG-25：写入 graph-24 旧版存档或篡改 history 插入非法指令均明确拒收并锁定保护槽位',()=>{
-  const base=applyCommand(createGame(1),{type:'SETUP_SHARK_DEN',spaceId:'cur-0'}).state;
-  const cmd=getView(base,'octopus').legalCommands.find(c=>c.type==='OCTOPUS_DISCARD_HIDE');
-  const progressed=applyCommand(base,cmd).state;
-  const encoded=encodeSave(progressed,'octopus');
-
-  // 1) graph-24 旧版本号存档
-  const oldSave=JSON.parse(encoded);
-  oldSave.state.version='kelp-day-v15-graph-24-shark-available';
-  const oldText=JSON.stringify(oldSave);
-  assert.throws(()=>decodeSave(oldText),/旧版存档/);
-  const map1=new Map([[`kelp-local-save-1-seed-1`,oldText]]);
-  const store1=createSaveStore({getItem:k=>map1.get(k)??null,setItem:(k,v)=>map1.set(k,v)},1);
-  assert.throws(()=>store1.load(),/旧版存档/);
-  assert.throws(()=>store1.save(progressed,'octopus'),/已锁定/);
-  assert.throws(()=>store1.import(encoded),/已锁定/);
-  assert.equal(map1.get(store1.key),oldText);
-
-  // 2) history 插入非法指令的篡改存档
-  const tampered=JSON.parse(encoded);
-  tampered.state.history.push({
-    turn:1,role:'octopus',phase:'octopus',
-    command:{type:'END_OCTOPUS_TURN',role:'octopus'},
-    events:[],rngBefore:tampered.state.rng,rngAfter:tampered.state.rng,
+test('AI-06 人机断点存档往返：携带 aiRngState / aiMemory 且恢复后完全等价', () => {
+  let state = applyCommand(createGame(31), { type: 'SETUP_SHARK_DEN', role: 'octopus', spaceId: 'cur-4' }).state;
+  const driver = createAiDriver({ aiRole: 'shark', difficulty: 'hard', baseSeed: 31 });
+  driver.step({
+    aiView: getView(state, 'shark'),
+    apply(cmd) {
+      const out = applyCommand(state, cmd);
+      state = out.state;
+      return { events: out.events, nextAiView: getView(state, 'shark') };
+    },
   });
-  const tamperedText=JSON.stringify(tampered);
-  assert.throws(()=>decodeSave(tamperedText),/存档/);
-  const map2=new Map([[`kelp-local-save-1-seed-1`,tamperedText]]);
-  const store2=createSaveStore({getItem:k=>map2.get(k)??null,setItem:(k,v)=>map2.set(k,v)},1);
-  assert.throws(()=>store2.load(),/存档/);
-  assert.throws(()=>store2.save(progressed,'octopus'),/已锁定/);
-  assert.throws(()=>store2.import(encoded),/已锁定/);
-  assert.equal(map2.get(store2.key),tamperedText);
+  const aiMeta = driver.getSerializableState();
+
+  const storage = makeMemoryStorage();
+  const store = createSaveStore(storage, 31);
+  assert.equal(store.key, 'kelp-local-save-1-seed-31');
+  assert.equal(store.load(), null);
+  assert.equal(store.isLocked(), false);
+
+  store.save(state, 'octopus', {
+    mode: 'ai',
+    difficulty: 'hard',
+    aiRngState: aiMeta.aiRngState,
+    aiMemory: aiMeta.aiMemory,
+  });
+
+  const storeReloaded = createSaveStore(storage, 31);
+  const loaded = storeReloaded.load();
+  assert.equal(loaded.mode, 'ai');
+  assert.equal(loaded.seat, 'octopus');
+  assert.equal(loaded.difficulty, 'hard');
+  assert.equal(loaded.aiRngState, aiMeta.aiRngState);
+  assert.deepEqual(loaded.aiMemory, aiMeta.aiMemory);
+  assert.deepEqual(loaded.state, state);
+});
+
+test('AI-06 双屏存档往返与元数据隔离检查', () => {
+  const state = advanceSampleGame(41);
+  const encoded = encodeSave(state, 'shark', { mode: 'dual', room: 'kelp-room-9' });
+  const decoded = decodeSave(encoded);
+  assert.equal(decoded.mode, 'dual');
+  assert.equal(decoded.seat, 'shark');
+  assert.equal(decoded.room, 'kelp-room-9');
+  assert.equal(decoded.difficulty, null);
+  assert.equal(decoded.aiRngState, null);
+  assert.equal(decoded.aiMemory, null);
+
+  assert.throws(
+    () => encodeSave(state, 'shark', { mode: 'dual', room: 'r1', aiRngState: 12 }),
+    /不得携带 aiRngState/,
+  );
+  assert.throws(
+    () => encodeSave(state, 'octopus', { mode: 'ai', difficulty: 'normal', room: 'r1' }),
+    /不得绑定双屏/,
+  );
+});
+
+test('AI-06 显式拒收并锁定旧版 kelp-local-save-1 / graph-27 存档，保留原始槽位且禁写直至 clear()', () => {
+  const state = advanceSampleGame(17);
+  const legacyPayload = JSON.stringify({
+    format: LEGACY_SAVE_FORMAT,
+    role: 'octopus',
+    state,
+  });
+  const legacyKey = 'kelp-local-save-1-seed-17';
+  const storage = makeMemoryStorage({ [legacyKey]: legacyPayload });
+  const store = createSaveStore(storage, 17);
+
+  assert.throws(() => store.load(), /旧版存档/);
+  assert.equal(store.isLocked(), true);
+  assert.match(store.getLockReason() || '', /旧版存档/);
+  // 旧数据未被静默清除或覆盖
+  assert.equal(storage.getItem(legacyKey), legacyPayload);
+  assert.throws(() => store.save(state, 'octopus'), /已锁定/);
+  assert.throws(() => store.import(encodeSave(state, 'octopus')), /已锁定/);
+
+  // 未先调 load() 时直接 save() 也必须拒绝，防止跳过检验覆盖未校验槽位
+  const storeUnloaded = createSaveStore(storage, 17);
+  assert.throws(() => storeUnloaded.save(state, 'octopus'), /未验证|已锁定/);
+
+  // 显式 clear() 后才能解除锁定并重新写入新版存档
+  store.clear();
+  assert.equal(store.isLocked(), false);
+  assert.equal(storage.getItem(legacyKey), null);
+  store.save(state, 'octopus', { mode: 'ai', difficulty: 'normal' });
+  assert.equal(decodeSave(storage.getItem(legacyKey)).format, SAVE_FORMAT);
+
+  // 其他页面修改槽位后自动锁定，避免无声覆盖
+  storage.setItem(legacyKey, encodeSave(state, 'octopus', { mode: 'ai', difficulty: 'hard' }));
+  assert.throws(() => store.save(state, 'octopus'), /已被其他页面修改|已锁定/);
+  assert.equal(store.isLocked(), true);
+
+  // graph-27 旧契约也同样被拒收
+  const oldContractPayload = JSON.stringify({
+    format: SAVE_FORMAT,
+    contract: LEGACY_SAVE_CONTRACT,
+    role: 'octopus',
+    mode: 'ai',
+    seat: 'octopus',
+    difficulty: 'normal',
+    state,
+  });
+  assert.throws(() => decodeSave(oldContractPayload), /旧版存档/);
+});
+
+test('AI-06 Fail-closed 防篡改：拦截畸形历史、状态篡改与跨 seed 写入', () => {
+  const state = advanceSampleGame(19);
+  const rawObj = JSON.parse(encodeSave(state, 'octopus'));
+  rawObj.state.shark.hunger.push({ id: 'tampered', color: 'strike', value: 6 });
+  assert.throws(() => decodeSave(JSON.stringify(rawObj)), /不一致/);
+
+  const wrongVer = JSON.parse(encodeSave(state, 'octopus'));
+  wrongVer.state.version = 'graph-24';
+  assert.throws(() => decodeSave(JSON.stringify(wrongVer)), /旧版存档/);
+
+  const storage = makeMemoryStorage();
+  const store = createSaveStore(storage, 19);
+  store.load();
+  assert.throws(() => store.save(advanceSampleGame(20), 'octopus'), /seed 不匹配/);
 });

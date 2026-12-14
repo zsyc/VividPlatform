@@ -643,6 +643,39 @@ body[data-atmo="abyss"] {
 .board-block.shuffling {
   animation: shuffleShake 420ms ease-in-out 2;
 }
+@keyframes aiTargetPulse {
+  0%, 100% { filter: brightness(1); box-shadow: 0 0 0 2px #fff7db, 0 0 0 5px rgba(108, 188, 209, 0.85), 0 0 20px rgba(230, 191, 114, 0.85); }
+  50% { filter: brightness(1.18); box-shadow: 0 0 0 3px #ffffff, 0 0 0 9px rgba(108, 188, 209, 0.45), 0 0 30px rgba(230, 191, 114, 1); }
+}
+.board-block.ai-pulse {
+  z-index: 15;
+}
+.board-block.ai-pulse .wood-face {
+  animation: aiTargetPulse 720ms ease-in-out infinite;
+}
+.current-spot.ai-pulse {
+  z-index: 15;
+  background: rgba(108, 188, 209, 0.42);
+  border: 2.5px solid #9be8f7;
+  animation: aiTargetPulse 720ms ease-in-out infinite;
+}
+.setup-order-badge {
+  position: absolute;
+  left: -6px;
+  top: -6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font: 800 11px/1 var(--font-num);
+  background: linear-gradient(145deg, #f8df97, #cfa03a);
+  color: #1c1506;
+  border: 1.5px solid #fff8df;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.72);
+  z-index: 6;
+  pointer-events: none;
+}
 
 /* 版图水流格（空位邀请 & 已落盘微型实体骰） */
 .current-spot {
@@ -1592,35 +1625,128 @@ body[data-atmo="abyss"] {
   gap: 12px;
 }
 
-/* ---------- 本地双人交替隐私遮罩 ---------- */
-.privacy-veil {
+/* ---------- 对战模式选择弹窗（单人人机 / 本地双屏） ---------- */
+.mode-modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 120;
-  background: radial-gradient(circle at 50% 42%, rgba(16, 44, 48, 0.97), rgba(5, 16, 18, 0.99));
-  backdrop-filter: blur(10px);
+  background: radial-gradient(circle at 50% 42%, rgba(16, 44, 48, 0.96), rgba(5, 16, 18, 0.98));
+  backdrop-filter: blur(8px);
   display: none;
   place-items: center;
-  text-align: center;
+  padding: 20px;
 }
-.privacy-veil.open { display: grid; }
-.privacy-card {
-  max-width: 440px;
-  padding: 32px 36px;
+.mode-modal-backdrop.open { display: grid; }
+.mode-modal-card {
+  width: min(820px, 95vw);
+  max-height: min(88vh, 760px);
+  overflow-y: auto;
+  padding: 24px 26px;
   border-radius: 14px;
   background: linear-gradient(165deg, #16373c 0%, #0d2226 100%);
-  border: 1.5px solid rgba(230, 191, 114, 0.48);
-  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.78);
+  border: 1.5px solid rgba(230, 191, 114, 0.56);
+  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.84);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
-.privacy-card h2 {
-  font: 700 26px/1.25 var(--font-display);
-  letter-spacing: 0.08em;
+.mode-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.mode-modal-title {
+  margin: 0;
+  font: 700 24px/1.25 var(--font-display);
+  letter-spacing: 0.06em;
   color: #f6ead0;
 }
-.privacy-card p {
-  margin: 12px 0 22px;
+.mode-modal-sub {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
   color: var(--ink-secondary);
-  line-height: 1.6;
+}
+.legacy-save-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: rgba(180, 78, 63, 0.18);
+  border: 1px solid rgba(243, 154, 136, 0.6);
+  color: #ffe3dc;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.mode-panel {
+  padding: 16px 18px;
+  border-radius: 12px;
+  background: rgba(10, 28, 30, 0.78);
+  border: 1px solid rgba(196, 214, 158, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.mode-panel h3 {
+  margin: 0;
+  font: 700 17px/1.3 var(--font-display);
+  color: #f4ebd4;
+}
+.mode-panel p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+.mode-option-label {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  margin-bottom: 4px;
+}
+.mode-option-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mode-chip {
+  padding: 6px 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(196, 214, 158, 0.34);
+  background: rgba(16, 42, 44, 0.76);
+  color: var(--ink-secondary);
+  font: 600 12.5px/1.2 var(--font-ui);
+  cursor: pointer;
+}
+.mode-chip.active {
+  border-color: var(--accent-gold);
+  background: rgba(230, 191, 114, 0.22);
+  color: #fff3cf;
+}
+.mode-warning {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(230, 191, 114, 0.11);
+  border: 1px solid rgba(230, 191, 114, 0.38);
+  color: #f7e6bd;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.mode-panel-actions {
+  margin-top: auto;
+  padding-top: 6px;
+  display: flex;
+  justify-content: flex-end;
+}
+@media (max-width: 720px) {
+  .mode-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ---------- 公开弃牌堆 / 废弃区查看弹窗 ---------- */
@@ -1845,12 +1971,10 @@ body[data-atmo="abyss"] {
       </div>
       <div class="hud-right">
         <span id="seed-badge" class="seed-badge" title="当前对局随机种子">Seed 17</span>
+        <span id="mode-badge" class="seed-badge" hidden></span>
+        <button id="btn-open-peer" class="k-btn k-btn-ghost" hidden title="打开对手玩家窗口">打开对手窗</button>
+        <button id="btn-mode-switch" class="k-btn k-btn-ghost" title="切换单人人机或本地双屏模式">切换模式</button>
         <button id="btn-new-game" class="k-btn k-btn-ghost" title="使用新随机种子开始全新对局">新开局</button>
-        <div class="seg-group" role="group" aria-label="视角切换">
-          <button class="seg-btn active" data-seat-btn="octopus">章鱼</button>
-          <button class="seg-btn" data-seat-btn="shark">鲨鱼</button>
-        </div>
-        <button id="btn-privacy" class="k-btn k-btn-ghost" title="本地双人交接隐私遮罩">交接</button>
         <button id="btn-motion" class="k-btn k-btn-ghost" aria-pressed="false" title="切换动效开/关">动效</button>
         <a class="hud-link" href="./uikit.html">规范</a>
       </div>
@@ -1885,19 +2009,12 @@ body[data-atmo="abyss"] {
 <!-- 精美实体放大检视卡（替代浏览器原生 title） -->
 <div id="card-inspector" class="card-inspector" aria-hidden="true"></div>
 
-<!-- 本地双人交接隐私遮罩 -->
-<div id="privacy-veil" class="privacy-veil" role="dialog" aria-modal="true" aria-label="回合交接隐私遮罩">
-  <div class="privacy-card">
-    <p style="font-size:12px;letter-spacing:.18em;color:var(--accent-gold);margin:0 0 8px">本地双人交替 · 隐私保护</p>
-    <h2 id="privacy-title">请将设备交予鲨鱼玩家</h2>
-    <p id="privacy-desc">隐藏手牌与暗置方块已遮蔽。确认接手后点击下方按钮，切换至本方视角继续行动。</p>
-    <button id="privacy-confirm" class="k-btn k-btn-primary" style="padding:10px 24px;font-size:14px">我已接手，进入视角</button>
-  </div>
-</div>
+<!-- 对战模式选择弹窗（单人人机 / 本地双屏） -->
+<div id="mode-modal" class="mode-modal-backdrop" role="dialog" aria-modal="true" aria-label="选择对战模式"></div>
 
 <!-- 公开弃牌堆 / 废弃区查看弹窗 -->
 <div id="pile-modal" class="pile-modal-backdrop" role="dialog" aria-modal="true" aria-label="公开牌堆查看"></div>
 
-<script type="module" src="./table.js?v=20261208f"></script>
+<script type="module" src="./table.js?v=20261214a"></script>
 </body>
 </html>

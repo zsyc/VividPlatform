@@ -22,13 +22,24 @@ for f in \
   ui/tokens.css \
   ui/uikit.html \
   ui/assets/board-clean.jpg \
-  geometry/board-slots.js
+  geometry/board-slots.js \
+  interaction/interaction.js \
+  interaction/local-save.js \
+  interaction/local-sync.js \
+  interaction/ai-driver.js \
+  interaction/swift-routes.js \
+  interaction/keyboard-activation.js \
+  ai/index.js \
+  ai/belief.js \
+  ai/search.js \
+  ai/heuristics-octopus.js \
+  ai/heuristics-shark.js
 do
   [ -f "$SRC/$f" ] || { echo "错误：缺少必需文件 src/kelp/$f" >&2; exit 1; }
 done
 
 rm -rf "$DST"
-mkdir -p "$DST/ui/assets" "$DST/engine" "$DST/interaction" "$DST/geometry"
+mkdir -p "$DST/ui/assets" "$DST/engine" "$DST/interaction" "$DST/geometry" "$DST/ai"
 
 cp "$SRC/ui/table.html" "$SRC/ui/table.js" "$SRC/ui/tokens.css" "$SRC/ui/uikit.html" "$DST/ui/"
 cp "$SRC/ui/assets/board-clean.jpg" "$DST/ui/assets/"
@@ -39,8 +50,13 @@ rm -f "$DST"/engine/debug-*.js
 
 cp "$SRC/interaction/interaction.js" \
    "$SRC/interaction/local-save.js" \
+   "$SRC/interaction/local-sync.js" \
+   "$SRC/interaction/ai-driver.js" \
    "$SRC/interaction/swift-routes.js" \
    "$SRC/interaction/keyboard-activation.js" "$DST/interaction/"
+
+cp "$SRC"/ai/*.js "$DST/ai/"
+rm -f "$DST"/ai/*.test.js
 
 cp "$SRC"/geometry/*.js "$DST/geometry/"
 rm -f "$DST"/geometry/*.test.js

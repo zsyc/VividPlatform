@@ -1,71 +1,268 @@
-import {applyCommand,createGame,getView} from '../engine/kelp-engine.js';
+import { applyCommand, createGame, getView } from '../engine/kelp-engine.js';
 
-// 本地单机完整状态含双方秘密；此格式不提供多人认证或保密保证。
-const FORMAT='kelp-local-save-1';
-const validRole=role=>role==='octopus'||role==='shark';
-function canonical(value){
-  if(Array.isArray(value))return value.map(canonical);
-  if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])]));
-  return value;
-}
+// 本地单机/双屏续玩存档封装：严禁用于跨设备安全边界（完整 state 含双方秘密）。
+export const SAVE_FORMAT = 'kelp-local-save-2';
+export const SAVE_CONTRACT = 'graph-28-ai';
+export const LEGACY_SAVE_FORMAT = 'kelp-local-save-1';
+export const LEGACY_SAVE_CONTRACT = 'graph-27';
 
-export function encodeSave(state,role){
-  if(!validRole(role))throw new Error('存档角色无效');
-  return JSON.stringify({format:FORMAT,role,state});
-}
+const VALID_ROLES = new Set(['octopus', 'shark']);
+const VALID_MODES = new Set(['ai', 'dual']);
+const VALID_DIFFICULTIES = new Set(['easy', 'normal', 'hard']);
 
-export function decodeSave(text){
-  let save;
-  try{save=JSON.parse(text);}catch{throw new Error('存档不是有效 JSON');}
-  if(!save||save.format!==FORMAT||!validRole(save.role)||!save.state||typeof save.state!=='object')throw new Error('存档格式或角色无效');
-  const original=save.state;
-  // 引擎先检查版本，旧档必须明确拒绝；不做迁移。
-  try{getView(original,save.role);}catch(error){
-    if(String(error.message).includes('旧版存档'))throw error;
-    throw new Error('存档状态损坏');
+const isPlainObject = (v) => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+const validRole = (role) => VALID_ROLES.has(role);
+const otherRole = (role) => (role === 'octopus' ? 'shark' : 'octopus');
+
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`)
+      .join(',')}}`;
   }
-  if(!Number.isInteger(original.seed)||original.seed<0||original.seed>0xffffffff||!Array.isArray(original.history)||original.history.length>10000)throw new Error('存档历史无效');
-  try{
-    let replay=createGame(original.seed);
-    for(const entry of original.history){
-      if(!entry||!entry.command||typeof entry.command.type!=='string')throw new Error('命令缺失');
-      const result=applyCommand(replay,entry.command);
-      if(result.events.some(e=>e.type==='COMMAND_REJECTED'))throw new Error('命令被拒绝');
-      replay=result.state;
+  return JSON.stringify(value);
+}
+
+function normalizeSaveMeta(role, meta = {}) {
+  if (!validRole(role)) throw new Error(`存档视角角色无效：${role}`);
+  if (meta !== undefined && !isPlainObject(meta)) {
+    throw new Error('存档元数据必须为对象');
+  }
+  const mode = meta.mode ?? 'ai';
+  if (!VALID_MODES.has(mode)) {
+    throw new Error(`存档模式无效：${mode}（仅允许 ai / dual）`);
+  }
+  const seat = meta.seat ?? role;
+  if (seat !== role) {
+    throw new Error(`存档视角冲突：role=${role} 与 seat=${seat} 不一致`);
+  }
+
+  let difficulty = null;
+  let room = null;
+  let aiRngState = null;
+  let aiMemory = null;
+
+  if (mode === 'ai') {
+    difficulty = meta.difficulty ?? 'normal';
+    if (!VALID_DIFFICULTIES.has(difficulty)) {
+      throw new Error(`人机存档难度无效：${difficulty}`);
     }
-    if(JSON.stringify(canonical(replay))!==JSON.stringify(canonical(original)))throw new Error('状态与历史不一致');
-  }catch{throw new Error('存档状态或历史损坏');}
-  return {state:original,role:save.role};
+    if (meta.room !== undefined && meta.room !== null) {
+      throw new Error('人机存档不得绑定双屏 room');
+    }
+    if (meta.aiRngState !== undefined && meta.aiRngState !== null) {
+      if (!Number.isInteger(meta.aiRngState) || meta.aiRngState < 0 || meta.aiRngState > 0xffffffff) {
+        throw new Error('存档 aiRngState 无效');
+      }
+      aiRngState = meta.aiRngState >>> 0;
+    }
+    if (meta.aiMemory !== undefined && meta.aiMemory !== null) {
+      if (!isPlainObject(meta.aiMemory) || meta.aiMemory.role !== otherRole(seat)) {
+        throw new Error('存档 aiMemory 视角不匹配或格式无效');
+      }
+      aiMemory = structuredClone(meta.aiMemory);
+    }
+  } else {
+    difficulty = null;
+    if (meta.room !== undefined && meta.room !== null) {
+      if (typeof meta.room !== 'string' || !meta.room.trim()) {
+        throw new Error('双屏存档 room 无效');
+      }
+      room = meta.room.trim();
+    }
+    if (meta.aiRngState !== undefined && meta.aiRngState !== null) {
+      throw new Error('双屏存档不得携带 aiRngState');
+    }
+    if (meta.aiMemory !== undefined && meta.aiMemory !== null) {
+      throw new Error('双屏存档不得携带 aiMemory');
+    }
+  }
+
+  return { mode, seat, difficulty, room, aiRngState, aiMemory };
 }
 
-// 同一 seed 使用独立槽位；损坏或其他页面修改过的槽位绝不自动覆盖。
-export function createSaveStore(storage,seed){
-  if(!Number.isInteger(seed)||seed<0||seed>0xffffffff)throw new Error('存档 seed 无效');
-  const key=`kelp-local-save-1-seed-${seed}`;
-  let loaded=false,locked=false,last=null;
-  function verify(){
-    if(!loaded||locked)throw new Error('存档未验证或已锁定，原档未覆盖');
-    if(storage.getItem(key)!==last){locked=true;throw new Error('存档已被其他页面修改，原档未覆盖');}
+function replayAndVerifyState(rawState, seat) {
+  if (!isPlainObject(rawState) || !Number.isInteger(rawState.seed) || !Array.isArray(rawState.history)) {
+    throw new Error('存档状态缺少有效的 seed 或 history');
   }
+  let cur = createGame(rawState.seed);
+  if (rawState.version !== cur.version) {
+    throw new Error(`旧版存档引擎版本不兼容（预期 ${cur.version}，收到 ${rawState.version}），请清除旧档并新开局`);
+  }
+  for (const step of rawState.history) {
+    if (!isPlainObject(step) || !isPlainObject(step.command)) {
+      throw new Error('存档历史记录损坏');
+    }
+    const { state: next, events } = applyCommand(cur, step.command);
+    const rejected = events.find((e) => e.type === 'COMMAND_REJECTED');
+    if (rejected) {
+      throw new Error(`存档历史重放被拒绝：${rejected.reason || step.command.type}`);
+    }
+    cur = next;
+  }
+  if (canonical(cur) !== canonical(rawState)) {
+    throw new Error('存档校验和与历史重放结果不一致，拒绝加载');
+  }
+  getView(cur, seat);
+  return cur;
+}
+
+export function encodeSave(state, role, meta = {}) {
+  const normalized = normalizeSaveMeta(role, meta);
+  if (!isPlainObject(state) || !Number.isInteger(state.seed) || !Array.isArray(state.history)) {
+    throw new Error('无法编码无效的游戏状态');
+  }
+  return JSON.stringify({
+    format: SAVE_FORMAT,
+    contract: SAVE_CONTRACT,
+    role: normalized.seat,
+    mode: normalized.mode,
+    seat: normalized.seat,
+    difficulty: normalized.difficulty,
+    room: normalized.room,
+    aiRngState: normalized.aiRngState,
+    aiMemory: normalized.aiMemory,
+    state,
+  });
+}
+
+export function decodeSave(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    throw new Error('存档内容为空或非文本');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`存档 JSON 解析失败：${err.message}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error('存档根节点必须为对象');
+  }
+  if (parsed.format === LEGACY_SAVE_FORMAT) {
+    throw new Error('旧版存档格式（kelp-local-save-1 / graph-27 热座存档）已停止兼容，请新开局');
+  }
+  if (parsed.format !== SAVE_FORMAT) {
+    throw new Error(`未知存档格式：${parsed.format}`);
+  }
+  if (parsed.contract === LEGACY_SAVE_CONTRACT || parsed.contract === 'graph-24') {
+    throw new Error(`旧版存档契约（${parsed.contract}）已停止兼容，请新开局`);
+  }
+  if (parsed.contract !== SAVE_CONTRACT) {
+    throw new Error(`不支持的存档契约：${parsed.contract}`);
+  }
+
+  const normalized = normalizeSaveMeta(parsed.seat ?? parsed.role, {
+    mode: parsed.mode,
+    seat: parsed.seat ?? parsed.role,
+    difficulty: parsed.difficulty,
+    room: parsed.room,
+    aiRngState: parsed.aiRngState,
+    aiMemory: parsed.aiMemory,
+  });
+
+  const verifiedState = replayAndVerifyState(parsed.state, normalized.seat);
+  return {
+    format: SAVE_FORMAT,
+    contract: SAVE_CONTRACT,
+    role: normalized.seat,
+    mode: normalized.mode,
+    seat: normalized.seat,
+    difficulty: normalized.difficulty,
+    room: normalized.room,
+    aiRngState: normalized.aiRngState,
+    aiMemory: normalized.aiMemory,
+    state: verifiedState,
+  };
+}
+
+export function createSaveStore(storage, seed) {
+  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
+    throw new Error('存档 seed 无效');
+  }
+  const key = `kelp-local-save-1-seed-${seed}`;
+  let loaded = false;
+  let locked = false;
+  let lockReason = null;
+  let last = null;
+
+  function lockWith(message) {
+    locked = true;
+    loaded = true;
+    lockReason = message;
+  }
+
+  function verify() {
+    if (locked) {
+      throw new Error(`存档已锁定（${lockReason || '原档未覆盖'}）`);
+    }
+    if (!loaded) {
+      throw new Error('存档未验证或已锁定，原档未覆盖');
+    }
+    const currentRaw = storage?.getItem?.(key) ?? null;
+    if (currentRaw !== last) {
+      lockWith('存档已被其他页面修改，原档未覆盖');
+      throw new Error('存档已被其他页面修改，已锁定且原档未覆盖');
+    }
+  }
+
+  function load() {
+    const raw = storage?.getItem?.(key) ?? null;
+    loaded = true;
+    last = raw;
+    if (raw === null) return null;
+    try {
+      const decoded = decodeSave(raw);
+      if (decoded.state.seed !== seed) {
+        throw new Error(`存档 seed=${decoded.state.seed} 与当前种子 ${seed} 不匹配`);
+      }
+      return decoded;
+    } catch (err) {
+      lockWith(err.message);
+      throw err;
+    }
+  }
+
+  function save(state, role, meta = {}) {
+    verify();
+    if (!isPlainObject(state) || state.seed !== seed) {
+      throw new Error(`无法保存到 seed=${seed} 槽位：状态 seed 不匹配`);
+    }
+    const text = encodeSave(state, role, meta);
+    if (text === last) return text;
+    storage?.setItem?.(key, text);
+    last = text;
+    return text;
+  }
+
+  function importSave(raw) {
+    verify();
+    const decoded = decodeSave(raw);
+    if (decoded.state.seed !== seed) {
+      throw new Error(`无法导入到 seed=${seed} 槽位：存档 seed 不匹配`);
+    }
+    storage?.setItem?.(key, raw);
+    last = raw;
+    return decoded;
+  }
+
+  function clear() {
+    storage?.removeItem?.(key);
+    loaded = true;
+    locked = false;
+    lockReason = null;
+    last = null;
+  }
+
   return {
     key,
-    load(){
-      const raw=storage.getItem(key);loaded=true;last=raw;
-      if(raw===null)return null;
-      try{
-        const result=decodeSave(raw);
-        if(result.state.seed!==seed)throw new Error('存档 seed 不匹配');
-        return result;
-      }catch(error){locked=true;throw error;}
-    },
-    save(state,role){
-      verify();if(state.seed!==seed)throw new Error('存档 seed 不匹配');
-      const raw=encodeSave(state,role);storage.setItem(key,raw);last=raw;
-    },
-    import(raw){
-      verify();const result=decodeSave(raw);
-      if(result.state.seed!==seed)throw new Error('存档 seed 不匹配');
-      storage.setItem(key,raw);last=raw;return result;
-    },
+    load,
+    save,
+    import: importSave,
+    clear,
+    isLocked: () => locked,
+    getLockReason: () => lockReason,
   };
 }
