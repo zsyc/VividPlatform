@@ -8,6 +8,7 @@ import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CARD_CATALOG } from '../engine/card-catalog.js';
 import { buildDebugFixture } from '../engine/debug-fixtures.js';
+import { decodeSave } from '../interaction/local-save.js';
 
 const HERE = normalize(join(fileURLToPath(import.meta.url), '..'));
 const SRC_ROOT = normalize(join(HERE, '..'));
@@ -225,6 +226,15 @@ async function readDomSummary(tab) {
     seat: document.getElementById('shell')?.dataset.seat || '',
     phaseBadge: document.getElementById('phase-badge')?.textContent || '',
     veilOpen: document.querySelectorAll('#privacy-veil.open').length,
+    modeModalOpen: document.getElementById('mode-modal')?.classList.contains('open') || false,
+    hasLegacyAlert: Boolean(document.getElementById('legacy-save-alert')),
+    hasPrivacyVeil: Boolean(document.getElementById('privacy-veil')),
+    hasBtnPrivacy: Boolean(document.getElementById('btn-privacy')),
+    hasSeatBtn: Boolean(document.querySelector('[data-seat-btn]')),
+    hasDemoTag: Boolean(document.querySelector('.hud-brand .demo-tag')),
+    hasDirectSeat: Boolean(document.getElementById('btn-direct-seat')),
+    hasOpenPeerStrip: Boolean(document.getElementById('btn-open-peer-strip')),
+    modeBadge: document.getElementById('mode-badge')?.textContent || '',
     duelOpen: document.getElementById('duel-overlay')?.classList.contains('open') || false,
     handoverBtn: Boolean(document.getElementById('btn-handover-now')),
     stripBadge: document.querySelector('#action-strip .action-badge')?.textContent || '',
@@ -262,7 +272,7 @@ async function assertCleanPlayerText(tab, label) {
     c.querySelector('#kelp-debug-root')?.remove();
     return c.innerText || c.textContent || '';
   })()`);
-  const bad = txt.match(/\bcur-\d+\b|\brock-(?:nw|ne|se|sw)\b|\bkelp-[nesw]\b|\bedge-[0-9a-f-]+|\bundefined\b|\bNaN\b|凹口/g);
+  const bad = txt.match(/\bcur-\d+\b|\brock-(?:nw|ne|se|sw)\b|\bkelp-[nesw]\b|\bedge-[0-9a-f-]+|\bundefined\b|\bNaN\b|凹口|棋盘/g);
   assert.equal(bad, null, `${label} 玩家可见文案包含内部 ID 或禁用词: ${JSON.stringify(bad)}`);
 }
 
@@ -331,8 +341,9 @@ async function openDualFixture(chromePort, srcPort, fixtureId, room, seed = 17) 
 
 const chromeBin = await findChrome();
 const srcRequests = [];
+const siteRequests = [];
 const srcServer = await startStaticServer(SRC_ROOT, srcRequests);
-const siteServer = await startStaticServer(SITE_ROOT, []);
+const siteServer = await startStaticServer(SITE_ROOT, siteRequests);
 const profileDir = await mkdtemp(join(tmpdir(), 'kelp-stage5-chrome-'));
 const chrome = await launchChrome(chromeBin, profileDir);
 
@@ -343,6 +354,7 @@ const summary = {
   viewports: [],
   nonDebug: null,
   packagedOptionA: null,
+  stage6: [],
   timingsMs: [],
 };
 
@@ -740,18 +752,17 @@ try {
     }
   }
 
-  // 2.11 octopus-fast-learning-two-steps：快速学习桌面 UI 完整两步学习 + 弃牌查看 + 玩家视角门禁
+  // 2.11 octopus-fast-learning-two-steps：快速学习桌面 UI 完整两步学习 + 弃牌查看 + 玩家视角门禁（双屏开局）
   {
-    const learnTab = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?seed=1`);
+    const learnTab = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?mode=dual&seat=octopus&seed=1&room=s5-b11`);
+    const shkSetupTab = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?mode=dual&seat=shark&seed=1&room=s5-b11`);
     try {
-      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.querySelector('#action-strip [data-eff-idx="0"]'))`), 6000, 20, 'b11 setup ready');
+      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.querySelector('#action-strip [data-eff-idx="0"]'))`), 6000, 20, 'b11 oct setup ready');
+      await waitFor(() => shkSetupTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]'))`), 6000, 20, 'b11 shk setup ready');
+      await sleep(80);
       await learnTab.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
-      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b11 switch to shark for setup');
-      await learnTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
-      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]'))`), 5000, 20, 'b11 shark auto place blocks');
-      await learnTab.cdp.evalJs(`document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]').click()`);
-      await waitFor(() => learnTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b11 switch back to octopus');
-      await learnTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
+      await waitFor(() => shkSetupTab.cdp.evalJs(`Boolean(document.querySelector('.shark-piece'))`), 5000, 20, 'b11 shk synced den');
+      await shkSetupTab.cdp.evalJs(`document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]').click()`);
       await waitFor(() => learnTab.cdp.evalJs(`Boolean([...document.querySelectorAll('#hand-dock .oct-card')].find(el => el.querySelector('.oct-card-title')?.textContent?.trim() === '快速学习'))`), 5000, 20, 'b11 fast-learning in hand');
 
       // 玩家视角门禁：进食牌有食物块不得显示「缺食物」；悬停手牌不弹出冗余浮窗
@@ -831,10 +842,12 @@ try {
       await waitFor(() => learnTab.cdp.evalJs(`!document.getElementById('pile-modal')?.classList.contains('open')`), 5000, 20, 'b11 pile modal closed');
 
       await assertCleanPlayerText(learnTab, 'octopus-fast-learning-two-steps');
-      assert.equal(learnTab.exceptions.length, 0, `octopus-fast-learning-two-steps uncaught exceptions: ${learnTab.exceptions}`);
+      await assertCleanPlayerText(shkSetupTab, 'octopus-fast-learning-two-steps-shk');
+      assertCleanTabs(learnTab, shkSetupTab, 'octopus-fast-learning-two-steps');
       summary.boundaries.push({ id: 'octopus-fast-learning-two-steps', ok: true });
     } finally {
       await learnTab.close();
+      await shkSetupTab.close();
     }
   }
 
@@ -867,61 +880,61 @@ try {
     }
   }
 
-  // 2.13 shark-growth-color-and-pending：游过水流格实时 pendingGrowth 预览 + 回合末蓝骰进成长、未用黄骰进储能 + 无内部 ID 文案
+  // 2.13 shark-growth-color-and-pending：游过水流格实时 pendingGrowth 预览 + 回合末蓝骰进成长、未用黄骰进储能 + 无内部 ID 文案（双屏同步）
   {
-    const growthTab = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?seed=8`);
+    const tabOct = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?mode=dual&seat=octopus&seed=8&room=s5-b13`);
+    const tabShk = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?mode=dual&seat=shark&seed=8&room=s5-b13`);
     try {
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('#action-strip [data-eff-idx="0"]'))`), 6000, 20, 'b13 setup oct');
-      await growthTab.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b13 switch shark setup');
-      await growthTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]'))`), 5000, 20, 'b13 shark auto setup');
-      await growthTab.cdp.evalJs(`document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]').click()`);
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b13 switch oct turn 1');
-      await growthTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
+      await waitFor(() => tabOct.cdp.evalJs(`Boolean(document.querySelector('#action-strip [data-eff-idx="0"]'))`), 6000, 20, 'b13 oct setup ready');
+      await waitFor(() => tabShk.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]'))`), 6000, 20, 'b13 shk setup ready');
+      await sleep(80);
+      await tabOct.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
+      await waitFor(() => tabShk.cdp.evalJs(`Boolean(document.querySelector('.shark-piece'))`), 5000, 20, 'b13 shk synced den');
+      await tabShk.cdp.evalJs(`document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]').click()`);
+      await waitFor(() => tabOct.cdp.evalJs(`/章鱼行动/.test(document.getElementById('phase-badge')?.textContent || '')`), 5000, 20, 'b13 oct turn 1');
 
       for (let i = 0; i < 2; i += 1) {
-        await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('#hand-dock .discard-mini-btn'))`), 5000, 20, `b13 discard ${i}`);
-        await growthTab.cdp.evalJs(`document.querySelector('#hand-dock .discard-mini-btn').click()`);
-        const hasNoHide = await growthTab.cdp.evalJs(`Boolean(document.getElementById('btn-discard-no-hide'))`);
-        if (hasNoHide) await growthTab.cdp.evalJs(`document.getElementById('btn-discard-no-hide').click()`);
+        await waitFor(() => tabOct.cdp.evalJs(`Boolean(document.querySelector('#hand-dock .discard-mini-btn'))`), 5000, 20, `b13 discard ${i}`);
+        await tabOct.cdp.evalJs(`document.querySelector('#hand-dock .discard-mini-btn').click()`);
+        const hasNoHide = await tabOct.cdp.evalJs(`Boolean(document.getElementById('btn-discard-no-hide'))`);
+        if (hasNoHide) await tabOct.cdp.evalJs(`document.getElementById('btn-discard-no-hide').click()`);
         await sleep(50);
       }
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="END_OCTOPUS_TURN"]'))`), 5000, 20, 'b13 end oct turn');
-      await growthTab.cdp.evalJs(`document.querySelector('[data-cmd-type="END_OCTOPUS_TURN"]').click()`);
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.getElementById('btn-direct-seat'))`), 5000, 20, 'b13 switch shark turn');
-      await growthTab.cdp.evalJs(`document.getElementById('btn-direct-seat').click()`);
+      await waitFor(() => tabOct.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="END_OCTOPUS_TURN"]'))`), 5000, 20, 'b13 end oct turn');
+      await tabOct.cdp.evalJs(`document.querySelector('[data-cmd-type="END_OCTOPUS_TURN"]').click()`);
 
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-draw-idx="0"]'))`), 5000, 20, 'b13 shark draw');
-      await growthTab.cdp.evalJs(`document.querySelector('[data-draw-idx="0"]').click()`);
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="ROLL_DRAWN_DICE"]'))`), 5000, 20, 'b13 shark roll');
-      await growthTab.cdp.evalJs(`document.querySelector('[data-cmd-type="ROLL_DRAWN_DICE"]').click()`);
+      await waitFor(() => tabShk.cdp.evalJs(`Boolean(document.querySelector('[data-draw-idx="0"]'))`), 5000, 20, 'b13 shark draw');
+      await tabShk.cdp.evalJs(`document.querySelector('[data-draw-idx="0"]').click()`);
+      await waitFor(() => tabShk.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="ROLL_DRAWN_DICE"]'))`), 5000, 20, 'b13 shark roll');
+      await tabShk.cdp.evalJs(`document.querySelector('[data-cmd-type="ROLL_DRAWN_DICE"]').click()`);
 
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('.die-actor[data-die-color="current"]'))`), 5000, 20, 'b13 current die');
-      await growthTab.cdp.evalJs(`document.querySelector('.die-actor[data-die-color="current"]').click()`);
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('.current-spot.empty-invite[data-space-id="cur-1"]'))`), 5000, 20, 'b13 cur-1 invite');
-      await growthTab.cdp.evalJs(`document.querySelector('.current-spot.empty-invite[data-space-id="cur-1"]').click()`);
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('.current-spot.move-dest[data-space-id="cur-2"]'))`), 5000, 20, 'b13 cur-2 dest');
-      await assertCleanPlayerText(growthTab, 'shark-place-current-toast');
+      await waitFor(() => tabShk.cdp.evalJs(`Boolean(document.querySelector('.die-actor[data-die-color="current"]'))`), 5000, 20, 'b13 current die');
+      await tabShk.cdp.evalJs(`document.querySelector('.die-actor[data-die-color="current"]').click()`);
+      await waitFor(() => tabShk.cdp.evalJs(`Boolean(document.querySelector('.current-spot.empty-invite[data-space-id="cur-1"]'))`), 5000, 20, 'b13 cur-1 invite');
+      await tabShk.cdp.evalJs(`document.querySelector('.current-spot.empty-invite[data-space-id="cur-1"]').click()`);
+      await waitFor(() => tabShk.cdp.evalJs(`Boolean(document.querySelector('.current-spot.move-dest[data-space-id="cur-2"]'))`), 5000, 20, 'b13 cur-2 dest');
+      await assertCleanPlayerText(tabShk, 'shark-place-current-toast');
 
-      await growthTab.cdp.evalJs(`document.querySelector('.current-spot.move-dest[data-space-id="cur-2"]').click()`);
-      await waitFor(() => growthTab.cdp.evalJs(`document.querySelectorAll('.growth-pips i.pending.current').length >= 1`), 5000, 20, 'b13 pendingGrowth current preview');
+      await tabShk.cdp.evalJs(`document.querySelector('.current-spot.move-dest[data-space-id="cur-2"]').click()`);
+      await waitFor(() => tabShk.cdp.evalJs(`document.querySelectorAll('.growth-pips i.pending.current').length >= 1`), 5000, 20, 'b13 pendingGrowth current preview');
 
-      await waitFor(() => growthTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="END_SHARK_TURN"]'))`), 5000, 20, 'b13 end shark turn');
-      await growthTab.cdp.evalJs(`document.querySelector('[data-cmd-type="END_SHARK_TURN"]').click()`);
-      await waitFor(() => growthTab.cdp.evalJs(`document.querySelectorAll('.growth-pips i.filled.current').length === 1`), 5000, 20, 'b13 filled current in growth');
+      await waitFor(() => tabShk.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="END_SHARK_TURN"]'))`), 5000, 20, 'b13 end shark turn');
+      await tabShk.cdp.evalJs(`document.querySelector('[data-cmd-type="END_SHARK_TURN"]').click()`);
+      await waitFor(() => tabShk.cdp.evalJs(`document.querySelectorAll('.growth-pips i.filled.current').length === 1`), 5000, 20, 'b13 filled current in growth');
 
-      const growthStats = await growthTab.cdp.evalJs(`({
+      const growthStats = await tabShk.cdp.evalJs(`({
         filledCurrent: document.querySelectorAll('.growth-pips i.filled.current').length,
         filledSearch: document.querySelectorAll('.growth-pips i.filled.search').length,
         energySearch: document.querySelectorAll('.energy-slot.filled.search').length,
       })`);
       assert.deepEqual(growthStats, { filledCurrent: 1, filledSearch: 0, energySearch: 1 }, `成长轨应为蓝骰、储能槽应为未用黄骰，实际：${JSON.stringify(growthStats)}`);
-      await assertCleanPlayerText(growthTab, 'shark-growth-color-and-pending');
-      assert.equal(growthTab.exceptions.length, 0, `shark-growth-color-and-pending uncaught exceptions: ${growthTab.exceptions}`);
+      await assertCleanPlayerText(tabShk, 'shark-growth-color-and-pending');
+      await assertCleanPlayerText(tabOct, 'shark-growth-color-and-pending-oct');
+      assertCleanTabs(tabOct, tabShk, 'shark-growth-color-and-pending');
       summary.boundaries.push({ id: 'shark-growth-color-and-pending', ok: true });
     } finally {
-      await growthTab.close();
+      await tabOct.close();
+      await tabShk.close();
     }
   }
 
@@ -951,17 +964,22 @@ try {
     await vpPair.tabShk.close();
   }
 
-  // 非 ?debug=1 零请求检查
+  // 非 ?debug=1 零请求、零热座与模式弹窗检查
   srcRequests.length = 0;
   const normalTab = await openTab(chrome.port, `http://127.0.0.1:${srcServer.port}/ui/table.html?seed=17`);
-  await waitFor(() => normalTab.cdp.evalJs(`Boolean(document.querySelector('#action-strip .action-badge'))`), 5000, 20, 'non-debug ready');
+  await waitFor(() => normalTab.cdp.evalJs(`document.getElementById('mode-modal')?.classList.contains('open') === true`), 6000, 20, 'non-debug mode modal ready');
   await sleep(150);
   const debugReqs = srcRequests.filter((u) => u.includes('debug-'));
   const hasDbgRoot = await normalTab.cdp.evalJs(`Boolean(document.getElementById('kelp-debug-root'))`);
+  const normalDom = await readDomSummary(normalTab);
   assert.equal(debugReqs.length, 0);
   assert.equal(hasDbgRoot, false);
+  assert.equal(normalDom.hasPrivacyVeil, false);
+  assert.equal(normalDom.hasBtnPrivacy, false);
+  assert.equal(normalDom.hasSeatBtn, false);
+  assert.equal(normalDom.hasDemoTag, true);
   assert.equal(normalTab.exceptions.length, 0);
-  summary.nonDebug = { ok: true, debugRequests: 0, exceptions: 0 };
+  summary.nonDebug = { ok: true, debugRequests: 0, modeModalOpen: true, exceptions: 0 };
   await normalTab.close();
 
   // 打包生产站点 ?debug=1 Option A 静默降级检查
@@ -976,12 +994,213 @@ try {
   summary.packagedOptionA = { ok: true, badge: pkgUi.stripBadge, exceptions: 0 };
   await pkgTab.close();
 
+  // ========== Suite 4: Stage 6 打包生产站点（模式弹窗、AI 对战、断点续玩、双屏同步、旧档锁定） ==========
+  // 4.1 裸开模式选择弹窗 + 同浏览器提示 + 零热座 + 零 debug 请求
+  {
+    siteRequests.length = 0;
+    const entryTab = await openTab(chrome.port, `http://127.0.0.1:${siteServer.port}/ui/table.html?seed=101`);
+    try {
+      await waitFor(() => entryTab.cdp.evalJs(`document.getElementById('mode-modal')?.classList.contains('open') === true`), 6000, 20, 's6-4.1 mode modal');
+      const info = await entryTab.cdp.evalJs(`({
+        modalText: document.getElementById('mode-modal')?.innerText || '',
+        hasStartAi: Boolean(document.getElementById('btn-start-ai')),
+        hasStartDual: Boolean(document.getElementById('btn-start-dual')),
+      })`);
+      const dom = await readDomSummary(entryTab);
+      assert.equal(dom.modeModalOpen, true);
+      assert.equal(info.hasStartAi, true);
+      assert.equal(info.hasStartDual, true);
+      assert.equal(info.modalText.includes('同一浏览器的普通窗口'), true, `应显示同浏览器同步提示，实际：${info.modalText}`);
+      assert.equal(dom.hasPrivacyVeil, false);
+      assert.equal(dom.hasBtnPrivacy, false);
+      assert.equal(dom.hasSeatBtn, false);
+      assert.equal(dom.hasDemoTag, true);
+      assert.equal(siteRequests.filter((u) => u.includes('debug-')).length, 0);
+      await assertCleanPlayerText(entryTab, 'stage6-mode-modal');
+      assert.equal(entryTab.exceptions.length, 0);
+      summary.stage6.push({ id: '4.1-mode-modal-entry', ok: true });
+    } finally {
+      await entryTab.close();
+    }
+  }
+
+  // 4.2 单人人机（人类章鱼 vs 标准鲨鱼 AI）：9 枚按序盲摆 -> 人类首回合 -> AI 鲨鱼回合 -> 刷新断点续玩
+  {
+    const aiOctTab = await openTab(chrome.port, `http://127.0.0.1:${siteServer.port}/ui/table.html?seed=102&fastAi=1`);
+    try {
+      await waitFor(() => aiOctTab.cdp.evalJs(`document.getElementById('mode-modal')?.classList.contains('open') === true`), 6000, 20, 's6-4.2 modal open');
+      await aiOctTab.cdp.evalJs(`(() => { localStorage.clear(); document.getElementById('btn-start-ai').click(); })()`);
+      await waitFor(
+        () => aiOctTab.cdp.evalJs(`!document.getElementById('mode-modal')?.classList.contains('open') && document.querySelectorAll('.board-block').length === 9 && document.querySelectorAll('#action-strip [data-eff-idx]').length > 0 && document.querySelector('#action-strip .action-badge')?.textContent !== 'AI 行动中'`),
+        12000,
+        25,
+        's6-4.2 AI shark 9-tile setup finished'
+      );
+      await aiOctTab.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
+      for (let i = 0; i < 2; i += 1) {
+        await waitFor(() => aiOctTab.cdp.evalJs(`Boolean(document.querySelector('#hand-dock .discard-mini-btn'))`), 6000, 25, `s6-4.2 discard ${i}`);
+        await aiOctTab.cdp.evalJs(`document.querySelector('#hand-dock .discard-mini-btn').click()`);
+        await sleep(30);
+        const hasNoHide = await aiOctTab.cdp.evalJs(`Boolean(document.getElementById('btn-discard-no-hide'))`);
+        if (hasNoHide) await aiOctTab.cdp.evalJs(`document.getElementById('btn-discard-no-hide').click()`);
+      }
+      await waitFor(() => aiOctTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="END_OCTOPUS_TURN"]'))`), 6000, 25, 's6-4.2 end oct turn');
+      await aiOctTab.cdp.evalJs(`document.querySelector('[data-cmd-type="END_OCTOPUS_TURN"]').click()`);
+
+      await waitFor(
+        () => aiOctTab.cdp.evalJs(`(() => {
+          const badge = document.getElementById('phase-badge')?.textContent || '';
+          const strip = document.querySelector('#action-strip .action-badge')?.textContent || '';
+          return !strip.includes('AI') && (/R[2-9]/.test(badge) && badge.includes('章鱼行动') || badge.includes('触发陷阱') || badge.includes('秘密对峙') || badge.includes('对局结束'));
+        })()`),
+        20000,
+        40,
+        's6-4.2 AI shark turn 1 finished'
+      );
+      await sleep(80);
+
+      const rawSave = await aiOctTab.cdp.evalJs(`localStorage.getItem('kelp-local-save-1-seed-102')`);
+      assert.ok(rawSave, '人机对局应写入 kelp-local-save-1-seed-102 槽位');
+      const parsedSave = JSON.parse(rawSave);
+      assert.equal(parsedSave.format, 'kelp-local-save-2');
+      assert.equal(parsedSave.contract, 'graph-28-ai');
+      assert.equal(parsedSave.mode, 'ai');
+      assert.equal(parsedSave.seat, 'octopus');
+      assert.equal(parsedSave.difficulty, 'normal');
+      assert.equal(Number.isInteger(parsedSave.aiRngState), true);
+      assert.equal(parsedSave.aiMemory?.role, 'shark');
+      const decoded = decodeSave(rawSave);
+      assert.equal(decoded.mode, 'ai');
+
+      const phaseBeforeReload = await aiOctTab.cdp.evalJs(`document.getElementById('phase-badge')?.textContent || ''`);
+      await aiOctTab.navigate(`http://127.0.0.1:${siteServer.port}/ui/table.html?seed=102&fastAi=1`);
+      await waitFor(
+        () => aiOctTab.cdp.evalJs(`(document.querySelector('#phase-badge')?.textContent || '').includes('（') && !document.getElementById('mode-modal')?.classList.contains('open')`),
+        8000,
+        25,
+        's6-4.2 reload resume without modal'
+      );
+      const resumed = await readDomSummary(aiOctTab);
+      assert.equal(resumed.modeModalOpen, false);
+      assert.equal(resumed.seat, 'octopus');
+      assert.ok(resumed.phaseBadge.includes(phaseBeforeReload.split('（')[0]), `刷新应恢复至相同回合阶段，原=${phaseBeforeReload}，现=${resumed.phaseBadge}`);
+      await assertCleanPlayerText(aiOctTab, 'stage6-ai-octopus-resume');
+      assert.equal(aiOctTab.exceptions.length, 0);
+      summary.stage6.push({ id: '4.2-ai-octopus-and-save-resume', ok: true, resumedPhase: resumed.phaseBadge });
+    } finally {
+      await aiOctTab.close();
+    }
+  }
+
+  // 4.3 单人人机（人类鲨鱼 vs 标准章鱼 AI）：AI 自动布巢 -> 人类盲摆 -> AI 章鱼首回合交接人类抽骰
+  {
+    const aiShkTab = await openTab(chrome.port, `http://127.0.0.1:${siteServer.port}/ui/table.html?mode=ai&seat=shark&ai=normal&seed=103&fastAi=1`);
+    try {
+      await waitFor(
+        () => aiShkTab.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]')) && Boolean(document.querySelector('.shark-piece'))`),
+        12000,
+        25,
+        's6-4.3 AI octopus chose den'
+      );
+      await aiShkTab.cdp.evalJs(`document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]').click()`);
+      await waitFor(
+        () => aiShkTab.cdp.evalJs(`(() => {
+          const badge = document.getElementById('phase-badge')?.textContent || '';
+          const strip = document.querySelector('#action-strip .action-badge')?.textContent || '';
+          const slot = document.querySelector('.is-empty-shuffle-slot'); if (slot) slot.click();
+          return !strip.includes('AI') && !slot && (badge.includes('鲨鱼抽骰') || badge.includes('秘密对峙') || badge.includes('对局结束'));
+        })()`),
+        20000,
+        40,
+        's6-4.3 AI octopus turn 1 handed to shark'
+      ).catch(async (e) => {
+        const diag = await aiShkTab.cdp.evalJs(`JSON.stringify({badge: document.getElementById('phase-badge')?.textContent, strip: document.getElementById('action-strip')?.innerText, toast: document.body.innerText.slice(0,300)})`);
+        throw new Error(`${e.message} diag=${diag}`);
+      });
+      const hiddenLeak = await aiShkTab.cdp.evalJs(`document.querySelectorAll('.board-block.is-hidden-face.type-octopus').length`);
+      assert.equal(hiddenLeak, 0, '鲨鱼视角暗方块绝不能暴露章鱼真实类型');
+      await assertCleanPlayerText(aiShkTab, 'stage6-ai-shark');
+      assert.equal(aiShkTab.exceptions.length, 0);
+      summary.stage6.push({ id: '4.3-ai-shark-vs-octopus', ok: true });
+    } finally {
+      await aiShkTab.close();
+    }
+  }
+
+  // 4.4 生产本地双屏同步（零 debug 请求、零切席/遮罩）
+  {
+    siteRequests.length = 0;
+    const tabA = await openTab(chrome.port, `http://127.0.0.1:${siteServer.port}/ui/table.html?mode=dual&seat=octopus&seed=104&room=s6-dual-104`);
+    const tabB = await openTab(chrome.port, `http://127.0.0.1:${siteServer.port}/ui/table.html?mode=dual&seat=shark&seed=104&room=s6-dual-104`);
+    try {
+      await waitFor(() => tabA.cdp.evalJs(`Boolean(document.querySelector('#action-strip [data-eff-idx="0"]'))`), 6000, 20, 's6-4.4 tabA ready');
+      await waitFor(() => tabB.cdp.evalJs(`Boolean(document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]'))`), 6000, 20, 's6-4.4 tabB ready');
+      await sleep(80);
+      await tabA.cdp.evalJs(`document.querySelector('#action-strip [data-eff-idx="0"]').click()`);
+      await waitFor(() => tabB.cdp.evalJs(`Boolean(document.querySelector('.shark-piece'))`), 5000, 20, 's6-4.4 tabB synced den');
+      const waitUi = await readDomSummary(tabA);
+      assert.equal(waitUi.stripBadge, '双屏同步等待');
+      assert.equal(waitUi.hasOpenPeerStrip, true);
+      assert.equal(waitUi.hasDirectSeat, false);
+      assert.equal(waitUi.handoverBtn, false);
+
+      await tabB.cdp.evalJs(`document.querySelector('.is-empty-setup-slot').click()`);
+      await waitFor(() => tabA.cdp.evalJs(`document.querySelectorAll('.board-block').length === 1`), 5000, 20, 's6-4.4 tabA synced 1 block');
+      await tabB.cdp.evalJs(`document.querySelector('[data-cmd-type="SETUP_AUTO_PLACE_BLOCKS"]').click()`);
+      await waitFor(() => tabA.cdp.evalJs(`/章鱼行动/.test(document.getElementById('phase-badge')?.textContent || '')`), 5000, 20, 's6-4.4 tabA turn 1');
+      await waitFor(() => tabB.cdp.evalJs(`/章鱼行动/.test(document.getElementById('phase-badge')?.textContent || '')`), 5000, 20, 's6-4.4 tabB turn 1');
+
+      assert.equal(siteRequests.filter((u) => u.includes('debug-')).length, 0);
+      await assertCleanPlayerText(tabA, 'stage6-dual-oct');
+      await assertCleanPlayerText(tabB, 'stage6-dual-shk');
+      assertCleanTabs(tabA, tabB, 'stage6-dual');
+      summary.stage6.push({ id: '4.4-prod-dual-screen-sync', ok: true });
+    } finally {
+      await tabA.close();
+      await tabB.close();
+    }
+  }
+
+  // 4.5 旧版 kelp-local-save-1 存档锁定与显式清除解锁
+  {
+    const legTab = await openTab(chrome.port, `http://127.0.0.1:${siteServer.port}/ui/uikit.html`);
+    try {
+      await waitFor(() => legTab.cdp.evalJs(`document.readyState === 'complete'`), 5000, 20, 's6-4.5 uikit ready');
+      const legacyRaw = JSON.stringify({
+        format: 'kelp-local-save-1',
+        role: 'octopus',
+        state: buildDebugFixture('fresh-setup', 105),
+      });
+      await legTab.cdp.evalJs(`localStorage.setItem('kelp-local-save-1-seed-105', ${JSON.stringify(legacyRaw)})`);
+      await legTab.navigate(`http://127.0.0.1:${siteServer.port}/ui/table.html?seed=105&fastAi=1`);
+      await waitFor(() => legTab.cdp.evalJs(`Boolean(document.getElementById('legacy-save-alert'))`), 6000, 25, 's6-4.5 legacy save alert');
+      const intactRaw = await legTab.cdp.evalJs(`localStorage.getItem('kelp-local-save-1-seed-105')`);
+      assert.equal(intactRaw, legacyRaw, '加载旧档锁定时绝不得私自覆盖或清空原槽位');
+
+      await legTab.cdp.evalJs(`document.getElementById('btn-clear-locked-save').click()`);
+      await waitFor(() => legTab.cdp.evalJs(`!document.getElementById('legacy-save-alert')`), 4000, 20, 's6-4.5 legacy cleared');
+      const clearedRaw = await legTab.cdp.evalJs(`localStorage.getItem('kelp-local-save-1-seed-105')`);
+      assert.equal(clearedRaw, null);
+
+      await legTab.cdp.evalJs(`document.getElementById('btn-start-ai').click()`);
+      await waitFor(() => legTab.cdp.evalJs(`!document.getElementById('mode-modal')?.classList.contains('open') && Boolean(localStorage.getItem('kelp-local-save-1-seed-105'))`), 10000, 25, 's6-4.5 fresh save v2 written');
+      const newParsed = JSON.parse(await legTab.cdp.evalJs(`localStorage.getItem('kelp-local-save-1-seed-105')`));
+      assert.equal(newParsed.format, 'kelp-local-save-2');
+      assert.equal(newParsed.contract, 'graph-28-ai');
+      assert.equal(legTab.exceptions.length, 0);
+      summary.stage6.push({ id: '4.5-legacy-save-lock-and-clear', ok: true });
+    } finally {
+      await legTab.close();
+    }
+  }
+
   const maxSyncMs = Math.max(...summary.timingsMs);
   const avgSyncMs = Math.round(summary.timingsMs.reduce((a, b) => a + b, 0) / summary.timingsMs.length);
   console.log(JSON.stringify({
     ok: true,
     cardsCount: summary.cards23.length,
     boundariesCount: summary.boundaries.length,
+    stage6Count: summary.stage6.length,
     maxSyncMs,
     avgSyncMs,
     summary,
